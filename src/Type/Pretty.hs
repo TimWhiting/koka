@@ -458,7 +458,9 @@ ppNamePlain env name
      else if (context env == qualifier name) -- || alwaysUnqualify env)
        then pp (unqualify name)
        else if (coreIface env) -- emit .kki file?
-         then pp name
+         then if (isWildcard (unqualify name))
+                then pp (unqualify name)  -- wildcards are never valid qualified names in .kki files
+                else pp name
          else if (isSystemCoreName name)
            then pp (shortenSystemCoreName name)
            else let name' = removeCommonPrefix (context env) name
