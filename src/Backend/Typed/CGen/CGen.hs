@@ -641,7 +641,12 @@ genScalar cx v
 
 unboxScalar :: Raw -> Doc -> Doc
 unboxScalar r e
-  = text (snd (primBox r)) <.> "(" <.> e <.> ",KK_BORROWED,_ctx)"
+  = text (snd (primBox r)) <.> "(" <.> e <.> borrow <.> ",_ctx)"
+  where
+    -- kklib's `kk_uint8_unbox` takes no ownership argument: a `uint8` is always an immediate box
+    borrow = case r of
+               RInt (IntType Unsigned W8) -> empty
+               _                          -> ",KK_BORROWED"
 
 -- Koka's box of a scalar is a heap block only on targets where the scalar is not immediate
 -- (`scalarHeapSize`), and needs no drop elsewhere. Like kklib's unbox, which ignores
