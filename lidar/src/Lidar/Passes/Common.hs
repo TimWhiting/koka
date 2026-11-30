@@ -15,6 +15,7 @@ import qualified Data.Set as S
 import Data.Functor.Const( Const(..) )
 import Data.Functor.Identity( Identity(..) )
 import Data.List( sortOn )
+import Data.Graph( flattenSCC, stronglyConnComp )
 import Data.Maybe( listToMaybe, fromMaybe )
 import Control.Monad( foldM )
 import Control.Monad.State( runState, state )
@@ -26,18 +27,25 @@ import Lidar.Query( Gamma, bindAll, inferVar, inferV, globType, altTypes, lamGam
 import Lidar.Pretty( ppr )
 import Lidar.Name( Name, newHiddenName )
 
+-- the recursive group of each definition: its strongly connected component in the graph of
+-- the globals that the bodies of definitions refer to (`globalsE`, or fewer)
+recGroups :: (VExpr -> S.Set Name) -> Program -> M.Map Name (S.Set Name)
+recGroups globals prog
+  = M.fromList [ (f,group) | scc <- stronglyConnComp [(d,defName d,S.toList (globals (defBody d))) | d <- progDefs prog]
+                           , let group = S.fromList (map defName (flattenSCC scc)), f <- S.toList group ]
+
 -- the modes of the parameters of a call with n arguments
 paramModes :: Env -> Name -> Int -> [Mode]
 paramModes env f n
   = case M.lookup f (envSigs env) of
-      Just (SigFun _ ps _ _) -> map fst ps ++ replicate (n - length ps) Owned
+      Just (SigFun _ ps _ _ _) -> map fst ps ++ replicate (n - length ps) Owned
       _ -> replicate n Owned
 
 -- the mode of the result of a call
 resultMode :: Env -> Name -> Mode
 resultMode env f
   = case M.lookup f (envSigs env) of
-      Just (SigFun _ _ q _) -> q
+      Just (SigFun _ _ q _ _) -> q
       _ -> Owned
 
 -- values of these types need no references, also through named types

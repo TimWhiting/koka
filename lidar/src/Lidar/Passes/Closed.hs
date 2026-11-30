@@ -51,7 +51,6 @@ import qualified Data.Set as S
 import Control.Monad( foldM, zipWithM )
 import Control.Monad.State( State, gets, runState, state )
 import Data.Functor.Const( Const(..) )
-import Data.Graph( flattenSCC, stronglyConnComp )
 import Data.Functor.Identity( Identity(..) )
 import Data.List( sortOn )
 import Data.Monoid( All(..), Any(..) )
@@ -62,7 +61,7 @@ import Lidar.Traversal( descendA, descendV, descendAll, descendE, fvA, fvE, fvV,
 import Lidar.Ground( GroundBind(..), bindVals )
 import Lidar.Env( Env(..), envOf, M, ask, evalM )
 import Lidar.Query( Gamma )
-import Lidar.Passes.Common( paramModes, trivialTy, defGamma, typedChildren, NameSupply, dropValue, freshFor, freshPathFrom, mapAll, renameE, renameV, scopeOf )
+import Lidar.Passes.Common( recGroups, paramModes, trivialTy, defGamma, typedChildren, NameSupply, dropValue, freshFor, freshPathFrom, mapAll, renameE, renameV, scopeOf )
 
 -- | Extract the closed ground values and calls of the functions of a program, given the
 -- functions whose calls the client folds and those whose calls it can initialise on demand.
@@ -74,20 +73,13 @@ closedProgram foldable extractable prog
   where
     (results,st) = runState (mapM closedDef (progDefs prog)) (St M.empty [] 0 S.empty)
     new = reverse (stDefs st)
-    groups = recGroups prog
+    groups = recGroups globalsE prog
     closedDef def = case def of
                       DefFun{} -> do let group = M.findWithDefault S.empty (defName def) groups
                                      r <- closedBody (envOf prog) foldable extractable group def
                                      return (either (\err -> (def,[show (defName def) ++ ": " ++ err]))
                                                     (\body -> (def{ defBody = body },[])) r)
                       DefVal{} -> return (def,[])
-
--- the recursive group of each definition: its strongly connected component in the graph of
--- the globals that definitions refer to
-recGroups :: Program -> M.Map Name (S.Set Name)
-recGroups prog
-  = M.fromList [ (f,group) | scc <- stronglyConnComp [(d,defName d,S.toList (globalsE (defBody d))) | d <- progDefs prog]
-                           , let group = S.fromList (map defName (flattenSCC scc)), f <- S.toList group ]
 
 -- the globals made so far by their bodies, the new definitions (last first), the next number,
 -- and the new globals initialised when the program is loaded

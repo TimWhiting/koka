@@ -34,8 +34,6 @@ import GHC.Clock( getMonotonicTime )
 
 import Data.List( nubBy )
 import Data.Function( on )
-import qualified Data.Map as M
-import qualified Data.Set as S
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Env( Lazies(..) )
@@ -64,7 +62,7 @@ import Lidar.Passes.Perceus( perceusProgram )
 import Lidar.Passes.Reuse( reuseProgram )
 import Lidar.Passes.Simplify( simplifyProgram )
 import Lidar.Passes.SinkJoins( sinkJoinsProgram )
-import Lidar.Passes.TailRec( tailRecProgram, loopWorkerName )
+import Lidar.Passes.TailRec( tailRecProgram )
 import Lidar.Passes.UniqueJoins( uniqueJoinsProgram )
 import Lidar.Passes.Yields( yieldsProgram )
 
@@ -73,8 +71,6 @@ data Options = Options
   { optReuse     :: Bool                -- ^ reuse memory (and check FIP annotations)
   , optPeephole  :: Bool                -- ^ run the final peephole pass
   , optLazies    :: Lazies              -- ^ the lazy constructors (`Passes.Lazy`)
-  , optFips      :: M.Map Name Fip      -- ^ the FIP annotations of functions, incl. imported ones
-  , optRecGroups :: [S.Set Name]        -- ^ the recursive groups of the module (for `CheckFip`)
   , optCheckBetween :: Bool             -- ^ run the required checks after every pass, not only
                                         --   after the last one (to find the pass that breaks them)
   , optFoldable  :: Name -> Bool        -- ^ the functions whose calls with ground arguments the
@@ -114,13 +110,13 @@ pipeline opts
     , purePass "liftlams" liftLamsProgram
     , Require "linear" checkLinear
     , Pass "perceus" perceusProgram
-    , purePass "tailrec" (tailRecProgram fips)
+    , purePass "tailrec" tailRecProgram
     , purePass "uniquejoins" uniqueJoinsProgram
     , Pass "dropspec" dropSpecProgram
     ]
     -- Without reuse every constructor allocates, so FIP is checked only with reuse.
     ++ whenReuse
-       [ Advise "fip" (checkFip fips groups)
+       [ Advise "fip" checkFip
        , Pass "reuse" reuseProgram
        ]
     -- Only the allocations that reuse leaves fresh are extracted, so before `expandreuse`.
@@ -139,9 +135,6 @@ pipeline opts
   where
     purePass name pass = Pass name (\p -> (pass p,[]))
     whenReuse steps = if optReuse opts then steps else []
-    -- the tail-recursive workers of `TailRec` share the annotation and group of their function
-    fips = M.union (optFips opts) (M.mapKeys loopWorkerName (optFips opts))
-    groups = M.fromList [(n, group) | group <- optRecGroups opts, f <- S.toList group, n <- [f, loopWorkerName f]]
 
 type Checker = Program -> [String]
 
