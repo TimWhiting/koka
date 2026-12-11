@@ -927,7 +927,7 @@ boxedFn x
                (params,loads)
                  | n > closureMaxArgs = (["lean_object** _args"], ["lean_object* " ++ x' ++ " = _args[" ++ show i ++ "];" | (i,x') <- zip [0 :: Int ..] xs])
                  | otherwise = (["lean_object* " ++ x' | x' <- xs], [])
-               unboxes = concat [ [cType l ++ " " ++ x' ++ "_u = " ++ unboxScalar r x' ++ ";", "lean_dec(" ++ x' ++ ");"]
+               unboxes = concat [ (cType l ++ " " ++ x' ++ "_u = " ++ unboxScalar r x' ++ ";") : release (D.paramType p) x'
                                 | (p,x') <- zip ips xs, Just l@(LScalar r) <- [impureLeaf (D.paramType p)] ]
                cargs = [ case l of { LScalar _ -> x' ++ "_u"; _ -> x' }
                        | (p,x') <- zip ips xs, Just l <- [impureLeaf (D.paramType p)]
@@ -938,13 +938,24 @@ boxedFn x
                (rt,res) = case impureLeaf ir of
                             Just l@(LScalar r) -> (cType l, boxScalar r "res")
                             _ -> ("lean_object*", "res")
-               releases = ["lean_dec(" ++ x' ++ ");" | (p,x') <- zip ips xs, D.paramBorrow p, impureLeaf (D.paramType p) == Just LObj]
+               releases = concat [release (D.paramType p) x' | (p,x') <- zip ips xs, D.paramBorrow p, impureLeaf (D.paramType p) == Just LObj]
            in ["LEAN_EXPORT lean_object*" <+> text (call boxedName params)
                <+> block (map text (loads ++ unboxes ++ [rt ++ " res = " ++ app ++ ";"] ++ releases ++ ["return " ++ res ++ ";"]))]
       _ -> []
   where
     link = D.declLink x
     tgt = linkTarget True link
+
+-- the release of the boxed form of a value of impure type `t`, as Lean's reference counting
+-- chooses it after `mkBoxedVersion`: by the boxed type (`ImpureType.boxed`), nothing for
+-- `tagged` (never a pointer), `lean_dec_ref` for `obj` (always one) and `lean_dec` for `tobj`.
+-- The boxed values come from other modules, so this assumes only what Lean's types promise.
+release :: D.Type -> String -> [String]
+release t x
+  = case t of
+      D.TConst n | n `elem` ["obj","Float","Float32","UInt64"] -> ["lean_dec_ref(" ++ x ++ ");"]
+                 | n `elem` ["tagged","lcVoid","UInt8","UInt16"] -> []
+      _ -> ["lean_dec(" ++ x ++ ");"]
 
 isStandard :: Call -> Bool
 isStandard Standard = True
