@@ -719,11 +719,11 @@ defaultBranch res n dflt
 -- they bind). Join points are closed, as Perceus requires: the locals that the body uses
 -- (also through the join points it jumps to) become parameters in front of its own, and
 -- jumps pass them (first in the returned list). A borrowed local (a borrowed parameter of the
--- function, or a capture of one) is captured borrowed, as the join point runs in the frame
--- that borrows it: captured owned, each jump would duplicate it and the body drop it after a
--- tail call, which then no longer is one (`String.fromUTF8Lossy.go`). So is a borrowed
--- parameter of the join point (see `borrowedLocals`). In an action, a join point takes the
--- token as its last parameter.
+-- function, a field of a borrowed local, or a capture of one) is captured borrowed, as the join
+-- point runs in the frame that borrows it: captured owned, each jump would duplicate it and the
+-- body drop it on each exit, and after a tail call, which then no longer is one
+-- (`String.fromUTF8Lossy.go`). So is a borrowed parameter of the join point (see
+-- `borrowedLocals`). In an action, a join point takes the token as its last parameter.
 closedJoin :: VType -> [(Path,(D.Var,VType))] -> D.Code -> E ([D.Var],[(Path,Mode,VType)],VExpr)
 closedJoin res own code
   = do ls <- asks cLocals
@@ -739,14 +739,15 @@ closedJoin res own code
        body <- withLocals (zip (map fst captured ++ map (fst . snd) own) [(p,t) | (p,_,t) <- params]) (withTok (elabCode res code))
        return (map fst captured, params ++ tparam, body)
 
--- The borrowed locals of a function body with the borrowed parameters `ps`: those, and the
+-- The borrowed locals of a function body with the borrowed parameters `ps`: those, the
 -- parameters that the dump marks borrowed on its join points where every jump passes a
--- borrowed local. Lean infers the marks on its impure code, whose join points need not be
--- those of the dump: a jump there may pass an owned local, which a borrowed parameter would
--- leak, as a jump cannot drop it after the join point returns. The local functions of the body
--- have borrowed locals of their own.
+-- borrowed local, and the fields of borrowed locals (bound by a `cases` on one or a
+-- projection of one), which their owner keeps alive while the frame runs. Lean infers the marks
+-- on its impure code, whose join points need not be those of the dump: a jump there may pass
+-- an owned local, which a borrowed parameter would leak, as a jump cannot drop it after the join
+-- point returns. The local functions of the body have borrowed locals of their own.
 borrowedLocals :: S.Set D.Var -> D.Code -> S.Set D.Var
-borrowedLocals ps code = fixpoint (S.union ps (S.fromList (map fst marked)))
+borrowedLocals ps code = fixpoint (map fst marked)
   where
     cs = nestedCode code
     marked = [(D.paramVar p,(D.funVar f,i)) | D.Jp f _ <- cs, (i,p) <- zip [0..] (D.funParams f), D.paramBorrow p]
@@ -754,8 +755,13 @@ borrowedLocals ps code = fixpoint (S.union ps (S.fromList (map fst marked)))
     lent bs i as = case drop i as of
                      D.AVar x : _ -> S.member x bs
                      _ -> False
-    fixpoint bs = let bs' = S.difference bs (S.fromList [x | (x,(j,i)) <- marked, not (all (lent bs i) (M.findWithDefault [] j jumps))])
-                  in if bs' == bs then bs else fixpoint bs'
+    fixpoint ms = let bs = withFields (S.union ps (S.fromList ms))
+                      ms' = [x | (x,(j,i)) <- marked, x `elem` ms, all (lent bs i) (M.findWithDefault [] j jumps)]
+                  in if ms' == ms then bs else fixpoint ms'
+    fields = [(D.paramVar y,x) | D.Cases _ _ x alts <- cs, D.Alt _ ys _ <- alts, y <- ys]
+             ++ [(y,x) | D.Let y _ _ (D.VProj _ _ x) _ <- cs]
+    withFields bs = let bs' = S.union bs (S.fromList [y | (y,x) <- fields, S.member x bs])
+                    in if bs' == bs then bs else withFields bs'
 
 -- code and the code nested in it, but not in its local functions
 nestedCode :: D.Code -> [D.Code]
