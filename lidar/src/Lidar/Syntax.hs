@@ -44,6 +44,10 @@
 
     - Variables of a trivial type are unrestricted and need no `dup` or `drop`. This includes
       the trivial contents of a box after the box is consumed, as `[bunbox]` copied them out.
+    - When a case alternative establishes that the entire scrutinee is trivial, its
+      reference count is unrestricted in that arm. If every returning arm establishes
+      this, the count stays unrestricted after the case. Inspecting the scrutinee still
+      requires a live reference before the case.
     - A unique variable `x :! t` is owned and holds the only reference to its block. A borrowed
       use of x, or of a variable on its path, demotes it to `x : t`; branches agree on the
       weaker mode.

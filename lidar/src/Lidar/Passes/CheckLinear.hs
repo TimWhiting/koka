@@ -25,10 +25,9 @@
   `[unpack]` is its scrutinee, so consuming or testing it consumes or tests the scrutinee (`key`). So does a child whose
   siblings are of a trivial type, which is determined from the type of the parent: a `[case-open]`
   binds only its fields, not the product around them. In an alternative whose binder of a trivial type is all of
-  the scrutinee (`Nothing`), the scrutinee needs no references: it counts as consuming as many
-  as the other alternatives, or as it holds in excess of what the continuation needs if those
-  alternatives all diverge. A destructuring of a variable
-  therefore needs no mode: it only reads the scrutinee, and its alternatives consume the children
+  the scrutinee (`Nothing`), the scrutinee needs no references: its net count is free to agree with
+  the other returning alternatives or, when they all prove it trivial, with its enclosing scope.
+  A destructuring of a variable therefore needs no mode: it only reads the scrutinee, and its alternatives consume the children
   they take over. `Unscalar` copies the trivial contents of a scalar into a root and only reads
   the scalar. The binders of a destructuring of a value that is
   not a variable are borrowed roots, which borrow the variables of the value for the whole
@@ -113,8 +112,7 @@ import Lidar.Query( Gamma, bindAll, inferV, globType, inferA, inferVar, altTypes
 -- A join capture may be passed even as unique, so its uses are checked as if it were
 -- (`ownerMode`): the jump then makes the same use of it in the enclosing scope. Keep its
 -- enclosing mode as well for the checks that leave no use behind for the jump: it determines
--- how many references to count when only a trivial alternative returns, and whether a
--- uniqueness test of it is allowed.
+-- whether a uniqueness test of it is allowed.
 data Owner = Bound Mode | Capture Mode
 
 enclosingMode :: Owner -> Mode
@@ -155,17 +153,20 @@ type Counts = M.Map Path Int
 -- `dup`), the references that must exist before it (a consumed or inspected variable needs
 -- one), the variables that it borrows and that it consumes as unique, and whether every path
 -- ends in `unreachable`, which consumes all other references (`uDiverges`).
-data Use = Use{ uNet :: Counts, uPeak :: Counts, uBorrowed :: S.Set Path, uUnique :: S.Set Path, uDiverges :: Bool }
+-- uTrivial marks paths (with 1) that hold no runtime references on every return.
+-- Their net counts are unconstrained and omitted from uNet. Their peaks still count
+-- accesses before the test, including those on alternatives that diverge.
+data Use = Use{ uNet :: Counts, uPeak :: Counts, uTrivial :: Counts, uBorrowed :: S.Set Path, uUnique :: S.Set Path, uDiverges :: Bool }
 
--- The owners in scope, the scrutinees known to be trivial in this alternative, and
--- the references needed after this expression returns.
-data LinearEnv = LinearEnv{ owners :: Owners, trivialScruts :: [Path], returnNeeds :: Counts }
+-- The owners in scope and the scrutinees known to be trivial in this alternative.
+data LinearEnv = LinearEnv{ owners :: Owners, trivialScruts :: [Path] }
 
 type L a = M LinearEnv Children a
 
 -- the modes of the parameters of the join points in scope, the variables they capture with
--- their modes, and whether their body diverges
-type Joins = M.Map Name ([Mode],[(Path,Mode)],Bool)
+-- their modes, and the body's entry demand on paths known trivial on return, or divergence
+data JoinUse = JoinUse{ joinVars :: S.Set Path, joinModes :: [Mode], joinArgs :: [(Path,Mode)], joinEffect :: Use }
+type Joins = M.Map Name JoinUse
 
 checkLinear :: Program -> [String]
 checkLinear prog
@@ -178,7 +179,7 @@ checkDef env def
         -> run (M.fromList [(x,V t) | (x,_,t) <- args]) (params env args) q body
       DefVal _ _ _ _ body -> run M.empty [] Owned body
   where
-    run g ps q body = evalM (closed ps (checkE env g M.empty q body)) (LinearEnv M.empty [] M.empty) (Children S.empty M.empty S.empty)
+    run g ps q body = evalM (closed ps (checkE env g M.empty q body)) (LinearEnv M.empty []) (Children S.empty M.empty S.empty)
 
 -- the parameters that are not of a trivial type
 params :: Env -> [(Path,Mode,VType)] -> [(Path,Mode)]
@@ -354,10 +355,21 @@ upper :: Children -> Counts -> Counts -> Counts
 upper tr a b = pointwise tr (> 0) (\x _ y _ -> max x y) (s,M.empty) (l,M.empty)
   where (s,l) = bySize a b
 
+-- Restrict counts to marked paths. The mark is 1, so multiplication selects the
+-- count there and gives zero elsewhere, splitting overlapping paths as in plus.
+onPaths :: Children -> Counts -> Counts -> Counts
+onPaths tr mask counts = pointwise tr (/= 0) (\x _ _ y -> x * y) (s,M.empty) (M.empty,l)
+  where (s,l) = bySize mask counts
+
+without :: Children -> Counts -> Counts -> Counts
+without tr mask counts
+  | M.null mask = counts
+  | otherwise = minus tr counts (onPaths tr mask counts)
+
 -- uses
 
 noUse :: Use
-noUse = Use M.empty M.empty S.empty S.empty False
+noUse = Use M.empty M.empty M.empty S.empty S.empty False
 
 -- `u1` is evaluated before `u2`
 andThen :: Use -> Use -> L Use
@@ -367,7 +379,10 @@ andThen u1 u2
          when (any (`S.member` uBorrowed u1) (p : prefixes p))
            (fail ("unique use of a variable after a borrowed use: " ++ show p))
        tr <- get
-       return (Use (plus tr (uNet u1) (uNet u2)) (neededBefore tr u1 (uPeak u2))
+       let trivial = upper tr (uTrivial u1) (uTrivial u2)
+           net = plus tr (without tr (uTrivial u2) (uNet u1)) (without tr (uTrivial u1) (uNet u2))
+           peak = neededBefore tr u1 (without tr (uTrivial u1) (uPeak u2))
+       return (Use net peak trivial
                    (S.union (uBorrowed u1) (uBorrowed u2)) (S.union (uUnique u1) (uUnique u2))
                    (uDiverges u2))
 
@@ -376,7 +391,6 @@ andThen u1 u2
 -- most its peak.
 neededBefore :: Children -> Use -> Counts -> Counts
 neededBefore tr u after
-  | uDiverges u = uPeak u
   | M.size (uNet u) + M.size (uPeak u) <= M.size after
   = pointwise tr (> 0) (\n p a _ -> max p (n + a)) (uNet u,uPeak u) (after,M.empty)
   | otherwise
@@ -394,22 +408,23 @@ before c1 c2 = uses [c1,c2]
 -- be trivial has none, even when one branch consumes a product containing it.
 branches :: [Use] -> L Use
 branches us
-  = case filter (not . uDiverges) us of
-      (u:rest) -> do tr <- get
-                     trivial <- trivialScruts <$> ask
-                     let relevant = M.filterWithKey (\p _ -> not (any (p `within`) trivial)) . refine tr trivial
-                     forM_ rest $ \u' ->
-                       unless (M.null (relevant (minus tr (uNet u) (uNet u'))))
-                         (fail ("branches consume different variables: " ++ show (M.toList (uNet u)) ++ " vs. " ++ show (M.toList (uNet u'))))
-                     joined (uNet u) False
-      -- Even a diverging join must capture the references that its body consumes.
-      -- Its alternatives may consume different numbers, since none returns.
-      [] -> do tr <- get
-               joined (foldr (upper tr . M.filter (> 0) . uNet) M.empty us) (not (null us))
-  where
-    joined :: Counts -> Bool -> L Use
-    joined c d = do tr <- get
-                    return (Use c (foldr (upper tr . uPeak) M.empty us) (S.unions (map uBorrowed us)) (S.unions (map uUnique us)) d)
+  = do tr <- get
+       trivial <- trivialScruts <$> ask
+       let merge (net,free) u = do
+             let fixedLeft = without tr (uTrivial u) net
+                 fixedRight = without tr free (uNet u)
+                 relevant = M.filterWithKey (\p _ -> not (any (p `within`) trivial)) . refine tr trivial
+             unless (M.null (relevant (minus tr fixedLeft fixedRight)))
+               (fail ("branches consume different variables: " ++ show (M.toList net) ++ " vs. " ++ show (M.toList (uNet u))))
+             -- Keep the first branch's fixed counts and fill its free paths from this branch.
+             return (plus tr net (onPaths tr free (uNet u)), onPaths tr free (uTrivial u))
+           returning = filter (not . uDiverges) us
+       (net,free) <- case returning of
+         u:rest -> foldM merge (uNet u,uTrivial u) rest
+         -- A diverging join still captures references consumed before it diverges.
+         [] -> return (foldr (upper tr . M.filter (> 0) . uNet) M.empty us,M.empty)
+       return (Use net (foldr (upper tr . uPeak) M.empty us) free (S.unions (map uBorrowed us))
+                   (S.unions (map uUnique us)) (null returning && not (null us)))
 
 -- Leaving the scope of owners with their mode: an owned one must be consumed once (as unique
 -- only if it is unique), unless the use diverges, and a borrowed one not at all, and neither
@@ -421,7 +436,8 @@ leave xs u
        let zs = [(key tr x,ownerOf tr x m) | (x,m) <- xs]
            mine p = any ((p `within`) . fst) zs
            held = fromCounts tr [(z,1) | (z,_) <- zs]
-           left = refine tr (M.keys held) (minus tr (uNet u) (fromCounts tr [(z,1) | (z,m) <- zs, owning m]))
+           owned = fromCounts tr [(z,1) | (z,m) <- zs, owning m]
+           left = refine tr (M.keys held) (without tr (uTrivial u) (minus tr (uNet u) owned))
            peak = refine tr (M.keys held) (uPeak u)
        forM_ (M.toList left) $ \(p,n) ->
          when (mine p && (n > 0 || not (uDiverges u)))
@@ -432,6 +448,7 @@ leave xs u
          when (p `within` z && childMode tr z m p /= Unique)
            (fail ("unique use of a variable that is not unique: " ++ show p))
        return (Use (M.filterWithKey (\p _ -> not (mine p)) left) (M.filterWithKey (\p _ -> not (mine p)) peak)
+                   (M.filterWithKey (\p _ -> not (mine p)) (refine tr (M.keys held) (uTrivial u)))
                    (S.filter (not . mine) (uBorrowed u)) (S.filter (not . mine) (uUnique u)) (uDiverges u))
 
 withOwners :: [(Path,Mode)] -> L a -> L a
@@ -446,7 +463,7 @@ roots env m bs check
 -- a body (of a function or closure) whose only variables are its parameters
 closed :: [(Path,Mode)] -> L Use -> L ()
 closed ps check
-  = do u <- local (\ctx -> ctx{ owners = M.map Bound (M.fromList ps), returnNeeds = M.empty }) check
+  = do u <- local (\ctx -> ctx{ owners = M.map Bound (M.fromList ps) }) check
        _ <- leave ps u
        return ()
 
@@ -497,7 +514,7 @@ useVar env g m n b x
       = do o <- ownerMode x
            when (m == Unique && o == Borrowed) (fail ("unique use of a variable that is not unique: " ++ show x))
            p <- keyOf x
-           return (Use (M.filter (/= 0) (M.singleton p n)) (M.singleton p 1) (if b then S.singleton p else S.empty)
+           return (Use (M.filter (/= 0) (M.singleton p n)) (M.singleton p 1) M.empty (if b then S.singleton p else S.empty)
                        (if m == Unique then S.singleton p else S.empty) False)
 
 -- consume a reference
@@ -620,9 +637,7 @@ checkE env g js q expr
       Let x t e1 e2 -> do u2 <- withOwners [(x,Owned)] (checkE env (M.insert x (V t) g) js q e2)
                           let m = if S.member x (uUnique u2) then Unique else Owned
                           rest <- leave [(x,m) | not (trivialTy env (V t))] u2
-                          tr <- get
-                          u1 <- local (\ctx -> ctx{ returnNeeds = neededBefore tr rest (returnNeeds ctx) })
-                                      (checkE env g M.empty m e1)
+                          u1 <- checkE env g M.empty m e1
                           andThen u1 rest
       -- a persistent root, which holds no reference
       LetGlob x@(Path r _) y ts e
@@ -633,16 +648,14 @@ checkE env g js q expr
       Unreachable _ _ -> return noUse{ uDiverges = True }
       Call f _ vs -> do when (q == Unique && resultMode env f /= Unique)
                           (fail ("unique result of a call to a function without one: " ++ show f))
-                        args [] (paramModes env f (length vs)) vs
+                        args noUse [] (paramModes env f (length vs)) vs
       Jump j _ vs -> case M.lookup j js of
-                     Just (ms,caps,d) -> do u <- args caps ms vs
-                                            return u{ uDiverges = d }
+                     Just info -> args (joinEffect info) (joinArgs info) (joinModes info) vs
                      Nothing -> fail ("jump to unknown join point " ++ show j)
       -- the captured variables that are not descendants of other captured variables, including those
       -- of the join points that the body jumps to
       Join j _ ps e1 e2
-                        -> do let fvs = S.toList (joinCaptures (\k -> maybe S.empty (\(_,cs,_) -> S.fromList (map fst cs)) (M.lookup k js))
-                                                                [x | (x,_,_) <- ps] e1)
+                        -> do let fvs = S.toList (joinCaptures (maybe S.empty joinVars . (`M.lookup` js)) [x | (x,_,_) <- ps] e1)
                               tr <- get
                               let xs = [x | x <- fvs, not (trivialVarIn env g x), not (any (\y -> y /= x && x `within` y) fvs)]
                                   -- the captures by their keys: one for each key (a cast `z.cast` is all
@@ -653,15 +666,22 @@ checkE env g js q expr
                               let capturedOwners = M.fromList (zip xs (map Capture modes))
                               u <- local (\ctx -> ctx{ owners = capturedOwners }) $ withOwners (params env ps)
                                          (checkE env (bindAll [(x,V t) | (x,_,t) <- ps] g) js q e1)
-                              caps <- concat <$> mapM (captured u) reps
-                              _ <- leave (params env ps ++ caps) u
-                              checkE env g (M.insert j ([m | (_,m,_) <- ps],caps,uDiverges u) js) q e2
+                              outer <- leave (params env ps) u
+                              caps <- concat <$> mapM (captured outer) reps
+                              children <- get
+                              let fixedPeak = without children (uTrivial outer) (uPeak outer)
+                                  -- The jump checks the entry demand on free paths against its
+                                  -- own references. Its return keeps those paths free.
+                                  effect = noUse{ uTrivial = uTrivial outer, uPeak = onPaths children (uTrivial outer) (uPeak outer)
+                                                , uDiverges = uDiverges outer }
+                              _ <- leave caps outer{ uPeak = fixedPeak }
+                              checkE env g (M.insert j (JoinUse (S.fromList xs) [m | (_,m,_) <- ps] caps effect) js) q e2
       -- bodies, like those of functions, in which only the group is in scope, and whose
       -- captures (those of all bodies) are borrowed: every jump lends them
       JoinRec _ ds e
         -> do let fvs = S.toList (joinRecCaptures ds)
                   caps = [(x,Borrowed) | x <- fvs, not (trivialVarIn env g x), not (any (\y -> y /= x && x `within` y) fvs)]
-                  group = M.fromList [(j,([m | (_,m,_) <- ps],caps,False)) | JoinDef j _ ps _ <- ds]
+                  group = M.fromList [(j,JoinUse (S.fromList (map fst caps)) [m | (_,m,_) <- ps] caps noUse) | JoinDef j _ ps _ <- ds]
               forM_ ds $ \(JoinDef _ _ ps e1) -> closed (params env ps ++ caps) (checkE env (bindAll [(x,V t) | (x,_,t) <- ps] g) group q e1)
               checkE env g (M.union group js) q e
       App f vs -> do ft <- liftE (inferVar g f)
@@ -736,12 +756,16 @@ checkE env g js q expr
     ownedResult e = when (q == Unique) (fail ("unique result of an expression without one: " ++ show e))
     -- owned and unique arguments (and captured variables) first: a borrowed argument must not
     -- be derived from one of them
-    args caps ms vs = uses ([ownedV env g v | (Owned,v) <- zip ms vs] ++
-                            [consume env g x | (x,Owned) <- caps] ++
-                            [uniqueV env g v | (Unique,v) <- zip ms vs] ++
-                            [uniqueName env g x | (x,Unique) <- caps] ++
-                            [borrowedV env g v | (Borrowed,v) <- zip ms vs] ++
-                            [inspect env g x | (x,Borrowed) <- caps])
+    args effect caps ms vs = do
+      u <- uses ([ownedV env g v | (Owned,v) <- zip ms vs] ++
+                 [uniqueV env g v | (Unique,v) <- zip ms vs] ++
+                 [return noUse{ uPeak = uPeak effect } | not (M.null (uPeak effect))] ++
+                 [consume env g x | (x,Owned) <- caps] ++
+                 [uniqueName env g x | (x,Unique) <- caps] ++
+                 [borrowedV env g v | (Borrowed,v) <- zip ms vs] ++
+                 [inspect env g x | (x,Borrowed) <- caps])
+      tr <- get
+      return u{ uNet = without tr (uTrivial effect) (uNet u), uTrivial = uTrivial effect, uDiverges = uDiverges effect }
     -- A variable is captured unique if the body uses it as unique (the jump then uses it as
     -- unique), borrowed if the body does not consume it, and owned otherwise, once for each
     -- reference that the body consumes, at the children it consumes them (the body may consume
@@ -766,21 +790,15 @@ destruct env g js q nulls v alts
       Var z -> do zc <- keyOf z
                   rs <- sequence [alt zc bs e | (bs,e) <- alts]
                   tr <- get
-                  -- where `z` is trivial, it has as many references as in the other alternatives,
-                  -- or, if those all diverge, as many as it holds minus what the
-                  -- continuation needs
-                  let inside = M.filterWithKey (\p _ -> p `within` zc) . refine tr [zc]
-                      outside = M.filterWithKey (\p _ -> not (p `within` zc)) . refine tr [zc]
-                      adopt c u = u{ uNet = plus tr (outside (uNet u)) c, uPeak = outside (uPeak u) }
-                      held m = M.fromList [(zc,1) | owning m]
-                  u <- case [u | (False,u) <- rs, not (uDiverges u)] of
-                         (u0:_) -> branches [if whole then adopt (inside (uNet u0)) u else u | (whole,u) <- rs]
-                         [] | any fst rs && any (uDiverges . snd) rs
-                            -> do m <- modeOf enclosingMode z
-                                  after <- returnNeeds <$> ask
-                                  let consumed = M.filter (> 0) (minus tr (held m) (inside after))
-                                  branches [if whole then adopt consumed u else u | (whole,u) <- rs]
-                         _ -> branches (map snd rs)
+                  let mark (whole,u)
+                        | whole && branching =
+                            let mask = M.singleton zc 1
+                            in u{ uNet = without tr mask (uNet u), uPeak = without tr mask (uPeak u)
+                                , uTrivial = upper tr mask (uTrivial u) }
+                        | otherwise = u
+                      -- A single destructuring (e.g. a cast) selects no alternative.
+                      branching = case alts of { _:_:_ -> True; _ -> False }
+                  u <- branches (map mark rs)
                   before scrutinee (return u)
                   where
                     scrutinee | trivialVarIn env g z = return noUse
@@ -798,6 +816,6 @@ destruct env g js q nulls v alts
                            u <- if whole then local (\ctx -> ctx{ trivialScruts = zc : trivialScruts ctx }) check else check
                            tr' <- get
                            let views = S.fromList [child z s | (b,_) <- bs, s:_ <- [stepsFrom z b], alternative s]
-                           return (whole, u{ uNet = rollUp tr' (uNet u), uPeak = foldr (liftPeak tr') (uPeak u) views })
+                           return (whole, u{ uNet = rollUp tr' (uNet u), uTrivial = rollUp tr' (uTrivial u), uPeak = foldr (liftPeak tr') (uPeak u) views })
       -- the binders borrow the variables of the scrutinee for the whole alternative
       _ -> uses [borrowedV env g v, branches =<< sequence [roots env Borrowed bs (checkE env (bindAll bs g) js q e) | (bs,e) <- alts], borrowedV env g v]
