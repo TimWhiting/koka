@@ -131,11 +131,15 @@ prepare env g expr
               case t of
                 V vt -> do c <- fresh "c"
                            prepare env g (Let c vt (Ret (Var x)) (inClosures (\_ _ -> renamePath x c)))
-                -- A dereference is not a value we can let-bind. Capture its pointer
-                -- and recover the boxed operand in the closures that use it.
-                A _ | Path n ss <- x, SDeref : rest <- reverse ss
+                -- A boxed operand cannot be let-bound. Rebuild one alias at a time
+                -- inside the closure, so that p.deref.roll can share a capture of p.
+                A _ | Path n ss <- x, step : rest <- reverse ss
                     , let p = Path n (reverse rest), M.member p g
-                    -> let rebind ps r e | S.member x (fvA (Lam ps r e)) = Deref (Var p) x e
+                    , Just bindAlias <- case step of
+                                          SDeref -> Just (Deref (Var p) x)
+                                          SRoll -> Just (Unroll p x)
+                                          _ -> Nothing
+                    -> let rebind ps r e | S.member x (fvA (Lam ps r e)) = bindAlias e
                                          | otherwise = e
                        in prepare env g (inClosures rebind)
                 A _ -> fail ("captured boxed variable " ++ show x)
