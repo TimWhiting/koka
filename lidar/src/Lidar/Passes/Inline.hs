@@ -39,8 +39,8 @@ import Data.Maybe( fromMaybe )
 import Data.Monoid( Any(..) )
 import Data.Functor.Const( Const(..) )
 import Lidar.Syntax
-import Lidar.Traversal( bindersE, descendA, descendAll, descendV, fvV, mapV, scrutVar, subexprs )
-import Lidar.Passes.Common( mapAll, belowAny, letGlobs, defGamma, descendTyped, defScope, perBody, project, substEIn, substVType, trivialTy, valueAt )
+import Lidar.Traversal( bindersE, descendA, descendAll, descendE, descendV, fvV, lamsV, mapV, scrutVar, subexprs )
+import Lidar.Passes.Common( mapAll, belowAny, borrowedOf, letGlobs, defGamma, descendTyped, defScope, perBody, project, substEIn, substVType, trivialTy, valueAt )
 import Lidar.Env( Env, envOf, M, ask, evalM, liftE, local )
 import Lidar.Query( Gamma, inferVar, lamGamma )
 
@@ -62,7 +62,13 @@ inlineDef env def
     (bindings,scruts,splitBoxes,tested) = valuesE (defBody def)
     -- A structural let can own a copy of a borrowed reference. A uniqueness
     -- test on that copy needs its owning root even when the pointers are equal.
-    allVals = M.map snd (M.withoutKeys bindings tested)
+    allVals = M.map snd (M.filter canInline (M.withoutKeys bindings tested))
+    -- A join captures each owner once. Substituting a borrowed parameter for
+    -- its owned copy can make a drop of the copy consume the borrowed capture.
+    canInline (t,v) = trivialTy env (V t) || not (any (belowAny borrowed) (fvV v))
+    borrowed = borrowedIn (defBody def) <> case def of
+                 DefFun{ defArgs = ps } -> borrowedOf ps
+                 DefVal{} -> S.empty
     -- A dereference or cast of a variable binds a child of its operand path.
     -- Keep that path when substituting a literal would require a fresh root.
     kept = S.fromList [root n | x@(Path n _) <- S.toList scruts, Just v <- [known allVals x], not (variable v)]
@@ -92,6 +98,16 @@ inlineDef env def
     body = substEIn (defScope def) sub (inlineE vals (defBody def))
     variable (Var _) = True
     variable _ = False
+
+-- The borrowed parameters of join points and closures in an expression.
+borrowedIn :: VExpr -> S.Set Path
+borrowedIn expr = here <> getConst (descendE pure (lamsV lam) (\_ e -> Const (borrowedIn e)) expr)
+  where
+    lam ps _ e = Const (borrowedOf ps <> borrowedIn e)
+    here = case expr of
+             Join _ _ ps _ _ -> borrowedOf ps
+             JoinRec _ ds _ -> S.unions (map (borrowedOf . joinParams) ds)
+             _ -> S.empty
 
 -- the value of a variable, in terms of variables that are not inlined
 known :: Values -> Path -> Maybe VVal

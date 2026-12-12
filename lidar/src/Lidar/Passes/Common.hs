@@ -34,6 +34,10 @@ recGroups globals prog
   = M.fromList [ (f,group) | scc <- stronglyConnComp [(d,defName d,S.toList (globals (defBody d))) | d <- progDefs prog]
                            , let group = S.fromList (map defName (flattenSCC scc)), f <- S.toList group ]
 
+-- the borrowed parameters
+borrowedOf :: [(Path,Mode,VType)] -> S.Set Path
+borrowedOf ps = S.fromList [x | (x,Borrowed,_) <- ps]
+
 -- the modes of the parameters of a call with n arguments
 paramModes :: Env -> Name -> Int -> [Mode]
 paramModes env f n

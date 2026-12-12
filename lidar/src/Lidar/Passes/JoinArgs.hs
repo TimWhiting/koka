@@ -62,7 +62,7 @@ import Lidar.Name( Name )
 import Lidar.Syntax
 import Lidar.Types( Types(..) )
 import Lidar.Traversal( bindersE, descendAll, descendE, fvE, fvV, joinCaptures, joinRecCaptures, jumpArgs, lamsV, within )
-import Lidar.Passes.Common( mapAll, belowAny, letGlobs, Scope(..), bindAlt, bindScope, defScope, inScope, restrictScope, scopeOf, substEIn, substJump, valueAt )
+import Lidar.Passes.Common( mapAll, belowAny, borrowedOf, letGlobs, Scope(..), bindAlt, bindScope, defScope, inScope, restrictScope, scopeOf, substEIn, substJump, valueAt )
 
 joinArgsProgram :: Program -> Program
 joinArgsProgram prog = prog{ progDefs = [d{ defBody = jaE (declared (defBody d)) M.empty S.empty (borrowedOf (defParams d)) (defScope d) (defBody d) } | d <- progDefs prog] }
@@ -91,10 +91,6 @@ credited expr = M.union here (getConst (descendAll (\_ e -> Const (credited e)) 
 
 -- Variables used implicitly by jumps to each join in scope.
 type Captures = M.Map Name (S.Set Path)
-
--- the borrowed parameters
-borrowedOf :: [(Path,Mode,VType)] -> S.Set Path
-borrowedOf ps = S.fromList [x | (x,Borrowed,_) <- ps]
 
 -- `outer` are the paths bound outside the innermost lambda, and `borrowed` the variables in
 -- scope that are borrowed with all paths below them
