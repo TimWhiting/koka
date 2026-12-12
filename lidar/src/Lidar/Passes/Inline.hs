@@ -28,16 +28,19 @@
   a whole (`[dup]` takes a variable). Existentials are not inlined: unpacking a known
   `pack` would substitute its types. Nor is a value that names a persistent variable
   (`[let-glob]`) or one below it: the variable that it is bound to is counted.
+  A let that owns references is also retained when a branching destructuring of it can
+  consume it implicitly in a trivial alternative (`caseOwners`).
 -}
 module Lidar.Passes.Inline( inlineProgram ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
 import Data.Maybe( fromMaybe )
+import Data.Monoid( Any(..) )
 import Data.Functor.Const( Const(..) )
 import Lidar.Syntax
-import Lidar.Traversal( bindersE, descendA, descendAll, descendV, fvV, mapV )
-import Lidar.Passes.Common( mapAll, belowAny, letGlobs, defGamma, descendTyped, defScope, perBody, project, substEIn, substVType, valueAt )
+import Lidar.Traversal( bindersE, descendA, descendAll, descendV, fvV, mapV, scrutVar, subexprs )
+import Lidar.Passes.Common( mapAll, belowAny, letGlobs, defGamma, descendTyped, defScope, perBody, project, substEIn, substVType, trivialTy, valueAt )
 import Lidar.Env( Env, envOf, M, ask, evalM, liftE, local )
 import Lidar.Query( Gamma, inferVar, lamGamma )
 
@@ -48,39 +51,43 @@ inlineProgram :: Program -> (Program,[String])
 inlineProgram prog
   = perBody (\d -> evalM (reuseE (defBody d)) (envOf inlined,defGamma d,M.empty) ()) inlined
   where
-    inlined = prog{ progDefs = map inlineDef (progDefs prog) }
+    inlined = prog{ progDefs = map (inlineDef (envOf prog)) (progDefs prog) }
 
-inlineDef :: Def -> Def
-inlineDef def
+inlineDef :: Env -> Def -> Def
+inlineDef env def
   = case def of
       DefFun{ defArgs = ps } -> def{ defArgs = [(x,m,substVType sub t) | (x,m,t) <- ps], defRes = substVType sub (defRes def), defBody = body }
       DefVal{} -> def{ defType = substVType sub (defType def), defBody = body }
   where
-    (bindings,scruts,splitBoxes,tested,caseScruts) = valuesE (defBody def)
+    (bindings,scruts,splitBoxes,tested) = valuesE (defBody def)
     -- A structural let can own a copy of a borrowed reference. A uniqueness
     -- test on that copy needs its owning root even when the pointers are equal.
-    allVals = M.withoutKeys bindings tested
+    allVals = M.map snd (M.withoutKeys bindings tested)
     -- A dereference or cast of a variable binds a child of its operand path.
     -- Keep that path when substituting a literal would require a fresh root.
     kept = S.fromList [root n | x@(Path n _) <- S.toList scruts, Just v <- [known allVals x], not (variable v)]
     -- Taking a box removes its path from scope. Keep separate roots when inlining
     -- would give another binder that same path: it may still be used after the take,
     -- including as a capture of a join reached from the unique branch.
-    resolved x = case known allVals x of
-                   Just (Var y) -> y
-                   _ -> x
-    taken = S.map resolved splitBoxes
-    aliases = M.fromListWith S.union [(y,S.singleton x) | x <- bindersE (defBody def), let y = resolved x, S.member y taken]
+    taken = S.map (resolved allVals) splitBoxes
+    aliases = M.fromListWith S.union [(y,S.singleton x) | x <- bindersE (defBody def), let y = resolved allVals x, S.member y taken]
 
     separate | S.null taken || M.null allVals = S.empty
              | otherwise = S.fromList [root n | xs <- M.elems aliases, S.size xs > 1, Path n _ <- S.toList xs]
-    -- A case can account for a reference in a trivial alternative without a drop.
-    -- Keep separately scrutinized aliases: merging their paths can erase such a case
-    -- when the first case has already established the alternative.
-    caseAliases = M.fromListWith (++) [(resolved x,[x]) | x <- S.toList caseScruts]
-    keepCases = S.fromList [root n | xs@(_:_:_) <- M.elems caseAliases, Path n _ <- xs]
+    candidates = M.filter (not . any (belowAny globs) . fvV) (M.withoutKeys allVals (S.union kept separate))
     globs = letGlobs (defBody def)
-    vals = M.filter (not . any (belowAny globs) . fvV) (M.withoutKeys allVals (S.unions [kept,separate,keepCases]))
+    -- Only a let that owns references needs a distinct root for case accounting.
+    counted = M.keysSet (M.filter (not . trivialTy env . V . fst) bindings)
+    -- Retaining a structural let can leave a path named that previously resolved
+    -- to a constructor. Check the remaining substitutions against those names.
+    vals = protectCases candidates
+    protectCases vs
+      | S.null keep = vs
+      | otherwise = protectCases (M.withoutKeys vs keep)
+      where
+        owning = M.keysSet vs `S.intersection` counted
+        keep | S.null owning = S.empty
+             | otherwise = caseOwners vs (defBody def) `S.intersection` owning
     sub = known vals
     body = substEIn (defScope def) sub (inlineE vals (defBody def))
     variable (Var _) = True
@@ -94,6 +101,12 @@ known vals x = resolve <$> valueAt vals x
                   Var y -> fromMaybe v (known vals y)
                   _ -> mapV id resolve v
 
+-- The path a variable will have if it stays a variable after substitution.
+resolved :: Values -> Path -> Path
+resolved vals x = case known vals x of
+                    Just (Var y) -> y
+                    _ -> x
+
 structural :: VVal -> Bool
 structural v
   = case v of
@@ -104,21 +117,52 @@ structural v
       Lit _ -> True
       _ -> False
 
-valuesE :: VExpr -> (Values,S.Set Path,S.Set Path,S.Set Path,S.Set Path)
+valuesE :: VExpr -> (M.Map Path (VType,VVal),S.Set Path,S.Set Path,S.Set Path)
 valuesE expr = here <> getConst (descendAll (\_ e -> Const (valuesE e)) expr)
   where
     here = case expr of
-             Let x _ (Ret v) _ | structural v -> (M.singleton x v,mempty,mempty,mempty,mempty)
-             Deref (Var x) _ _ -> (mempty,S.singleton x,mempty,mempty,mempty)
-             LetCast (Var x) _ _ _ -> (mempty,S.singleton x,mempty,mempty,mempty)
-             Dup _ x _ -> (mempty,S.singleton x,mempty,mempty,mempty)
-             UnboxRu x _ -> (mempty,mempty,S.singleton x,mempty,mempty)
-             ReuseBox x _ _ -> (mempty,mempty,S.singleton x,mempty,mempty)
-             Lock x _ -> (mempty,mempty,S.singleton x,mempty,mempty)
-             IsUnique (Path n _) _ _ -> (mempty,mempty,mempty,S.singleton (root n),mempty)
-             CaseV (Var x) _ -> (mempty,mempty,mempty,mempty,S.singleton x)
-             IsNull (Var x) _ _ -> (mempty,mempty,mempty,mempty,S.singleton x)
+             Let x t (Ret v) _ | structural v -> (M.singleton x (t,v),mempty,mempty,mempty)
+             Deref (Var x) _ _ -> (mempty,S.singleton x,mempty,mempty)
+             LetCast (Var x) _ _ _ -> (mempty,S.singleton x,mempty,mempty)
+             Dup _ x _ -> (mempty,S.singleton x,mempty,mempty)
+             UnboxRu x _ -> (mempty,mempty,S.singleton x,mempty)
+             ReuseBox x _ _ -> (mempty,mempty,S.singleton x,mempty)
+             Lock x _ -> (mempty,mempty,S.singleton x,mempty)
+             IsUnique (Path n _) _ _ -> (mempty,mempty,mempty,S.singleton (root n))
              _ -> mempty
+
+-- A branching destructuring can consume its scrutinee implicitly in a trivial
+-- alternative. Preserve both owners when substitution would identify nested
+-- tests. Even a single test needs its owner if the other alternatives diverge:
+-- CheckLinear then counts the references held by that owner. A jump can reach
+-- a diverging join. Sibling branches have independent scopes.
+caseOwners :: Values -> VExpr -> S.Set Path
+caseOwners vals = snd . visit S.empty M.empty
+  where
+    -- The trivial arm can also discard a use of a different copy if that
+    -- copy is substituted into the scrutinee's reference count.
+    copies = M.fromListWith S.union
+               [(m,S.singleton x) | x <- M.keys vals, Just v <- [known vals x], Path m _ <- S.toList (fvV v)]
+
+    visit joins active expr
+      | Just x@(Path n _) <- scrutVar expr, _:_:_ <- subexprs expr
+      = let y@(Path m _) = resolved vals x
+            (mayDiverge,kept) = children joins (M.insert y x active) expr
+            held = if getAny mayDiverge then S.insert (root n) (M.findWithDefault S.empty m copies) else S.empty
+            owners = case M.lookup y active of
+                       Just z@(Path k _) | z /= x -> S.fromList [root n,root k]
+                       _ -> S.empty
+        in (mayDiverge,owners <> held <> kept)
+      | otherwise = case expr of
+                      Unreachable{} -> (Any True,S.empty)
+                      Jump j _ _ -> (Any (S.member j joins),S.empty)
+                      Join j _ _ body e ->
+                        let (mayDiverge,bodyOwners) = visit joins active body
+                            joins' = (if getAny mayDiverge then S.insert else S.delete) j joins
+                            (result,owners) = visit joins' active e
+                        in (result,bodyOwners <> owners)
+                      _ -> children joins active expr
+    children joins active = getConst . descendAll (\_ e -> Const (visit joins active e))
 
 -- remove the lets of the inlined values, and the forms that use them as a whole
 inlineE :: Values -> VExpr -> VExpr
