@@ -26,7 +26,8 @@
   siblings are of a trivial type, which is determined from the type of the parent: a `[case-open]`
   binds only its fields, not the product around them. In an alternative whose binder of a trivial type is all of
   the scrutinee (`Nothing`), the scrutinee needs no references: it counts as consuming as many
-  as the other alternatives, or as it holds if they all diverge. A destructuring of a variable
+  as the other alternatives, or as it holds in excess of what the continuation needs if those
+  alternatives all diverge. A destructuring of a variable
   therefore needs no mode: it only reads the scrutinee, and its alternatives consume the children
   they take over. `Unscalar` copies the trivial contents of a scalar into a root and only reads
   the scalar. The binders of a destructuring of a value that is
@@ -156,8 +157,9 @@ type Counts = M.Map Path Int
 -- ends in `unreachable`, which consumes all other references (`uDiverges`).
 data Use = Use{ uNet :: Counts, uPeak :: Counts, uBorrowed :: S.Set Path, uUnique :: S.Set Path, uDiverges :: Bool }
 
--- The owners in scope and the scrutinees known to be trivial in this alternative.
-data LinearEnv = LinearEnv{ owners :: Owners, trivialScruts :: [Path] }
+-- The owners in scope, the scrutinees known to be trivial in this alternative, and
+-- the references needed after this expression returns.
+data LinearEnv = LinearEnv{ owners :: Owners, trivialScruts :: [Path], returnNeeds :: Counts }
 
 type L a = M LinearEnv Children a
 
@@ -176,7 +178,7 @@ checkDef env def
         -> run (M.fromList [(x,V t) | (x,_,t) <- args]) (params env args) q body
       DefVal _ _ _ _ body -> run M.empty [] Owned body
   where
-    run g ps q body = evalM (closed ps (checkE env g M.empty q body)) (LinearEnv M.empty []) (Children S.empty M.empty S.empty)
+    run g ps q body = evalM (closed ps (checkE env g M.empty q body)) (LinearEnv M.empty [] M.empty) (Children S.empty M.empty S.empty)
 
 -- the parameters that are not of a trivial type
 params :: Env -> [(Path,Mode,VType)] -> [(Path,Mode)]
@@ -365,18 +367,20 @@ andThen u1 u2
          when (any (`S.member` uBorrowed u1) (p : prefixes p))
            (fail ("unique use of a variable after a borrowed use: " ++ show p))
        tr <- get
-       return (Use (plus tr (uNet u1) (uNet u2)) (peak tr)
+       return (Use (plus tr (uNet u1) (uNet u2)) (neededBefore tr u1 (uPeak u2))
                    (S.union (uBorrowed u1) (uBorrowed u2)) (S.union (uUnique u1) (uUnique u2))
                    (uDiverges u2))
-  where
-    -- The references needed before `u1` (`max p1 (n1 + p2)` at each variable) only change
-    -- where the smaller side has counts. Where `u2` has none, they are those of `u1`, as no
-    -- term consumes more references than it needs before it (`uNet` is at most `uPeak`).
-    peak tr
-      | M.size (uNet u1) + M.size (uPeak u1) <= M.size (uPeak u2)
-      = pointwise tr (> 0) (\n1 p1 p2 _ -> max p1 (n1 + p2)) (uNet u1,uPeak u1) (uPeak u2,M.empty)
-      | otherwise
-      = pointwise tr (> 0) (\p2 _ p1 n1 -> max p1 (n1 + p2)) (uPeak u2,M.empty) (uPeak u1,uNet u1)
+
+-- The references needed before a term with a continuation needing `after` references.
+-- Where the continuation needs none, the term's peak suffices, since its net is at
+-- most its peak.
+neededBefore :: Children -> Use -> Counts -> Counts
+neededBefore tr u after
+  | uDiverges u = uPeak u
+  | M.size (uNet u) + M.size (uPeak u) <= M.size after
+  = pointwise tr (> 0) (\n p a _ -> max p (n + a)) (uNet u,uPeak u) (after,M.empty)
+  | otherwise
+  = pointwise tr (> 0) (\a _ p n -> max p (n + a)) (after,M.empty) (uPeak u,uNet u)
 
 -- the uses of terms that are evaluated in order
 uses :: [L Use] -> L Use
@@ -442,7 +446,7 @@ roots env m bs check
 -- a body (of a function or closure) whose only variables are its parameters
 closed :: [(Path,Mode)] -> L Use -> L ()
 closed ps check
-  = do u <- local (\ctx -> ctx{ owners = M.map Bound (M.fromList ps) }) check
+  = do u <- local (\ctx -> ctx{ owners = M.map Bound (M.fromList ps), returnNeeds = M.empty }) check
        _ <- leave ps u
        return ()
 
@@ -615,8 +619,11 @@ checkE env g js q expr
       -- the binder is unique if it is used as unique (and the expression's result is unique)
       Let x t e1 e2 -> do u2 <- withOwners [(x,Owned)] (checkE env (M.insert x (V t) g) js q e2)
                           let m = if S.member x (uUnique u2) then Unique else Owned
-                          u1 <- checkE env g M.empty m e1
-                          andThen u1 =<< leave [(x,m) | not (trivialTy env (V t))] u2
+                          rest <- leave [(x,m) | not (trivialTy env (V t))] u2
+                          tr <- get
+                          u1 <- local (\ctx -> ctx{ returnNeeds = neededBefore tr rest (returnNeeds ctx) })
+                                      (checkE env g M.empty m e1)
+                          andThen u1 rest
       -- a persistent root, which holds no reference
       LetGlob x@(Path r _) y ts e
         -> do t <- liftE (globType env y ts)
@@ -760,7 +767,8 @@ destruct env g js q nulls v alts
                   rs <- sequence [alt zc bs e | (bs,e) <- alts]
                   tr <- get
                   -- where `z` is trivial, it has as many references as in the other alternatives,
-                  -- or, if those all diverge, as many as it holds (one if it is owned)
+                  -- or, if those all diverge, as many as it holds minus what the
+                  -- continuation needs
                   let inside = M.filterWithKey (\p _ -> p `within` zc) . refine tr [zc]
                       outside = M.filterWithKey (\p _ -> not (p `within` zc)) . refine tr [zc]
                       adopt c u = u{ uNet = plus tr (outside (uNet u)) c, uPeak = outside (uPeak u) }
@@ -769,7 +777,9 @@ destruct env g js q nulls v alts
                          (u0:_) -> branches [if whole then adopt (inside (uNet u0)) u else u | (whole,u) <- rs]
                          [] | any fst rs && any (uDiverges . snd) rs
                             -> do m <- modeOf enclosingMode z
-                                  branches [if whole then adopt (held m) u else u | (whole,u) <- rs]
+                                  after <- returnNeeds <$> ask
+                                  let consumed = M.filter (> 0) (minus tr (held m) (inside after))
+                                  branches [if whole then adopt consumed u else u | (whole,u) <- rs]
                          _ -> branches (map snd rs)
                   before scrutinee (return u)
                   where
