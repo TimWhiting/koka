@@ -1023,8 +1023,9 @@ data VExpr
   -- of other free variables), with their modes: as it runs at most once, in the scope of its
   -- definition, it may also capture unique and borrowed variables. It is not recursive, but
   -- its body may jump to outer joins.
-  -- As J is ∅ outside tail positions, every jump is a tail call. The parameters are owned,
-  -- except for contexts that are plugged in place (unique). Captures come from
+  -- As J is ∅ outside tail positions, every jump is a tail call. A borrowed parameter
+  -- needs its arguments to stay alive throughout the join body. Perceus makes it owned
+  -- if a jump may need to release a reference after the borrow. Captures come from
   -- elaboration, `Anf`, `DropSpec`, `JoinArgs` and `ExpandReuse`; Perceus passes them owned
   -- at the jumps (or borrowed, where they hold no references). A captured variable is not
   -- bound again in e₂. The descriptions in V̄ do not mention x̄. The type parameters ā

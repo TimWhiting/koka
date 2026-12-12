@@ -74,10 +74,11 @@ import qualified Data.Set as S
 import Control.Monad( foldM, unless )
 import Data.Functor.Const( Const(..) )
 import Data.Functor.Identity( runIdentity )
+import Data.List( transpose )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Build( K, compose )
-import Lidar.Traversal( Destruct(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpTargets, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within )
+import Lidar.Traversal( Destruct(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpArgs, jumpTargets, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within )
 import Lidar.Passes.Common( keepsPtr, letGlobs, paramModes, prefixes, trivialTy, trivialVarIn, NameSupply, defGamma, descendTyped, dropValue, freshFor, perDef, freshPathFrom, lamsTyped, mapLams, nameChildren, projectAll, renamePath, scopeOf )
 import Lidar.Env( Env(..), envOf, boxContents, reuseSize, M, evalM, get, lift, liftE, put, state, StateT, runStateT )
 import Lidar.Query( Gamma, bindAll, globType, inferV, altTypes, lamGamma, lockGamma, uniqueGamma )
@@ -171,6 +172,18 @@ paramEnv pe ps js = PEnv (peEnv pe) (M.fromList [(x,V t) | (x,_,t) <- ps]) js (b
 
 borrowedRoots :: [(Path,Mode,VType)] -> S.Set Name
 borrowedRoots ps = S.fromList [r | (Path r _,Borrowed,_) <- ps]
+
+-- Unlike a call, a jump cannot drop a reference after lending it. If any jump
+-- may lend a reference that needs dropping, transfer it to the parameter instead.
+-- Decide once for all jumps, before processing the body with those modes.
+joinParamsOf :: PEnv -> Name -> [(Path,Mode,VType)] -> VExpr -> [(Path,Mode,VType)]
+joinParamsOf pe j ps e
+  | any (\(_,m,_) -> m == Borrowed) ps = zipWith param ps (transpose (jumpArgs j e) ++ repeat [])
+  | otherwise = ps
+  where
+    param (x,Borrowed,t) vs
+      | not (trivialTy (peEnv pe) (V t)), any (any (ownable pe) . occurrences) vs = (x,Owned,t)
+    param p _ = p
 
 -- The captures of a join point with the parameters `ps` and the body `e`: the topmost of the
 -- variables that the body uses besides its parameters (closed under in-scope alias prefixes), including the
@@ -441,8 +454,9 @@ percExpr pe live expr
       -- a body that holds references to its captures, which every jump passes. A join point
       -- that no jump reaches (`Simplify` can leave one, or this pass, by removing another) is
       -- removed: its captures are dropped before it, by aliases in scope in its body.
-      Join j tvs ps e1 e2
-        -> do let cs = captures pe ps e1
+      Join j tvs params e1 e2
+        -> do let ps = joinParamsOf pe j params e2
+                  cs = captures pe ps e1
                   pe1 = (bind pe [(x,V t) | (x,_,t) <- ps]){ peBorrowed = S.union (borrowedRoots ps) (peBorrowed pe) }
               e1' <- closed pe1 (ownedParams (peEnv pe) ps ++ filter (ownable pe) cs) e1
               (u,e2') <- percE pe{ peJoins = M.insert j ([m | (_,m,_) <- ps],cs) (peJoins pe) } live e2
