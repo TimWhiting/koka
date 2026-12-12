@@ -622,7 +622,15 @@ occurrencesA val = case val of
 
 useVal :: PEnv -> M.Map Path Int -> Mode -> Int -> VVal -> P (K,Int,VVal)
 useVal _ _ Borrowed i v = return (id,i,v)
-useVal pe moving Unique i v = useVal pe moving Owned i v
+-- Even the occurrence that moves a context may follow a dup. Give each unique
+-- use its own path. UniqueJoins removes the copy if the variable stayed unique.
+useVal pe moving Unique i v
+  = do (k,j,w) <- useVal pe moving Owned i v
+       case w of
+         Var x | Just (V t@VCtx{}) <- M.lookup x (peGamma pe)
+           -> do c <- fresh "ctx"
+                 return (k . Let c t (CtxCopy w),j,Var c)
+         _ -> return (k,j,w)
 useVal pe moving Owned i val
   = case val of
       Var x | M.lookup x moving == Just i -> return (id,i+1,val)
