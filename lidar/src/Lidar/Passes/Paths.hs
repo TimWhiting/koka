@@ -36,6 +36,7 @@ module Lidar.Passes.Paths( pathsProgram ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
+import Control.Monad( guard )
 import Control.Monad.State
 import Data.Maybe( listToMaybe )
 import Data.Functor.Const( Const(..) )
@@ -175,7 +176,11 @@ renE global ren expr
                let alts = getConst (descendB (const (Const [])) (const (Const [])) (\bs e -> Const [(bs,e)]) expr)
                listToMaybe [(zip (map fst bs) ps, e) | (bs@(_:_),e) <- alts
                            , let ss = map snd bs, all (not . null) ss
-                           , let ps = map (foldl child z) ss, all (`S.member` inScope) ps]
+                           , Just ps <- [traverse (boundPath . foldl child z) ss]]
+    -- Steps compare by index or tag. Keep the labels of the surviving binders.
+    boundPath x = do y <- S.lookupGE x inScope
+                     guard (x == y)
+                     return y
     sub = described global ren
     scrut = look ren <$> scrutVar expr
     alt bs e = do xs <- mapM bind bs
