@@ -56,7 +56,7 @@ inlineDef def
       DefFun{ defArgs = ps } -> def{ defArgs = [(x,m,substVType sub t) | (x,m,t) <- ps], defRes = substVType sub (defRes def), defBody = body }
       DefVal{} -> def{ defType = substVType sub (defType def), defBody = body }
   where
-    (bindings,scruts,splitBoxes,tested) = valuesE (defBody def)
+    (bindings,scruts,splitBoxes,tested,caseScruts) = valuesE (defBody def)
     -- A structural let can own a copy of a borrowed reference. A uniqueness
     -- test on that copy needs its owning root even when the pointers are equal.
     allVals = M.withoutKeys bindings tested
@@ -74,8 +74,13 @@ inlineDef def
 
     separate | S.null taken || M.null allVals = S.empty
              | otherwise = S.fromList [root n | xs <- M.elems aliases, S.size xs > 1, Path n _ <- S.toList xs]
+    -- A case can account for a reference in a trivial alternative without a drop.
+    -- Keep separately scrutinized aliases: merging their paths can erase such a case
+    -- when the first case has already established the alternative.
+    caseAliases = M.fromListWith (++) [(resolved x,[x]) | x <- S.toList caseScruts]
+    keepCases = S.fromList [root n | xs@(_:_:_) <- M.elems caseAliases, Path n _ <- xs]
     globs = letGlobs (defBody def)
-    vals = M.filter (not . any (belowAny globs) . fvV) (M.withoutKeys allVals (S.union kept separate))
+    vals = M.filter (not . any (belowAny globs) . fvV) (M.withoutKeys allVals (S.unions [kept,separate,keepCases]))
     sub = known vals
     body = substEIn (defScope def) sub (inlineE vals (defBody def))
     variable (Var _) = True
@@ -99,18 +104,20 @@ structural v
       Lit _ -> True
       _ -> False
 
-valuesE :: VExpr -> (Values,S.Set Path,S.Set Path,S.Set Path)
+valuesE :: VExpr -> (Values,S.Set Path,S.Set Path,S.Set Path,S.Set Path)
 valuesE expr = here <> getConst (descendAll (\_ e -> Const (valuesE e)) expr)
   where
     here = case expr of
-             Let x _ (Ret v) _ | structural v -> (M.singleton x v,mempty,mempty,mempty)
-             Deref (Var x) _ _ -> (mempty,S.singleton x,mempty,mempty)
-             LetCast (Var x) _ _ _ -> (mempty,S.singleton x,mempty,mempty)
-             Dup _ x _ -> (mempty,S.singleton x,mempty,mempty)
-             UnboxRu x _ -> (mempty,mempty,S.singleton x,mempty)
-             ReuseBox x _ _ -> (mempty,mempty,S.singleton x,mempty)
-             Lock x _ -> (mempty,mempty,S.singleton x,mempty)
-             IsUnique (Path n _) _ _ -> (mempty,mempty,mempty,S.singleton (root n))
+             Let x _ (Ret v) _ | structural v -> (M.singleton x v,mempty,mempty,mempty,mempty)
+             Deref (Var x) _ _ -> (mempty,S.singleton x,mempty,mempty,mempty)
+             LetCast (Var x) _ _ _ -> (mempty,S.singleton x,mempty,mempty,mempty)
+             Dup _ x _ -> (mempty,S.singleton x,mempty,mempty,mempty)
+             UnboxRu x _ -> (mempty,mempty,S.singleton x,mempty,mempty)
+             ReuseBox x _ _ -> (mempty,mempty,S.singleton x,mempty,mempty)
+             Lock x _ -> (mempty,mempty,S.singleton x,mempty,mempty)
+             IsUnique (Path n _) _ _ -> (mempty,mempty,mempty,S.singleton (root n),mempty)
+             CaseV (Var x) _ -> (mempty,mempty,mempty,mempty,S.singleton x)
+             IsNull (Var x) _ _ -> (mempty,mempty,mempty,mempty,S.singleton x)
              _ -> mempty
 
 -- remove the lets of the inlined values, and the forms that use them as a whole
