@@ -9,7 +9,7 @@
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 -- Type inference and typing-context queries shared by typed IR consumers.
 -- Keep inference in sync with the typing rules in Syntax.
-module Lidar.Query( Gamma, noJoins, bindAll, checkE, inferE, inferA, inferV, globType, signature
+module Lidar.Query( Gamma, noJoins, bindAll, borrowedVars, checkE, inferE, inferA, inferV, globType, signature
                           , inferVar, inferAVar, altTypes, unboxRuGamma, copyRuGamma, reuseCredit, reuseBoxGamma, reuseDef, allocRuGamma, lockGamma, uniqueGamma
                           , lamGamma, tokenTy, litType
                           ) where
@@ -28,11 +28,28 @@ import Lidar.Env( Env(..), Q, funSig, dataBody, lazySides, openFields, boxConten
 type Gamma = M.Map Path Ty
 
 -- J: the join points that can be jumped to (the variables they capture, including those of
--- the join points they jump to, their parameter types and their result type)
-newtype Joins = Joins{ jsPoints :: M.Map Name (S.Set Path,[TVar],[VType],VType) }
+-- the join points they jump to, their parameter modes and types and their result type)
+newtype Joins = Joins{ jsPoints :: M.Map Name (S.Set Path,[TVar],[(Mode,VType)],VType) }
 
 noJoins :: Joins
 noJoins = Joins M.empty
+
+-- A jump cannot drop a temporary after lending it to a join point. Only
+-- structural values can be borrowed directly (see also CheckLinear).
+borrowedVars :: VVal -> Q [Path]
+borrowedVars val
+  = case val of
+      Var x -> return [x]
+      Lit _ -> return []
+      UnitV -> return []
+      TyApp v _ -> borrowedVars v
+      Inj _ _ w -> borrowedVars w
+      Tuple vs -> concat <$> mapM borrowedVars vs
+      Pack _ _ w -> borrowedVars w
+      Some w -> borrowedVars w
+      Null _ -> return []
+      Up w -> borrowedVars w
+      _ -> Left ("borrowed use of a value that is not structural: " ++ show val)
 
 bindAll :: [(Path,Ty)] -> Gamma -> Gamma
 bindAll bs g = foldr (uncurry M.insert) g bs
@@ -164,7 +181,7 @@ inferExpr env g js expr
                                 t <- inferE env (bindAll [(x,V p) | (x,_,p) <- ps] g) js e1
                                 unbound tvs (ftv t ++ ftvCtx g e1)
                                 let caps = joinCaptures (\k -> maybe S.empty (\(cs,_,_,_) -> cs) (M.lookup k (jsPoints js))) xs e1
-                                    points = M.insert j (caps,tvs,[p | (_,_,p) <- ps],t) (jsPoints js)
+                                    points = M.insert j (caps,tvs,[(m,p) | (_,m,p) <- ps],t) (jsPoints js)
                                 checkTy (V t)
                                 -- The two exits may forget different refinements of their result.
                                 let checkExit = case e2 of
@@ -181,7 +198,7 @@ inferExpr env g js expr
               unless (S.disjoint caps (S.fromList (bindersE e)) && not (any (\y -> any (y `within`) (concat xss)) caps))
                 (Left ("recursive join points " ++ show (map joinName ds) ++ " capture a variable that is bound again in their scope"))
               forM_ ds $ \(JoinDef j tvs ps e1) -> joinDescriptions j ps >> unbound tvs (ftv t ++ ftvCtx g e1)
-              let group = M.fromList [(j,(caps,tvs,[p | (_,_,p) <- ps],t)) | JoinDef j tvs ps _ <- ds]
+              let group = M.fromList [(j,(caps,tvs,[(m,p) | (_,m,p) <- ps],t)) | JoinDef j tvs ps _ <- ds]
               forM_ ds $ \(JoinDef _ _ ps e1) -> checkE env (bindAll [(x,V p) | (x,_,p) <- ps] g) js{ jsPoints = group } e1 t
               t <$ checkE env g js{ jsPoints = M.union group (jsPoints js) } e t
       -- the captured variables must still be in scope (`[unbox-ru]` and `[lock]` split a box into its children)
@@ -189,7 +206,8 @@ inferExpr env g js expr
                      Just (caps,tvs,ps,t) -> do forM_ (S.toList caps) $ \x ->
                                                   unless (M.member x g) (Left ("jump to " ++ show j ++ ", which captures " ++ show x ++ ", out of its scope"))
                                                 unless (length ts == length tvs) (Left ("jump to " ++ show j ++ " with " ++ show (length ts) ++ " type arguments"))
-                                                checkArgs env g (map (inst tvs ts) ps) vs
+                                                checkArgs env g (map (inst tvs ts . snd) ps) vs
+                                                mapM_ borrowedVars [v | ((Borrowed,_),v) <- zip ps vs]
                                                 return t
                      Nothing -> Left ("jump to " ++ show j ++ " outside of its scope or not in tail position")
       Plug c v -> do t <- inferV env g c

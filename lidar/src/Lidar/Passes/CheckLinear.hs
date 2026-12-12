@@ -107,7 +107,7 @@ import Lidar.Traversal( child, descendV, destructAOf, destructVOf, dsAlts, dsScr
 import Lidar.Types( checkDupType, prodV )
 import Lidar.Passes.Common( paramModes, prefixes, resultMode, trivialTy, trivialVarIn )
 import Lidar.Env( Env(..), envOf, M, ask, evalM, get, gets, liftE, local, modify )
-import Lidar.Query( Gamma, bindAll, inferV, globType, inferA, inferVar, altTypes, unboxRuGamma, copyRuGamma, reuseBoxGamma, allocRuGamma, lockGamma, uniqueGamma )
+import Lidar.Query( Gamma, bindAll, borrowedVars, inferV, globType, inferA, inferVar, altTypes, unboxRuGamma, copyRuGamma, reuseBoxGamma, allocRuGamma, lockGamma, uniqueGamma )
 
 -- A join capture may be passed even as unique, so its uses are checked as if it were
 -- (`ownerMode`): the jump then makes the same use of it in the enclosing scope. Keep its
@@ -589,18 +589,8 @@ uniqueV env g val
 
 borrowedV :: Env -> Gamma -> VVal -> L Use
 borrowedV env g val
-  = case val of
-      Var x -> inspect env g x
-      Lit _ -> return noUse
-      UnitV -> return noUse
-      TyApp v _ -> borrowedV env g v
-      Inj _ _ w -> borrowedV env g w
-      Tuple vs -> uses (map (borrowedV env g) vs)
-      Pack _ _ w -> borrowedV env g w
-      Some w -> borrowedV env g w
-      Null _ -> return noUse
-      Up w -> borrowedV env g w
-      _ -> fail ("borrowed use of a value that is not structural: " ++ show val)
+  = do xs <- liftE (borrowedVars val)
+       uses (map (inspect env g) xs)
 
 -- closures only have owned parameters
 ownedParams :: AType -> L ()
