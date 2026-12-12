@@ -42,7 +42,7 @@ import Test.QuickCheck
 import Test.QuickCheck.Random( mkQCGen )
 import Test.QuickCheck.Gen( unGen )
 import Lidar
-import Lidar.Types( inst )
+import Lidar.Types( alphaEq, forallA, inst )
 import Lidar.Passes.Paths( pathsProgram )
 import Lidar.Passes.CheckTypes( checkProgram )
 import Lidar.Traversal( bindersE, subexprs, lamsV, descendE, mapV, mapA )
@@ -266,8 +266,9 @@ roundTrip p
                       (if normal p == normal q' then property True else same "annotated /= program" (show p) (show q'))
       where (q',msgs) = annotateProgram q
 
--- The printer spells every NaN alike, and Annotate chooses fresh bound type
--- variables for Ptr annotations. Canonicalise both for the round-trip comparison.
+-- The printer spells every NaN alike. Annotate can take a function reference's
+-- type from its use instead of its declaration, renaming even nested binders.
+-- Use the declared type when the two are alpha-equivalent.
 normal :: Program -> Program
 normal prog = prog{ progDefs = map def (progDefs prog) }
   where
@@ -279,6 +280,10 @@ normal prog = prog{ progDefs = map def (progDefs prog) }
               _ -> runIdentity (descendE pure (Identity . goV) (\_ -> Identity . goE) e)
     goV v = case v of
               Lit l -> Lit (lit l)
+              Ptr t a@(Lidar.Fun f)
+                | Just (SigFun vs ps _ r _) <- M.lookup f (progSigs prog)
+                , let declared = forallA vs (AFun ps r)
+                , alphaEq declared t -> Ptr declared a
               Ptr (AForall bs t) a -> Ptr (AForall bs' (inst bs (map AVar bs') t)) (goA a)
                 where bs' = [-1, -2 .. negate (length bs)]
               _ -> mapV goA goV v
