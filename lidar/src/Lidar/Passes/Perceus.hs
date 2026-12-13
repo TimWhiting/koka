@@ -74,13 +74,12 @@ import qualified Data.Set as S
 import Control.Monad( foldM, unless )
 import Data.Functor.Const( Const(..) )
 import Data.Functor.Identity( runIdentity )
-import Data.List( transpose )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Build( K, compose )
-import Lidar.Traversal( Destructuring(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpArgs, jumpTargets, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within )
-import Lidar.Passes.Common( keepsPtr, letGlobs, paramModes, prefixes, trivialTy, trivialVarIn, NameSupply, defGamma, descendTyped, dropValue, freshFor, perDef, freshPathFrom, lamsTyped, mapLams, nameChildren, projectAll, renamePath, scopeOf )
-import Lidar.Env( Env(..), envOf, boxContents, reuseSize, M, evalM, get, lift, liftE, put, state, StateT, runStateT )
+import Lidar.Traversal( Destructuring(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpTargets, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within )
+import Lidar.Passes.Common( keepsPtr, letGlobs, paramModes, prefixes, trivialTy, trivialVarIn, NameSupply, descendTyped, dropValue, freshFor, perDef, freshPathFrom, mapLams, nameChildren, projectAll, renamePath, scopeOf )
+import Lidar.Env( Env(..), envOf, boxContents, reuseSize, M, evalM, evalStateT, modify, get, lift, liftE, put, state, StateT, runStateT )
 import Lidar.Query( Gamma, bindAll, globType, inferV, altTypes, lamGamma, lockGamma, uniqueGamma )
 import Lidar.Types( inst, isPtr )
 
@@ -107,14 +106,21 @@ perceusProgram prog = perDef (\d -> evalM (perceusDef (envOf prog) d) () (freshF
 
 perceusDef :: Env -> Def -> P Def
 perceusDef env def
-  = do body <- prepare env (defGamma def) (defBody def)
-       case def of
-         DefFun{ defArgs = args }
-           -> (\b -> def{ defBody = b }) <$> closed (paramEnv (PEnv env M.empty M.empty S.empty globs) args M.empty) (ownedParams env args) body
-         DefVal x tvs ini t _
-           -> DefVal x tvs ini t <$> closed (PEnv env M.empty M.empty S.empty globs) [] body
+  = do body <- prepareClosed pe (defBody def)
+       body' <- closed pe (ownedParams env args) body
+       return def{ defBody = body' }
   where
+    args = case def of
+             DefFun{ defArgs = ps } -> ps
+             DefVal{} -> []
+    pe = paramEnv (PEnv env M.empty M.empty S.empty globs) args M.empty
     globs = S.fromList [r | Path r _ <- S.toList (letGlobs (defBody def))]
+
+type JoinParams = [(Path,Mode,VType)]
+
+-- Function, closure and recursive join bodies cannot jump to an enclosing join.
+prepareClosed :: PEnv -> VExpr -> P VExpr
+prepareClosed pe e = evalStateT (prepare pe e) M.empty
 
 -- Bind what the pass would otherwise rewrite and process again: a borrowed argument of a call
 -- that is not `borrowable` and the scrutinee of a value destructuring that is not a variable;
@@ -122,15 +128,19 @@ perceusDef env def
 -- a variable and a path below it (`v` and `v.f`) captures a new variable bound to `v.f` instead,
 -- so that the body holds a reference to each capture: otherwise `v.f` would be borrowed from `v`
 -- there, and the body would drop the reference of `v.f` and duplicate it again where it is used.
-prepare :: Env -> Gamma -> VExpr -> P VExpr
-prepare env g expr
+--
+-- A jump cannot drop a reference after lending it. Visit the continuation of
+-- each join first, transferring ownership to a parameter if any jump needs
+-- to. This way a nested join forwards its parameters with their final modes.
+prepare :: PEnv -> VExpr -> StateT (M.Map Name JoinParams) (M () NameSupply) VExpr
+prepare pe expr
   = case expr of
       _ | (x:_) <- nestedCaptures env g expr
         -> do t <- maybe (fail ("unknown variable " ++ show x)) return (M.lookup x g)
               let inClosures f = runIdentity (descendE pure (pure . mapLams f) (const pure) expr)
               case t of
-                V vt -> do c <- fresh "c"
-                           prepare env g (Let c vt (Ret (Var x)) (inClosures (\_ _ -> renamePath x c)))
+                V vt -> do c <- lift (fresh "c")
+                           prepare pe (Let c vt (Ret (Var x)) (inClosures (\_ _ -> renamePath x c)))
                 -- A boxed operand cannot be let-bound. Rebuild one alias at a time
                 -- inside the closure, so that p.deref.fold can share a capture of p.
                 A _ | Path n ss <- x, step : rest <- reverse ss
@@ -141,8 +151,32 @@ prepare env g expr
                                           _ -> Nothing
                     -> let rebind ps r e | S.member x (fvA (Lam ps r e)) = bindAlias e
                                          | otherwise = e
-                       in prepare env g (inClosures rebind)
+                       in prepare pe (inClosures rebind)
                 A _ -> fail ("captured boxed variable " ++ show x)
+      Join j tvs ps body cont
+        -> do outer <- get
+              put (M.insert j ps outer)
+              cont' <- prepare pe cont
+              params <- get
+              let ps' = params M.! j
+              put (M.alter (const (M.lookup j outer)) j params)
+              body' <- prepare (joinEnv pe ps') body
+              return (Join j tvs ps' body' cont')
+      JoinRec t ds cont
+        -> do let group = S.fromList (map joinName ds)
+                  prepareDef d = do let inner = paramEnv pe (joinParams d) M.empty
+                                    body <- lift (prepareClosed inner (joinBody d))
+                                    return d{ joinBody = body }
+              ds' <- mapM prepareDef ds
+              outer <- get
+              put (M.withoutKeys outer group)
+              cont' <- prepare pe cont
+              modify (M.union (M.restrictKeys outer group))
+              return (JoinRec t ds' cont')
+      Jump j _ vs
+        -> do modify (M.adjust (zipWith transfer vs) j)
+              next expr
+      LetGlob (Path r _) _ _ _ -> descend pe{ peBorrowed = S.insert r (peBorrowed pe) } expr
       Call f tys vs
         | ((i,v):_) <- [(i,v) | (i,(Borrowed,v)) <- zip [0..] (zip (paramModes env f (length vs)) vs), not (borrowable v)]
         -> bindVal "a" v (\s -> Call f tys (take i vs ++ [Var s] ++ drop (i+1) vs))
@@ -152,10 +186,17 @@ prepare env g expr
              v -> bindVal "s" v (\s -> dsBuild ds (Var s) (map snd (dsAlts ds)))
       _ -> next expr
   where
-    next = descendTyped env g (lamsTyped g (prepare env)) (prepare env)
-    bindVal prefix v k = do t <- liftE (inferV env g v)
-                            s <- fresh prefix
-                            prepare env g (Let s t (Ret v) (k s))
+    env = peEnv pe
+    g = peGamma pe
+    transfer v (x,Borrowed,t)
+      | not (trivialTy env (V t)), any (ownable pe) (occurrences v) = (x,Owned,t)
+    transfer _ p = p
+    next = descend pe
+    descend scope = descendTyped env g (lamsV lam) (\g' -> prepare scope{ peGamma = g' })
+    lam ps _ e = lift (prepareClosed pe{ peGamma = lamGamma ps e g, peBorrowed = S.empty } e)
+    bindVal prefix v k = do t <- lift (liftE (inferV env g v))
+                            s <- lift (fresh prefix)
+                            prepare pe (Let s t (Ret v) (k s))
 
 -- the captures of the closures in the operands of an expression that are below another capture
 -- of the same closure (and not of a trivial type), and the captures below those. Only those with
@@ -177,17 +218,8 @@ paramEnv pe ps js = PEnv (peEnv pe) (M.fromList [(x,V t) | (x,_,t) <- ps]) js (b
 borrowedRoots :: [(Path,Mode,VType)] -> S.Set Name
 borrowedRoots ps = S.fromList [r | (Path r _,Borrowed,_) <- ps]
 
--- Unlike a call, a jump cannot drop a reference after lending it. If any jump
--- may lend a reference that needs dropping, transfer it to the parameter instead.
--- Decide once for all jumps, before processing the body with those modes.
-joinParamsOf :: PEnv -> Name -> [(Path,Mode,VType)] -> VExpr -> [(Path,Mode,VType)]
-joinParamsOf pe j ps e
-  | any (\(_,m,_) -> m == Borrowed) ps = zipWith param ps (transpose (jumpArgs j e) ++ repeat [])
-  | otherwise = ps
-  where
-    param (x,Borrowed,t) vs
-      | not (trivialTy (peEnv pe) (V t)), any (any (ownable pe) . occurrences) vs = (x,Owned,t)
-    param p _ = p
+joinEnv :: PEnv -> JoinParams -> PEnv
+joinEnv pe ps = (bind pe [(x,V t) | (x,_,t) <- ps]){ peBorrowed = S.union (borrowedRoots ps) (peBorrowed pe) }
 
 -- The captures of a join point with the parameters `ps` and the body `e`: the topmost of the
 -- variables that the body uses besides its parameters (closed under in-scope alias prefixes), including the
@@ -458,10 +490,9 @@ percExpr pe live expr
       -- a body that holds references to its captures, which every jump passes. A join point
       -- that no jump reaches (`Simplify` can leave one, or this pass, by removing another) is
       -- removed: its captures are dropped before it, by aliases in scope in its body.
-      Join j tvs params e1 e2
-        -> do let ps = joinParamsOf pe j params e2
-                  cs = captures pe ps e1
-                  pe1 = (bind pe [(x,V t) | (x,_,t) <- ps]){ peBorrowed = S.union (borrowedRoots ps) (peBorrowed pe) }
+      Join j tvs ps e1 e2
+        -> do let cs = captures pe ps e1
+                  pe1 = joinEnv pe ps
               e1' <- closed pe1 (ownedParams (peEnv pe) ps ++ filter (ownable pe) cs) e1
               (u,e2') <- percE pe{ peJoins = M.insert j ([m | (_,m,_) <- ps],cs) (peJoins pe) } live e2
               return (u,if S.member j (jumpTargets e2') then Join j tvs ps e1' e2' else e2')
