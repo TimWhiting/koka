@@ -72,7 +72,7 @@ main = do
         Right c -> writeFile out c
     _ -> do hPutStrLn stderr usage; exitFailure
 
--- the constants whose calls with ground arguments `Passes.Closed` may initialise once, on
+-- the constants whose calls with ground arguments `Passes.ExtractClosed` may initialise once, on
 -- demand: those that are not @[never_extract], as for Lean's `extractClosed`
 extractableOf :: Dump -> S.Set Lidar.Name
 extractableOf d
@@ -102,7 +102,7 @@ lowerDump flags d = do
   (final,errs) <- if not (null typeErrs) then return (prog,typeErrs) else lowerProgram' prog
   return (final, [("elab",err) | err <- elabErrs] ++ errs)
   where
-    opts = Options{ optReuse = True, optClosed = True, optPeephole = True, optLazies = Lazies M.empty S.empty M.empty
+    opts = Options{ optReuse = True, optExtractClosed = True, optPeephole = True, optLazies = Lazies M.empty S.empty M.empty
                   , optCheckBetween = checkAll flags
                   , optConstEval = constEval, optExtractable = (`S.member` extractable)
                   , optAssumeUnreachable = False }

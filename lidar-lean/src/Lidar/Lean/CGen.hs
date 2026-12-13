@@ -430,7 +430,7 @@ closureParams args
 -- Lean's closures hold objects, elaboration boxes scalar captures), in an array if they are
 -- more than a closure passes one by one. Applying it consumes the closure and passes the
 -- captures owned, as the closure's body owns them. A token parameter is Lean's world, which
--- the body ignores. The globals extracted by `Passes.Closed` can contain lambdas whose former
+-- the body ignores. The globals extracted by `Passes.ExtractClosed` can contain lambdas whose former
 -- captures are now globals.
 genLam :: Ctx -> [(Path,Mode,VType)] -> VType -> VExpr -> G String
 genLam cx ps r e
@@ -902,7 +902,7 @@ entryPrototypes d used
                | otherwise = intercalate ", " ["lean_object*" | _ <- ips]
 
 -- | The static values (of the given ones) that stand for results of @IO@ actions: values of a
--- type whose constructors take the state of the world (@EST.Out@), which `Passes.Closed`
+-- type whose constructors take the state of the world (@EST.Out@), which `Passes.ExtractClosed`
 -- extracted as the state is @𝟙@ in lidar. Lean allocates such a value in every run of an
 -- action, as the state is a variable, and every allocation counts a heartbeat, which loops that
 -- call @checkSystem@ rely on to run out of heartbeats. Each read of one of these values (a
@@ -1144,7 +1144,7 @@ cgenModule d prog
             in Right (renderString (layoutPretty (LayoutOptions Unbounded) doc) ++ "\n")
   where
     env = envOf prog
-    -- the values that lowering extracted (`Passes.Closed`) are static globals of their own
+    -- the values that lowering extracted (`Passes.ExtractClosed`) are static globals of their own
     closed = M.fromList [(x, "_lt_" ++ encode (show x)) | DefVal{ defName = x } <- progDefs prog, not (M.member x dumpNames)]
     -- the functions that lowering made (`Passes.LambdaLift`, `Passes.TailRec`) get names of that form
     made = M.union closed (M.fromList [(f, "_lt_" ++ encode (show f)) | DefFun{ defName = f } <- progDefs prog, not (M.member f dumpNames)])
