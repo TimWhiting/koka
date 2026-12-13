@@ -115,12 +115,18 @@ shortSteps fields = go []
 defPaths :: Fields -> Def -> PP ann
 defPaths fields def = pathDoc . asBound
   where
-    asBound x = M.findWithDefault x x bound
-    bound = M.fromList [(y,y) | y <- xs]
+    -- Branches can bind the same field with different labels. Inherit the chosen
+    -- label even in descendants bound in only one branch. Some prefixes (SOpen)
+    -- have no binder of their own.
+    asBound x = M.findWithDefault (inherit x) x bound
+    bound = M.fromList [(x,inherit x) | x <- xs]
+    inherit x@(Path r ss) = case reverse ss of
+                              [] -> x
+                              s:rest -> child (asBound (Path r (reverse rest))) s
     pathDoc x = let s = short x
                 in if all (== x) (M.findWithDefault [] s binders) then pretty s else fullPath x
     short (Path r ss) = intercalate "." (escape (show r) : shortSteps fields ss)
-    binders = M.fromListWith (++) ([(short x,[x]) | x <- xs] ++ [(showPath x,[x]) | x <- xs])
+    binders = M.fromListWith (++) [(s,[x]) | x <- M.elems bound, s <- [short x, showPath x]]
     xs = params ++ bindersE (defBody def)
     params = case def of
                DefFun{ defArgs = ps } -> [x | (x,_,_) <- ps]
