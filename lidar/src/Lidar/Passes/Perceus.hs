@@ -480,7 +480,7 @@ percExpr pe live expr
       CaseLit v alts def
         -> do (u,es) <- branches pe live (usesOf pe (S.toList (fvV v))) [Branch pe [] [] e | e <- map snd alts ++ [def]] []
               return (u,CaseLit v (zip (map fst alts) es) (last es))
-      -- `Lazy` frees a unique cell: the cell becomes a credit, which `free` consumes
+      -- `LazyUpdate` frees a unique cell: the cell becomes a credit, which `free` consumes
       IsUnique x e1 e2
         -> do (u,[e1',e2']) <- branches pe live (usesOf pe [x]) [Branch pe{ peGamma = uniqueGamma (peGamma pe) x } [] [] e1, Branch pe [] [] e2] []
               return (u,IsUnique x e1' e2')

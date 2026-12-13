@@ -23,7 +23,7 @@ module Lidar
   , annotateProgram
     -- * Checking and lowering
   , checkTypes
-  , Options(..), Lazies(..)
+  , Options(..), LazyInfo(..)
   , lowerProgram, lowerProgramTimed
   ) where
 
@@ -36,7 +36,7 @@ import Data.List( nubBy )
 import Data.Function( on )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Env( Lazies(..) )
+import Lidar.Env( LazyInfo(..) )
 import Lidar.Force( rnf )
 import Lidar.Pretty( ppr, prettyProgram )
 import Lidar.Parse( parseProgram, unknownA, unknownV )
@@ -54,7 +54,7 @@ import Lidar.Passes.FillCredits( fillCreditsProgram )
 import Lidar.Passes.Inline( inlineProgram )
 import Lidar.Passes.JoinArgs( joinArgsProgram )
 import Lidar.Passes.LambdaLift( lambdaLiftProgram )
-import Lidar.Passes.Lazy( lazyProgram )
+import Lidar.Passes.LazyUpdate( lazyUpdateProgram )
 import Lidar.Passes.Match( matchProgram )
 import Lidar.Passes.Paths( pathsProgram )
 import Lidar.Passes.Peephole( peepholeProgram )
@@ -71,7 +71,7 @@ data Options = Options
   { optReuse     :: Bool                -- ^ reuse memory (and check FIP annotations)
   , optExtractClosed :: Bool            -- ^ extract closed values (`Passes.ExtractClosed`)
   , optPeephole  :: Bool                -- ^ run the final peephole pass
-  , optLazies    :: Lazies              -- ^ the lazy constructors (`Passes.Lazy`)
+  , optLazy      :: LazyInfo            -- ^ the lazy constructors (`Passes.LazyUpdate`)
   , optCheckBetween :: Bool             -- ^ run the required checks after every pass, not only
                                         --   after the last one (to find the pass that breaks them)
   , optConstEval :: Name -> Bool        -- ^ the functions whose calls with ground arguments the
@@ -109,7 +109,7 @@ pipeline opts
     , purePass "paths" pathsProgram
     ]
     ++ [purePass "unreachable" unreachableProgram | optAssumeUnreachable opts]
-    ++ [ Pass "lazy" (lazyProgram (optLazies opts))
+    ++ [ Pass "lazy-update" (lazyUpdateProgram (optLazy opts))
        , Pass "contify" contifyProgram
        , Pass "anf" anfProgram
        , Pass "simplify" simplifyProgram

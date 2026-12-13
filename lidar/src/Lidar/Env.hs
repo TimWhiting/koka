@@ -10,7 +10,7 @@
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 -- The global environment of a typed IR program, queries on it and on types that need no
 -- typing context, the lazy metadata, and the monad for typed IR consumers.
-module Lidar.Env( Env(..), Q, Lazies(..), envOf, funSig, dataBody, pointerShape, lazySides, openFields, boxContents, reuseSize, noHeapCredit
+module Lidar.Env( Env(..), Q, LazyInfo(..), envOf, funSig, dataBody, pointerShape, lazySides, openFields, boxContents, reuseSize, noHeapCredit
                         , M, runM, evalM, liftE
                         , module Control.Monad.Reader, module Control.Monad.State
                         ) where
@@ -49,12 +49,12 @@ type Q a = Either String a
 envOf :: Program -> Env
 envOf prog = Env (progTypes prog) (progSigs prog) (progExterns prog)
 
--- The metadata of lazy types that elaboration (`Elab.Lazy`) passes to `Passes.Lazy`:
+-- The metadata of lazy types that elaboration (`Elab.Lazy`) passes to `Passes.LazyUpdate`:
 -- the `lazy-C` functions with the tag of their constructor, the size of its cell and its
 -- fields (with the padding, see `Elab.TypeInfo.conFieldTypes`), the
 -- `lazy-eval-locked` functions, and the tag of the indirection ι of each lazy type.
-data Lazies = Lazies{ lzCons :: M.Map Name (Int,Int,[VType]), lzLocked :: S.Set Name
-                    , lzIndirect :: M.Map Name Int }
+data LazyInfo = LazyInfo{ lzCons :: M.Map Name (Int,Int,[VType]), lzLocked :: S.Set Name
+                        , lzIndirect :: M.Map Name Int }
 
 funSig :: Env -> Name -> [AType] -> Q ([VType],VType)
 funSig env f tys

@@ -10,7 +10,7 @@
 
   A drop of a box that is a heap block becomes `let r = reuse z in drop z.contents; e`: if the
   box was unique, its block is kept as a reuse credit `r` (`DropSpec` expands the form). A
-  `free` of a credit (from Perceus's `reuse`, or from `Lazy`) keeps the credit instead. A box of the same
+  `free` of a credit (from Perceus's `reuse`, or from `LazyUpdate`) keeps the credit instead. A box of the same
   size that is allocated in the continuation of the drop uses that block. A credit
   that is used in some branch of a case is freed in the other branches.
   Credit descriptions follow payload destructuring and credit aliases, allowing

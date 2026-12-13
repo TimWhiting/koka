@@ -591,7 +591,7 @@ elabApp f args resTp
   | any (`isPrim` f) [nameCCtxHoleCreate, nameFieldAddrOf]
   = failE "a hole outside of a context"
   -- `memoize(x, v)` writes an indirection to `v` over the lazy value `x` under evaluation
-  -- (`[memoize-ptr]`; `Passes.Lazy` makes `x` a cell)
+  -- (`[memoize-ptr]`; `Passes.LazyUpdate` makes `x` a cell)
   | isPrim nameLazyMemoize f, [x,v] <- args
   = do (info,_) <- dataArgs (typeOf x)
        ind <- maybe (failE ("memoizing a value that is not lazy: " ++ show (typeOf x))) return (lazyIndirectIndex info)

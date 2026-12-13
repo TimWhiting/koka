@@ -40,7 +40,7 @@ library
       Lidar.Passes.Inline
       Lidar.Passes.JoinArgs
       Lidar.Passes.LambdaLift
-      Lidar.Passes.Lazy
+      Lidar.Passes.LazyUpdate
       Lidar.Passes.Match
       Lidar.Passes.Paths
       Lidar.Passes.Peephole

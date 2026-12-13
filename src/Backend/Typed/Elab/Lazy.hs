@@ -7,7 +7,7 @@
 -----------------------------------------------------------------------------
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 
--- Koka's conventions for lazy types: the functions that evaluate them (for `Passes.Lazy`),
+-- Koka's conventions for lazy types: the functions that evaluate them (for `Passes.LazyUpdate`),
 -- and its tests of WHNF.
 module Backend.Typed.Elab.Lazy( lazyFuns, whnfTests ) where
 
@@ -21,20 +21,20 @@ import Kind.Newtypes
 import Type.Type( lazyName, conInfoName )
 import Lidar.Syntax
 import Backend.Typed.LidarName( toLidar )
-import Lidar.Env( Env(..), Lazies(..), reuseSize, lazySides )
+import Lidar.Env( Env(..), LazyInfo(..), reuseSize, lazySides )
 import Lidar.Traversal( descendAll, fvE )
 import Backend.Typed.Elab.TypeInfo( conFieldTypes, lazyIndirectIndex )
 import Backend.Typed.Elab.Monad( E, fresh )
 
-lazyFuns :: Newtypes -> TypeDefs -> Lazies
+lazyFuns :: Newtypes -> TypeDefs -> LazyInfo
 lazyFuns nt tdefs
-  = Lazies (M.fromList [(funName info (show (unqualify (conInfoName con))), (tag,n,fs))
-                       | (info,tvs,thunks) <- infos, (tag,con) <- cons info
-                       , not (isLazyIndirectConName (conInfoName con))
-                       , Just (ABox s) <- [lookup tag thunks], Right n <- [reuseSize s]
-                       , Right fs <- [conFieldTypes nt (map AVar tvs) con]])
-           (S.fromList [funName info "eval-locked" | (info,_,_) <- infos])
-           (M.fromList [(toLidar (dataInfoName info), tag) | (info,_,_) <- infos, Just tag <- [lazyIndirectIndex info]])
+  = LazyInfo (M.fromList [(funName info (show (unqualify (conInfoName con))), (tag,n,fs))
+                         | (info,tvs,thunks) <- infos, (tag,con) <- cons info
+                         , not (isLazyIndirectConName (conInfoName con))
+                         , Just (ABox s) <- [lookup tag thunks], Right n <- [reuseSize s]
+                         , Right fs <- [conFieldTypes nt (map AVar tvs) con]])
+             (S.fromList [funName info "eval-locked" | (info,_,_) <- infos])
+             (M.fromList [(toLidar (dataInfoName info), tag) | (info,_,_) <- infos, Just tag <- [lazyIndirectIndex info]])
   where
     env = Env tdefs M.empty M.empty
     cons info = zip [0..] (dataInfoConstrs info)

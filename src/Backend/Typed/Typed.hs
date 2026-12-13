@@ -35,7 +35,7 @@ typedFromCore enableReuse enableClosed assumeUnreachable checkAll nt ffi imports
         opts                   = Options{ optReuse     = enableReuse
                                         , optExtractClosed = enableClosed
                                         , optPeephole  = null elabErrs
-                                        , optLazies    = lazyFuns nt (progTypes eprog)
+                                        , optLazy      = lazyFuns nt (progTypes eprog)
                                         , optCheckBetween = checkAll
                                         , optConstEval = const False
                                         , optExtractable = (`S.member` extractable)

@@ -1094,8 +1094,8 @@ data VExpr
   --  ──────────────────────────────────────────────────────────── [memoize-ptr]
   --   Γ, x : T⟨B̄⟩* | J ⊢ memoize x (d (injₖ v)) : T⟨B̄⟩*
   --
-  -- Only in input programs, before `Passes.Lazy`: Koka's `memoize(x, v)` is the indirection
-  -- to v written over the lazy value x under evaluation. `Passes.Lazy` makes x a cell, and
+  -- Only in input programs, before `Passes.LazyUpdate`: Koka's `memoize(x, v)` is the indirection
+  -- to v written over the lazy value x under evaluation. `Passes.LazyUpdate` makes x a cell, and
   -- `CheckLinear` (after it) rejects this rule.
   | Memoize VVal Side Int VVal
 

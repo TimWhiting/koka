@@ -40,7 +40,7 @@
   `y.fold.delay.injⱼ.contents`. Elaboration has made Koka's tests of WHNF `[if-whnf]`
   (`Elab.Lazy.whnfTests`).
 -}
-module Lidar.Passes.Lazy( lazyProgram ) where
+module Lidar.Passes.LazyUpdate( lazyUpdateProgram ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
@@ -51,10 +51,10 @@ import Lidar.Build( prodVal, padFields )
 import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, perDef, substE, substJump )
 import Lidar.Traversal( child, descendE, fvE, fvV, lamsV )
 import Lidar.Pretty( ppr )
-import Lidar.Env( Env(..), Lazies(..), envOf, dataBody, reuseSize, lazySides, M, asks, evalM, gets, liftE, local, modify, state )
+import Lidar.Env( Env(..), LazyInfo(..), envOf, dataBody, reuseSize, lazySides, M, asks, evalM, gets, liftE, local, modify, state )
 
 -- the lazy value of `lazy-eval-locked` and its type
-data LEnv = LEnv{ leEnv :: Env, leLazies :: Lazies, leLocked :: Maybe (Path,AType) }
+data LEnv = LEnv{ leEnv :: Env, leInfo :: LazyInfo, leLocked :: Maybe (Path,AType) }
 
 -- fresh names, and the smallest cell passed to each parameter of a join point
 type L a = M LEnv (NameSupply, M.Map Name (M.Map Int Int)) a
@@ -65,9 +65,9 @@ type Cells = M.Map Path (Int,AType)
 fresh :: String -> L Path
 fresh s = state (\(ns,js) -> let (x,ns') = freshPathFrom ("lz" ++ s) ns in (x,(ns',js)))
 
-lazyProgram :: Lazies -> Program -> (Program,[String])
-lazyProgram lazies prog
-  = let (prog',errs) = perDef (\d -> evalM (lazyDef d) (LEnv (envOf prog) lazies Nothing) (freshFor d, M.empty)) prog
+lazyUpdateProgram :: LazyInfo -> Program -> (Program,[String])
+lazyUpdateProgram info prog
+  = let (prog',errs) = perDef (\d -> evalM (lazyDef d) (LEnv (envOf prog) info Nothing) (freshFor d, M.empty)) prog
         cells = M.fromList [(f,c) | DefFun f _ ((_,_,c@VCell{}):_) _ _ _ _ _ <- progDefs prog']
     in (prog'{ progSigs = M.mapWithKey (withCell cells) (progSigs prog) }, errs)
   where
@@ -80,15 +80,15 @@ lazyProgram lazies prog
 -- parameter of `lazy-eval-locked` is the lazy value that it locks
 lazyDef :: Def -> L Def
 lazyDef def
-  = do lazies <- asks leLazies
+  = do info <- asks leInfo
        case def of
          DefFun{ defName = f, defArgs = (x,m,t):ps, defBody = body }
-           | Just (_,n,_) <- M.lookup f (lzCons lazies)
+           | Just (_,n,_) <- M.lookup f (lzCons info)
            -> case t of
-                VPtr a@(ACon tc _) | M.member tc (lzIndirect lazies)
+                VPtr a@(ACon tc _) | M.member tc (lzIndirect info)
                   -> (\body' -> def{ defArgs = (x,m,VCell n a):ps, defBody = body' }) <$> cellE (M.singleton x (n,a)) body
                 _ -> fail ("a lazy constructor function whose first parameter is not a lazy value: " ++ show x)
-           | S.member f (lzLocked lazies), VPtr a <- t
+           | S.member f (lzLocked info), VPtr a <- t
            -> (\body' -> def{ defBody = body' }) <$> local (\le -> le{ leLocked = Just (x,a) }) (cellE M.empty body)
          _ -> (\body -> def{ defBody = body }) <$> cellE M.empty (defBody def)
 
@@ -101,7 +101,7 @@ cellE cs expr
   = fail ("the cell " ++ show c ++ " is not filled")
 cellE cs expr
   = do locked <- asks leLocked
-       cons <- asks (lzCons . leLazies)
+       cons <- asks (lzCons . leInfo)
        case expr of
          Deref (Var x) y (Unfold y' z (IfWhnf z' (s,e1) (l,CaseA l' alts def)))
            | Just (x',a) <- locked, x == x', y' == y, z' == z, l' == l, M.null cs
@@ -216,7 +216,7 @@ sidesOf a
 -- the tag of the indirection of a lazy type
 indirectOf :: AType -> L Int
 indirectOf a
-  = do inds <- asks (lzIndirect . leLazies)
+  = do inds <- asks (lzIndirect . leInfo)
        case a of
          ACon n _ | Just i <- M.lookup n inds -> return i
          _ -> fail ("not a lazy type: " ++ ppr (A a))

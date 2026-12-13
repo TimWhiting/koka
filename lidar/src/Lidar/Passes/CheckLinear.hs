@@ -735,7 +735,7 @@ checkE env g js q expr
       Total k e -> do ownedResult expr
                       leave [(k,Owned)] =<< withOwners [(k,Owned)] (checkE env (M.insert k (V VWorld) g) M.empty Owned e)
       Plug c v -> ownedResult expr >> uses [uniqueV env g c, ownedV env g v]
-      -- after `Passes.Lazy`, only a cell is memoized (not `[memoize-ptr]`)
+      -- after `Passes.LazyUpdate`, only a cell is memoized (not `[memoize-ptr]`)
       Memoize c _ _ v -> do tc <- liftE (inferV env g c)
                             case tc of
                               VCell{} -> ownedResult expr >> uses [ownedV env g v, ownedV env g c]
