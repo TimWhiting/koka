@@ -26,7 +26,7 @@ import Lidar.Force( NFData, rnf )
 import Lidar.Lean.Dump
 import Lidar.Lean.Elab
 import Lidar.Lean.CGen
-import Lidar.Lean.CGen.Ground( foldable )
+import Lidar.Lean.CGen.Ground( constEval )
 import Lidar.Lean.Decls( leanName )
 
 usage :: String
@@ -104,7 +104,7 @@ lowerDump flags d = do
   where
     opts = Options{ optReuse = True, optClosed = True, optPeephole = True, optLazies = Lazies M.empty S.empty M.empty
                   , optCheckBetween = checkAll flags
-                  , optFoldable = foldable, optExtractable = (`S.member` extractable)
+                  , optConstEval = constEval, optExtractable = (`S.member` extractable)
                   , optAssumeUnreachable = False }
     extractable = extractableOf d
     lowerProgram' prog

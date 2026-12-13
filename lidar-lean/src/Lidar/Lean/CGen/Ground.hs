@@ -11,11 +11,11 @@ them: constructor objects, strings and closures with reference count 0, which th
 counts or frees, and no initialiser. A value is a C global that points to its object, or holds
 its scalar.
 
-Calls of @Name.mkStr@, @Name.str@ and @Name.num@ are folded into the constructor objects of the
+Calls of @Name.mkStr@, @Name.str@ and @Name.num@ are evaluated into the constructor objects of the
 names, with the hashes that Lean computes (@Name.hash@), and the conversions of literals to
 scalars (@UInt32.ofNat@) into the scalars.
 -}
-module Lidar.Lean.CGen.Ground( foldable, groundDecls, closureInit, cString ) where
+module Lidar.Lean.CGen.Ground( constEval, groundDecls, closureInit, cString ) where
 
 import Control.Monad( foldM )
 import qualified Data.Map as M
@@ -33,12 +33,12 @@ import Lidar.Lean.Decls( leanName, rawOfNat )
 import Lidar.Lean.CGen.Layout
 
 ------------------------------------------------------------------------------
--- Folded calls
+-- Constant-evaluated calls
 ------------------------------------------------------------------------------
 
--- | The functions whose calls with ground arguments are folded at compile time.
-foldable :: Name -> Bool
-foldable f = S.member f (S.fromList (M.keys ofNats ++ mkStrs ++ [nameStr, nameNum]))
+-- | The functions whose calls with ground arguments are evaluated at compile time.
+constEval :: Name -> Bool
+constEval f = S.member f (S.fromList (M.keys ofNats ++ mkStrs ++ [nameStr, nameNum]))
 
 -- the conversions of literals to scalars (`Decls.rawOfNat`)
 ofNats :: M.Map Name Raw
@@ -114,7 +114,7 @@ type G s a = M (Ctx s) (St s) a
 groundDecls :: Env -> (AVal -> s -> Either String (String,s)) -> M.Map Name String -> (Name -> Bool) -> Program -> s -> ([String], M.Map Name (String,String),s)
 groundDecls env closure cnames local prog initial = go (groundOrder grounds) (St initial [] 0 M.empty M.empty M.empty) M.empty
   where
-    grounds = groundValues foldable prog
+    grounds = groundValues constEval prog
     types = M.fromList [(x,t) | DefVal x _ _ t _ <- progDefs prog]
     go [] st protos = (reverse (stDecls st), protos, stClosures st)
     go (x:xs) st protos
@@ -141,7 +141,7 @@ writeValue x t (Ground binds res)
                        modify (\st -> st{ stLocals = M.insert y v (stLocals st), stGamma = M.insert y (V ty) (stGamma st) })
     binding ty b = case b of
                      GValue w -> genVal w
-                     GCall f _ vs -> foldCall ty f vs
+                     GCall f _ vs -> evalCall ty f vs
                      GGlob g _ -> gets (M.lookup g . stGlobals) >>= maybe (fail ("not static: " ++ show g)) return
 
 leafC :: GLeaf -> String
@@ -259,10 +259,10 @@ stringObject s
     in object "lean_string_object" ("{.m_header = " ++ header "0" 0 249 ++ ", .m_size = " ++ show (size + 1) ++ ", .m_capacity = "
                                     ++ show (size + 1) ++ ", .m_length = " ++ show len ++ ", .m_data = " ++ lit ++ "}")
 
--- A folded call: the conversion of a literal to a scalar, or the constructor of a name, whose
+-- A constant-evaluated call: the conversion of a literal to a scalar, or the constructor of a name, whose
 -- object holds its prefix, its last component and its hash.
-foldCall :: VType -> Name -> [VVal] -> G s Val
-foldCall t f vs
+evalCall :: VType -> Name -> [VVal] -> G s Val
+evalCall t f vs
   | Just _ <- M.lookup f ofNats, [v] <- vs, Just n <- intValue v, VRaw r <- t
   = return (leavesOnly [GScalar (n `mod` (2 ^ (8 * maybe 8 id (scalarSize r))))])
   | f `elem` mkStrs
@@ -276,7 +276,7 @@ foldCall t f vs
   = do pv <- genVal p
        h <- prefixHash pv
        name 2 pv (GObj (tagged n)) (mixHash h (fromInteger n))
-  | otherwise = fail ("cannot fold " ++ show f)
+  | otherwise = fail ("cannot evaluate " ++ show f)
   where
     anonymous = Val [GObj (tagged 0)] Nothing (Just anonymousHash)
     -- the only name without an object is `anonymous`
