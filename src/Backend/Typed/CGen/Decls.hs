@@ -122,7 +122,7 @@ valueDecls (d,v)
       -- (a single constructor whose only field is a sum is that sum, see `conFields`)
       VSum ts | length ts == length labels, isEnum v -> enumDecls ts ++ dupDrop ++ [enumBox]
       VSum ts | length ts == length labels, Just alts <- mapM altFields (zip ts labels) -> sumDecls ts alts ++ dupDrop
-      VSum _ | length labels > 1 -> structural ++ dupDrop
+      _ | length labels > 1 -> structural ++ dupDrop
       _ | [lbl] <- labels, not (null (leaves v)), Just fields <- namedFields lbl v
         -> singleDecls lbl fields ++ dupDrop ++ box
       _ -> structural ++ dupDrop ++ box

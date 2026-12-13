@@ -7,12 +7,13 @@
 -----------------------------------------------------------------------------
 
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
-module Backend.Typed.Elab.Coerce( coerce, coerceInst, coerceExpr, coerceYielded, coerceResult, coerceTested, Test(..), yieldingCase, genVal, genPtr, applyFun, wrapped ) where
+module Backend.Typed.Elab.Coerce( caseValue, fieldsOf, coerce, coerceInst, coerceExpr, coerceYielded, coerceResult, coerceTested, Test(..), yieldingCase, genVal, genPtr, applyFun, wrapped ) where
 
 import qualified Data.Map as M
+import Data.List( sortOn )
 import Data.Maybe( isJust )
 import Lidar.Syntax
-import Lidar.Build( K, compose, castTo, yieldedWith )
+import Lidar.Build( K, compose, mixedInj, prodVal, castTo, yieldedWith )
 import Lidar.Traversal( child, hasRegion )
 import Lidar.Types
 import Lidar.Elab.TypeMatch( match )
@@ -67,7 +68,7 @@ coerce from to v
 boxV :: VType -> VVal -> E (K,VVal)
 boxV t v
   | isMultiSum t = do r <- fresh "b"
-                      body <- leafAV t v (\i a -> return (Ret (Ptr (boxA t) (injA (shapeLeaves t) i a))))
+                      body <- leafAV (VPtr (boxA t)) t v (\i a -> return (Ret (Ptr (boxA t) (injA (shapeLeaves t) i a))))
                       return (Let r (VPtr (boxA t)) body, Var r)
   | VRaw r <- t  = return (id, Ptr (AScalar r) (Scalar v))
   | Just s <- scalarField t = do (k1,w) <- fieldOf t v
@@ -90,16 +91,42 @@ fieldOf t v
 
 -- the boxed leaf of `v : t` and its position in `shapeLeaves(t)`, given to the continuation in
 -- every alternative
-leafAV :: VType -> VVal -> (Int -> AVal -> E VExpr) -> E VExpr
-leafAV t v k
-  | VSum ts <- t, isMultiSum t = CaseV v <$> mapM alt (zip3 [0..] (leafStarts ts) ts)
-  | otherwise                  = k 0 (boxLeaf t v)
+leafAV :: VType -> VType -> VVal -> (Int -> AVal -> E VExpr) -> E VExpr
+leafAV res t v k
+  | Just ts <- valueAlts t, isMultiSum t
+  = caseValue res t v id $ \i w ->
+      leafAV res (snd (ts !! i)) w (k . (+ (leafStarts ts !! i)))
+  | otherwise = k 0 (boxLeaf t v)
+
+-- Match in the requested order. The two tags of a mixed sum always agree.
+caseValue :: VType -> VType -> VVal -> (Int -> Int) -> (Int -> VVal -> E VExpr) -> E VExpr
+caseValue res t v order branch
+  = case t of
+      VSum ts -> cases v ts order branch
+      VProd [(_,VSum ss),(_,VSum rs)] | Just ts <- viewMixedSum t ->
+        do (k,[s,r]) <- fieldsOf 2 v
+           fmap k $ cases s ss order $ \i x ->
+             cases r rs id $ \j y ->
+               if i /= j then return (Unreachable Nothing res)
+               else let (_,a,b) = ts !! i
+                    in branch i (prodVal ([x | a /= VUnit] ++ [y | b /= VUnit]))
+      _ -> failE "expected a value sum"
   where
-    alt (i,start,(c,ti)) = do y <- case v of
-                                     Var z -> return (child z (SInjV i c))
-                                     _     -> fresh "y"
-                              body <- leafAV ti (Var y) (k . (+ start))
-                              return (i, y, body)
+    -- Elaborate in constructor order to keep fresh names stable, then order the tests.
+    cases w ts priority body = CaseV w . sortOn (\(i,_,_) -> priority i) <$> mapM alt (zip [0..] ts)
+      where
+        alt (i,(c,_)) = do y <- case w of
+                                  Var z -> return (child z (SInjV i c))
+                                  _     -> fresh "y"
+                           b <- body i (Var y)
+                           return (i,y,b)
+
+-- Undo prodVal, projecting only when the product is not already a tuple.
+fieldsOf :: Int -> VVal -> E (K,[VVal])
+fieldsOf 1 v = return (id,[v])
+fieldsOf _ (Tuple vs) = return (id,vs)
+fieldsOf n v = do xs <- mapM (const (fresh "field")) [1..n]
+                  return (compose (zipWith (Proj v) [0..] xs), map Var xs)
 
 unboxV :: VType -> VVal -> E (K,VVal)
 unboxV t v
@@ -115,7 +142,7 @@ unboxAV t a
   | otherwise
   = case t of
       VUnit -> return (id, UnitV)
-      VSum ts | isMultiSum t ->
+      _ | Just ts <- valueAlts t, isMultiSum t ->
         do r <- fresh "s"
            body <- caseSum (leafCons ts) (shapeLeaves t) a (\j y -> (\(k,w) -> k (Ret w)) <$> unboxLeaf t j y)
            return (Let r t body, Var r)
@@ -136,11 +163,18 @@ unboxAV t a
 -- the value of type `t` whose leaf at position `j` is `y`
 unboxLeaf :: VType -> Int -> Path -> E (K,VVal)
 unboxLeaf t j y
-  | VSum ts <- t, isMultiSum t
+  | Just ts <- valueAlts t, isMultiSum t, Just parts <- viewMixedSum t
   = do let (i,start) = last [(i,s) | (i,s) <- zip [0..] (leafStarts ts), s <= j]
        (k,w) <- unboxLeaf (snd (ts !! i)) (j - start) y
-       return (k, Inj i t w)
-  | otherwise = unboxAV t y
+       case parts !! i of
+         (_,VUnit,_) -> return (k, mixedInj parts i UnitV w)
+         (_,_,VUnit) -> return (k, mixedInj parts i w UnitV)
+         _ -> do (p,[s,r]) <- fieldsOf 2 w
+                 return (k . p, mixedInj parts i s r)
+  -- Non-unit leaves are always boxed by boxLeaf, even raw scalars.
+  | VUnit <- t = return (id, UnitV)
+  | otherwise = do x <- fresh "x"
+                   return (Unbox y x, Var x)
 
 -- whether two types differ only in their `?`s and tokens, but not in a token at the top, so
 -- that a cast (`castV`, `castE`) or a trusted removal of a `?` (`checked`) relates them

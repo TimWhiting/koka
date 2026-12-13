@@ -13,11 +13,12 @@ module Lidar.Elab.Representation( rep, boxrep, boxA, shapeLeaves, leafCons
                                 , scalarField, varV, atAny, sumOf
                                 , tapp, injA, caseSum
                                 , withField, leafField, leafStarts, boxLeaf, isMultiSum
-                                , ptrA, funPair, knownFun, conValue, viewMixedSum ) where
+                                , ptrA, funPair, knownFun, conValue, viewMixedSum, valueAlts ) where
 
 import qualified Data.Map as M
 import Lidar.Name( Name )
-import Lidar.Types( Sort(..), sortOf, Sub, atAny, underNull, withToken, unToken, isToken, inst, tokenParam )
+import Lidar.Build( mixedInj )
+import Lidar.Types( prodV, Sort(..), sortOf, Sub, atAny, underNull, withToken, unToken, isToken, inst, tokenParam )
 import Lidar.Syntax
 import Lidar.Layout( leaves, isEnum )
 import Lidar.Traversal( child )
@@ -97,15 +98,14 @@ shapeA t = sumOf (shapeLeaves t)
 
 -- the constructors of the leaves of a value sum (`shapeLeaves`): those of a nested sum are its own
 leafCons :: [(Con,VType)] -> [Con]
-leafCons ts = concat [case s of { VSum us@(_:_) -> leafCons us; _ -> [c] } | (c,s) <- ts]
+leafCons ts = concat [case valueAlts s of { Just us@(_:_) -> leafCons us; _ -> [c] } | (c,s) <- ts]
 
 -- the alternatives of a value, where those of nested sums are spliced in, in order
 shapeLeaves :: VType -> [AType]
 shapeLeaves t
-  = case t of
+  | Just ts@(_:_) <- valueAlts t = concatMap (shapeLeaves . snd) ts
+  | otherwise = case t of
       VUnit   -> [AUnit]
-      VSum [(_,s)] -> shapeLeaves s
-      VSum ts | not (null ts) -> concatMap (shapeLeaves . snd) ts
       VSum _      -> [ABox t]
       VPtr _      -> [ABox t]
       VProd _     -> [ABox t]
@@ -194,9 +194,14 @@ viewMixedSum t
     -- `Con` compares equal regardless of its name
     conNames ts = [n | (Con n,_) <- ts]
 
+-- The payload of each constructor when boxed, omitting the absent half.
+valueAlts :: VType -> Maybe [(Con,VType)]
+valueAlts (VSum ts) = Just ts
+valueAlts t = do alts <- viewMixedSum t
+                 return [(c,prodV (filter (/= VUnit) [s,r])) | (c,s,r) <- alts]
+
 isMultiSum :: VType -> Bool
-isMultiSum (VSum ts) = length ts > 1
-isMultiSum _         = False
+isMultiSum = maybe False ((> 1) . length) . valueAlts
 
 ptrA :: VType -> AType
 ptrA (VPtr a) = a
@@ -226,7 +231,7 @@ knownFun v tys
       _                                                      -> Nothing
 
 -- The value of the constructor with index i of the datatype `T⟨B̄⟩`, given its fields `v` (a
--- value of its field types, padded) and the types of their existentials: an injection into
+-- value of its field types, padded, in scan/raw order for a mixed alternative) and the types of their existentials: an injection into
 -- a value sum, or a pointer to the folded injection of its shape (`Box`, or `1` without
 -- fields) into the unfolding of `T⟨B̄⟩`, also of a lazy one.
 conValue :: MonadFail m => TypeDefs -> Name -> [AType] -> Int -> Sub -> VVal -> m VVal
@@ -235,8 +240,13 @@ conValue tdefs tname args i exSub v
       Just d@TypeDef{ tdefParams = tvs } | length tvs == length args
         -> case tdefBody d of
              BodyValue b -> case inst tvs args b of
-                              t@(VSum ts) | length (tdefLabels d) > 1, (_,s):_ <- drop i ts
-                                -> return (Inj i t (pack s))
+                              t | length (tdefLabels d) > 1, Just ts <- viewMixedSum t
+                                , (_,s,r):_ <- drop i ts
+                                -> case (s,r,v) of
+                                     (VUnit,_,_) -> return (mixedInj ts i UnitV (pack r))
+                                     (_,VUnit,_) -> return (mixedInj ts i (pack s) UnitV)
+                                     (_,_,Tuple [x,y]) -> return (mixedInj ts i (packWith s x) y)
+                                     _ -> fail "expected a scan and a raw payload"
                               t -> return (pack t)
              BodyRef b -> do let t = ACon tname args
                              w <- inj (inst tvs args b)
@@ -244,8 +254,9 @@ conValue tdefs tname args i exSub v
              _ -> fail ("constructing a value of the datatype " ++ show tname ++ ", which has no constructors")
       _ -> fail ("unknown datatype " ++ show tname)
   where
-    pack t@(VExists tvs _) = Pack t [M.findWithDefault atAny tv exSub | tv <- tvs] v
-    pack _ = v
+    pack t = packWith t v
+    packWith t@(VExists tvs _) w = Pack t [M.findWithDefault atAny tv exSub | tv <- tvs] w
+    packWith _ w = w
     shapeVal a = case a of
                    ABox t -> return (Box (pack t))
                    AUnit -> return UnitA

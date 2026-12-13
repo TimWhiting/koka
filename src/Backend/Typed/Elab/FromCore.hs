@@ -11,7 +11,7 @@ module Backend.Typed.Elab.FromCore( elabProgram ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
-import Data.List( find, sortOn, partition )
+import Data.List( find, partition )
 import Data.Maybe( isJust, isNothing, listToMaybe )
 import Control.Monad( foldM, unless )
 import Control.Monad.Reader( local )
@@ -1038,8 +1038,52 @@ elabConWith info vargs con args
        exSub <- tr (existsSub (conExists con) fields argTys)
        (ks,vs) <- unzip <$> mapM (\(t,arg) -> elabValAt t arg) (zip (map (subst exSub) fields) args)
        e <- env
-       v <- conValue (envTypes e) (toLidar (dataInfoName info)) vargs idx exSub (prodVal (padFields fields vs))
-       return (compose ks, v)
+       let payload = prodVal (padFields fields vs)
+           t = prodV fields
+       (k,w) <- if isValueInfo info && length (dataInfoConstrs info) > 1 && sortOf t == Mixed
+                then do (p,s,r) <- splitProduct t payload
+                        return (p,Tuple [s,r])
+                else return (id,payload)
+       v <- conValue (envTypes e) (toLidar (dataInfoName info)) vargs idx exSub w
+       return (compose ks . k, v)
+
+-- Separate the fields of a mixed constructor, also splitting nested products.
+splitProduct :: VType -> VVal -> E (K,VVal,VVal)
+splitProduct t v
+  | sortOf t == Raw = return (id,UnitV,v)
+  | sortOf t /= Mixed = return (id,v,UnitV)
+  | VExists tvs b <- t
+  = do (p,x) <- unpackK v tvs
+       (q,s,r) <- splitProduct b x
+       (st,_) <- tr (partType Scan t)
+       return (p . q, Pack st (map AVar tvs) s,r)
+  | VProd fs <- t
+  = do (p,vs) <- fieldsOf (length fs) v
+       let ts = map snd fs
+       (ks,ss,rs) <- unzip3 <$> sequence (zipWith splitProduct ts vs)
+       let part side ws = prodVal (map fst (partFields side (zip ws ts)))
+       return (p . compose ks, part Scan ss, part Raw rs)
+  | otherwise = failE "expected a mixed product"
+
+-- Restore source field order before binding a constructor pattern.
+joinProduct :: VType -> VVal -> VVal -> E (K,VVal)
+joinProduct t s r
+  | sortOf t == Raw = return (id,r)
+  | sortOf t /= Mixed = return (id,s)
+  | VExists tvs b <- t
+  = do (p,x) <- unpackK s tvs
+       (q,v) <- joinProduct b x r
+       return (p . q, Pack t (map AVar tvs) v)
+  | VProd fs <- t
+  = do let ts = zip [0::Int ..] (map snd fs)
+           part side w = do let indices = map fst (partFields side ts)
+                            (k,vs) <- fieldsOf (length indices) w
+                            return (k, M.fromList (zip indices vs))
+       (p,ss) <- part Scan s
+       (q,rs) <- part Raw r
+       (ks,vs) <- unzip <$> sequence [joinProduct u (M.findWithDefault UnitV i ss) (M.findWithDefault UnitV i rs) | (i,u) <- ts]
+       return (p . q . compose ks, prodVal vs)
+  | otherwise = failE "expected a mixed product"
 
 elabOpenCon :: DataInfo -> [AType] -> Name -> Type -> [C.Expr] -> E (K,VVal)
 elabOpenCon info vargs cname scheme args
@@ -1169,7 +1213,7 @@ elabCase tl scrut brs
        body <- case [p | C.Branch [p] _ <- brs] of
                  (C.PatLit _ : _) -> elabLitCase tl expect v brs
                  _ | all isWild [p | C.Branch [p] _ <- brs] -> branchBody tl (head brs)
-                 _ -> elabConCase tl scrutTp v brs
+                 _ -> elabConCase tl scrutTp expect v brs
        return (k body)
 
 isWild :: C.Pattern -> Bool
@@ -1218,11 +1262,11 @@ nameIntEq, nameStringEq :: Name
 nameIntEq = newQualified "std/core/int" "=="
 nameStringEq = newQualified "std/core/string" "=="
 
-elabConCase :: (C.Expr -> E VExpr) -> Type -> VVal -> [C.Branch] -> E VExpr
-elabConCase tl scrutTp v brs
+elabConCase :: (C.Expr -> E VExpr) -> Type -> VType -> VVal -> [C.Branch] -> E VExpr
+elabConCase tl scrutTp expect v brs
   = do (info,vargs) <- dataArgs scrutTp
        if dataInfoIsOpen info then elabOpenCase tl info vargs v brs
-       else if isValueInfo info then elabValueCase tl info vargs v brs
+       else if isValueInfo info then elabValueCase tl info vargs expect v brs
        else elabBoxedCase tl info vargs v brs
 
 elabBoxedCase :: (C.Expr -> E VExpr) -> DataInfo -> [AType] -> VVal -> [C.Branch] -> E VExpr
@@ -1231,7 +1275,7 @@ elabBoxedCase tl info vargs v brs
        z <- fresh "z"
        let cons = zip [0..] (dataInfoConstrs info)   -- by position
        body <- case cons of
-                 [(_,con)] -> conBranch tl vargs con (Left z) (findBranch con brs)
+                 [(_,con)] -> conBranch tl vargs con (BoxedCon z) (findBranch con brs)
                  _ | isLazyInfo info -> lazyCase tl vargs brs z cons
                    | otherwise -> sumCase tl vargs brs z cons (wildBody tl brs)
        return (Deref v p (Unfold p z body))
@@ -1281,25 +1325,21 @@ matches con br
 boxedAlt :: (C.Expr -> E VExpr) -> [AType] -> [C.Branch] -> Path -> (Int,ConInfo) -> E (Int,Path,VExpr)
 boxedAlt tl vargs brs z (i,con)
   = do let y = child z (SInjA i (Con (toLidar (conInfoName con))))
-       e <- conBranch tl vargs con (Left y) (findBranch con brs)
+       e <- conBranch tl vargs con (BoxedCon y) (findBranch con brs)
        return (i,y,e)
 
-elabValueCase :: (C.Expr -> E VExpr) -> DataInfo -> [AType] -> VVal -> [C.Branch] -> E VExpr
-elabValueCase tl info vargs v brs
+elabValueCase :: (C.Expr -> E VExpr) -> DataInfo -> [AType] -> VType -> VVal -> [C.Branch] -> E VExpr
+elabValueCase tl info vargs expect v brs
   = case dataInfoConstrs info of
-      [con] -> conBranch tl vargs con (Right v) (findBranch con brs)
-      cons  -> CaseV v . map snd . sortOn fst <$> mapM (valueAlt tl vargs brs v) (zip [0..] cons)
-
--- an alternative with the position of its branch in the source, to keep the order of the tests.
--- The binder of a variable scrutinee is the path to the alternative, which names its constructor
--- (`Traversal.injVStep`).
-valueAlt :: (C.Expr -> E VExpr) -> [AType] -> [C.Branch] -> VVal -> (Int,ConInfo) -> E (Int,(Int,Path,VExpr))
-valueAlt tl vargs brs v (i,con)
-  = do y <- case v of
-              Var z -> return (child z (SInjV i (Con (toLidar (conInfoName con)))))
-              _     -> fresh "y"
-       b <- conBranch tl vargs con (Right (Var y)) (findBranch con brs)
-       return (branchIndex con brs, (i,y,b))
+      [con] -> conBranch tl vargs con (ValueCon v) (findBranch con brs)
+      cons  -> do res <- result
+                  let order i = branchIndex (cons !! i) brs
+                  caseValue res expect v order $ \i w -> do
+                    let con = cons !! i
+                        payload = case w of
+                                    Tuple [s,r] -> MixedCon s r
+                                    _ -> ValueCon w
+                    conBranch tl vargs con payload (findBranch con brs)
 
 elabOpenCase :: (C.Expr -> E VExpr) -> DataInfo -> [AType] -> VVal -> [C.Branch] -> E VExpr
 elabOpenCase tl info vargs v brs
@@ -1340,7 +1380,9 @@ findBranch con brs
                  [] | conInfoIsLazy con -> Just (C.Branch [C.PatWild] [C.Guard C.exprTrue (C.Var (TName nameUnreachable (typeOf (head brs))) C.InfoNone)])
                     | otherwise -> Nothing
 
-conBranch :: (C.Expr -> E VExpr) -> [AType] -> ConInfo -> Either Path VVal -> Maybe C.Branch -> E VExpr
+data Payload = BoxedCon Path | ValueCon VVal | MixedCon VVal VVal
+
+conBranch :: (C.Expr -> E VExpr) -> [AType] -> ConInfo -> Payload -> Maybe C.Branch -> E VExpr
 conBranch _ _ con _ Nothing = failE ("missing branch for " ++ show (conInfoName con))
 conBranch tl vargs con y (Just br@(C.Branch [pat] _))
   = withTVars (patExistIds pat) $ case pat of
@@ -1348,7 +1390,7 @@ conBranch tl vargs con y (Just br@(C.Branch [pat] _))
         fields <- fieldTypes vargs con
         let exIds = [typevarId tv | tv <- exists, tvarStar tv]
             exSub = M.fromList (zip (conExists con) (map AVar exIds))
-        (k,payload) <- openCon y (conExists con) exIds
+        (k,payload) <- openCon y (prodV fields) exIds
         -- the padding of a thunk has no binder
         getters <- destructure (zip3 (map subBinder subs ++ repeat Nothing) (conFieldNames con) (map (subst exSub) fields)) (id,payload)
         body <- withFields getters (branchBody tl br)
@@ -1356,11 +1398,17 @@ conBranch tl vargs con y (Just br@(C.Branch [pat] _))
       _ -> branchBody tl br
 conBranch _ _ _ _ (Just _) = failE "unexpected branch after matching"
 
-openCon :: Either Path VVal -> [TVar] -> [TVar] -> E (K,VVal)
-openCon y exs exIds
-  = do (k1,p) <- either unboxK (return . (,) id) y
-       (k2,u) <- if null exs then return (id,p) else unpackK p exIds
-       return (k1 . k2, u)
+openCon :: Payload -> VType -> [TVar] -> E (K,VVal)
+openCon y t exIds
+  = do (k1,p) <- case y of
+                   BoxedCon a -> unboxK a
+                   ValueCon v -> return (id,v)
+                   MixedCon s _ -> return (id,s)
+       (k2,u) <- if null exIds then return (id,p) else unpackK p exIds
+       case y of
+         MixedCon _ r -> do (k3,v) <- joinProduct t u r
+                            return (k1 . k2 . k3,v)
+         _ -> return (k1 . k2,u)
 
 unboxK :: Path -> E (K,VVal)
 unboxK y = do p <- fresh "p"
