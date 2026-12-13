@@ -80,7 +80,9 @@
   the variables it captures, including those of the join points it jumps to: unique if the
   body uses them as unique, borrowed if the body does not consume them (a join point is not
   recursive and runs in the scope of its definition), and owned otherwise, with as many
-  references as the body consumes (Γ_c is a multiset). The jumps use them in the same way, so a `let` before the join point is unique if the body uses its variable as
+  references as the body consumes (Γ_c is a multiset). Each jump must also supply the body's
+  peak demand, which can include additional borrowed references. The jumps use the captures
+  in the same way, so a `let` before the join point is unique if the body uses its variable as
   unique. A recursive join point captures its variables only borrowed, as its body may run
   any number of times. A jump is checked like a call that also passes the captured variables.
   A uniqueness test leaves no use for the jump to repeat, so it needs a capture that is owned
@@ -164,7 +166,7 @@ data LinearEnv = LinearEnv{ owners :: Owners, trivialScruts :: [Path] }
 type L a = M LinearEnv Children a
 
 -- the modes of the parameters of the join points in scope, the variables they capture with
--- their modes, and the body's entry demand on paths known trivial on return, or divergence
+-- their modes, the body's entry demand, paths known trivial on return, and divergence
 data JoinUse = JoinUse{ joinVars :: S.Set Path, joinModes :: [Mode], joinArgs :: [(Path,Mode)], joinEffect :: Use }
 type Joins = M.Map Name JoinUse
 
@@ -658,13 +660,11 @@ checkE env g js q expr
                                          (checkE env (bindAll [(x,V t) | (x,_,t) <- ps] g) js q e1)
                               outer <- leave (params env ps) u
                               caps <- concat <$> mapM (captured outer) reps
-                              children <- get
-                              let fixedPeak = without children (uTrivial outer) (uPeak outer)
-                                  -- The jump checks the entry demand on free paths against its
-                                  -- own references. Its return keeps those paths free.
-                                  effect = noUse{ uTrivial = uTrivial outer, uPeak = onPaths children (uTrivial outer) (uPeak outer)
+                              -- A call in the body can both consume and borrow the same
+                              -- capture. Check its peak at each jump, before consuming caps.
+                              let effect = noUse{ uTrivial = uTrivial outer, uPeak = uPeak outer
                                                 , uDiverges = uDiverges outer }
-                              _ <- leave caps outer{ uPeak = fixedPeak }
+                              _ <- leave caps outer{ uPeak = M.empty }
                               checkE env g (M.insert j (JoinUse (S.fromList xs) [m | (_,m,_) <- ps] caps effect) js) q e2
       -- bodies, like those of functions, in which only the group is in scope, and whose
       -- captures (those of all bodies) are borrowed: every jump lends them
