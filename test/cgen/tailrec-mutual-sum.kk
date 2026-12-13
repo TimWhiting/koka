@@ -1,7 +1,5 @@
-// Three mutually tail-recursive functions whose argument tuples are
-// (list, bool), (list) and (list, list): one advertises 2 scanned words,
-// another puts a raw bool in the second word. The worker's sum pads the
-// (list, bool) alternative, so that its bool follows both scanned words.
+// The worker carries the lists in one sum and the bool in another.
+// Only f has a raw field, and h needs two scanned words.
 fun f(x: list<int>, b: bool): div int
   match x
     Cons(_, xx) -> if b then g(xx) else h(xx, xx)

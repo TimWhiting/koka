@@ -32,13 +32,14 @@
 
   where eᵢ' replaces the tail calls to the functions of the group by jumps, as above. The
   parameters ȳᵢ, which the worker takes as its own z̄ (in their order, but in the join points
-  at their positions among x̄ᵢ), are the borrowed ones and those that hold a token, which a sum
-  cannot. The results Wᵢ and the types Ūᵢ are W and Ū up to a renaming of their type
+  at their positions among x̄ᵢ), are the ones excluded by `packs`, including borrowed
+  arguments and those that hold a token. The results Wᵢ and the types Ūᵢ are W and Ū up to a renaming of their type
   parameters āᵢ to ā, and the other type parameters b̄ᵢ of the functions are distinct; the
   other functions' are `any` in a wrapper. The parameters in the sum have the same mode q, the
   others the same modes p̄, and the results the same mode and `fip` annotation.
-  If packing all the arguments of an alternative would interrupt the scanned prefix, the
-  worker takes several sums with the same tag, each carrying one group of arguments.
+  The sum above stands for a pair of sums, one for the scanned fields and one for the raw
+  fields, omitting an empty part. When both are present we dispatch on the scan tag and
+  check the raw tag in each arm: the wrappers always inject the same alternative in both.
   Only the entry to the worker packs and unpacks them; the jumps still pass arguments directly.
   The bodies are renamed apart, as the names of a definition are unique. The other calls
   to fᵢ stay calls of its wrapper, which is `inline` (even if fᵢ is `noinline`): C generation
@@ -51,17 +52,16 @@ import Data.Functor.Const( Const(..) )
 import Data.Functor.Identity( Identity(..) )
 import Data.Graph( SCC(..), stronglyConnComp )
 import qualified Data.Set as S
-import Data.List( nub, transpose, zip4 )
+import Data.List( nub, zip4 )
 import Control.Monad( zipWithM )
 import Control.Monad.State( evalState, state )
 import Data.Maybe( fromMaybe, maybeToList )
 import Lidar.Name( Name, makeHiddenName )
 import Lidar.Syntax
-import Lidar.Types( Types(..), atAny, holdsToken, inst, prodV )
-import Lidar.Build( compose, prodVal )
-import Lidar.Layout( checkLayout, layout )
+import Lidar.Types( Types(..), Sort(..), atAny, holdsToken, inst, prodV, sortOf )
+import Lidar.Build( K, compose, mixedSum, mixedInj, prodVal )
 import Lidar.Traversal( child, descendE, fieldsAt, jumps )
-import Lidar.Passes.Common( NameSupply(..), freshFor, substJump, substTypesE, freshNameFrom, freshPathFrom, mentionedT, renameE, cloneE )
+import Lidar.Passes.Common( NameSupply(..), freshFor, substJump, substTypesE, substTypesV, freshNameFrom, freshPathFrom, mentionedT, renameE, cloneE )
 
 -- the worker of a group of functions, named after its first one
 loopWorkerName :: Name -> Name
@@ -119,22 +119,27 @@ sharesLoops d
       DefFun{ defArgs = args } -> all (\(_,_,t) -> null (mentionedT t)) args
       DefVal{} -> False
 
--- whether a parameter goes into the sum of a worker: the others (borrowed or holding a token)
--- are parameters of the worker of their own
+-- Borrowed arguments and tokens stay separate. Until all mixed values are products,
+-- keep opaque mixed arguments (e.g. a mixed value sum) as shared parameters too.
 packs :: (Path,Mode,VType) -> Bool
-packs (_,m,t) = m /= Borrowed && not (holdsToken t)
-
--- Consecutive packed arguments that can share a product. A valid argument is always
--- a valid group on its own, even when two mixed aggregates cannot share a scanned prefix.
-packGroups :: [(Path,Mode,VType)] -> [[(Path,VType)]]
-packGroups args
-  | valid ps = [ps]
-  | otherwise = foldr add [] ps
+packs (_,m,t) = m /= Borrowed && not (holdsToken t) && canSplit t
   where
-    ps = [(x,t) | p@(x,_,t) <- args, packs p]
-    valid = null . checkLayout . layout . prodV . map snd
-    add t (g:gs) | valid (t:g) = (t:g):gs
-    add t gs = [t]:gs
+    canSplit u = case sortOf u of
+                   Mixed -> case u of
+                              VProd fs -> all (canSplit . snd) fs
+                              _ -> False
+                   Unit -> u == VUnit
+                   _ -> True
+
+-- Project only mixed products, keeping each single-sort argument intact. The paths
+-- identify the pieces when rebuilding the original arguments at the jump.
+splitArg :: Path -> VType -> ([K],[(Path,VType)],[(Path,VType)])
+splitArg x t
+  = case sortOf t of
+      Scan -> ([],[(x,t)],[])
+      Raw -> ([],[],[(x,t)])
+      Unit -> mempty
+      Mixed -> mconcat [([Proj (Var x) i y],[],[]) <> splitArg y u | (y,i,u) <- fieldsAt x t]
 
 -- the types that the functions of a worker's group share up to a renaming: the result and the
 -- parameters that the worker takes as its own
@@ -167,7 +172,7 @@ renaming ts us
 -- the worker of a group of functions, and their wrappers
 mutual :: [Def] -> (Def,[Def])
 mutual ds
-  = (DefFun w tvs (sumArgs ++ own) (defResMode d1) res (JoinRec res points entry) InlineAuto (defPasses d1)
+  = (DefFun w tvs ((s,q,sumType) : own) (defResMode d1) res (JoinRec res points entry) InlineAuto (defPasses d1)
     , zipWith wrapper [0..] ds)
   where
     d1 = head ds
@@ -184,10 +189,10 @@ mutual ds
     -- the parameters and bodies with the type parameters of the worker, those after the first
     -- renamed apart
     supply = NameSupply 0 (S.unions [used | d <- ds, let NameSupply _ used = freshFor d])
-    (renamed,js,ss,zs) = flip evalState supply $
+    (renamed,js,s,zs) = flip evalState supply $
                           (,,,) <$> zipWithM apart [0 :: Int ..] (zip ds sigmas)
                                 <*> mapM (const (state (freshNameFrom "loop"))) ds
-                                <*> mapM (const (state (freshPathFrom "args"))) [1..width]
+                                <*> state (freshPathFrom "args")
                                 <*> mapM (const (state (freshPathFrom "arg"))) (filter (not . packs) (defArgs d1))
     apart i (d,sigma)
       = do let sub = M.map AVar sigma
@@ -203,43 +208,45 @@ mutual ds
     (css,bodies) = foldr (\(d,j) (cs,bs) -> let (c,bs') = restrict j (others d) bs in (c:cs,bs'))
                          ([],[tailJumps targets body | (_,body) <- renamed]) (zip ds js)
     points = [JoinDef j c ps body | (j,c,(ps,_),body) <- zip4 js css renamed bodies]
-    -- Each row is one wrapper's arguments. Pad shorter rows with unit so that every
-    -- worker parameter is a sum over the same alternatives, in the same order.
-    groups = map (packGroups . defArgs) ds
-    width = maximum (map length groups)
-    rows = [take width (gs ++ repeat []) | gs <- groups]
-    payloads = [map (subst (M.map AVar sigma) . prodV . map snd) row | (row,sigma) <- zip rows sigmas]
-    sumTypes = [VSum (zip (map tagCon [0..]) col) | col <- transpose payloads]
-    sumArgs = zipWith (\s t -> (s,q,t)) ss sumTypes
-    arm s i k = let y = child s (SInjV i (tagCon i)) in (i,y,k y)
-    entry = CaseV (Var (head ss)) [arm (head ss) i (enter i p row) | (i,p,row) <- zip3 [0..] points rows]
-    enter i p row y = unpack y (head row) (rest (zip (tail ss) (tail row)))
+    parts = [mconcat [splitArg x t | p@(x,_,t) <- defArgs d, packs p] | d <- ds]
+    payload = prodV . map snd
+    alts = [(tagCon i, subst sub (payload sc), subst sub (payload raw))
+           | (i,(_,sc,raw),sigma) <- zip3 [0..] parts sigmas, let sub = M.map AVar sigma]
+    sumType = mixedSum alts
+    -- A single sum carries whichever part is present (neither for an enum).
+    arm x i k = let y = child x (SInjV i (tagCon i)) in (i,y,k y)
+    entry = case fieldsAt s sumType of
+              [(a,_,_),(b,_,_)] ->
+                Proj (Var s) 0 a $ Proj (Var s) 1 b $
+                CaseV (Var a) [arm a i (second i sc raw b) | (i,(_,sc,raw)) <- zip [0..] parts]
+              _ -> CaseV (Var s) [arm s i (\y -> unpack y (sc ++ raw) (enter i)) | (i,(_,sc,raw)) <- zip [0..] parts]
+    second i sc raw b y = CaseV (Var b) [arm b k (match k) | k <- [0 .. length ds - 1]]
       where
-        rest [] vals = Jump (joinName p) (map AVar (joinTVars p)) (interleave (joinParams p) vals [Var z | (z,_,_) <- own])
-        rest ((s,ts):more) vals = CaseV (Var s)
-          [arm s k (\z -> if k == i then unpack z ts (rest more . (vals ++)) else Unreachable Nothing res)
-          | k <- [0 .. length ds - 1]]
+        match k z | k == i = unpack y sc (\vs -> unpack z raw (enter i . (vs ++)))
+                  | otherwise = Unreachable Nothing res
     unpack _ [] k = k []
-    unpack y [_] k = k [Var y]
-    unpack y ts k = let fs = fieldsAt y (prodV (map snd ts))
-                    in compose [Proj (Var y) ix x | (x,ix,_) <- fs] (k [Var x | (x,_,_) <- fs])
+    unpack y [(x,_)] k = k [(x,Var y)]
+    unpack y ts k = let fs = fieldsAt y (payload ts)
+                    in compose [Proj (Var y) ix x | (x,ix,_) <- fs] (k [(x,Var z) | ((x,_),(z,_,_)) <- zip ts fs])
+    enter i bindings = Jump (joinName p) (map AVar (joinTVars p)) [restore x t | (x,_,t) <- args]
+      where
+        p = points !! i
+        args = defArgs (ds !! i)
+        direct = [x | arg@(x,_,_) <- args, not (packs arg)]
+        env = M.fromList (bindings ++ zip direct (map Var zs))
+        restore x t
+          | Just v <- M.lookup x env = v
+          | t == VUnit = UnitV
+          | otherwise = Tuple [restore y u | (y,_,u) <- fieldsAt x t]
     wrapper i d
       = let inverse = M.fromList [(b,a) | (a,b) <- M.toList (sigmas !! i)]
             tys = [AVar (M.findWithDefault b b inverse) | b <- wtvs]
                   ++ concat [map (if k == i then AVar else const atAny) (others e) | (k,e) <- zip [0 :: Int ..] ds]
-            packed = [Inj i (inst tvs tys t) (prodVal [Var x | (x,_) <- group])
-                     | (group,t) <- zip (rows !! i) sumTypes]
-        in d{ defBody = Call w tys (packed ++ [Var x | p@(x,_,_) <- defArgs d, not (packs p)])
+            (projs,sc,raw) = parts !! i
+            values = prodVal . map (Var . fst)
+            packed = substTypesV (M.fromList (zip tvs tys)) (mixedInj alts i (values sc) (values raw))
+        in d{ defBody = compose projs (Call w tys (packed : [Var x | p@(x,_,_) <- defArgs d, not (packs p)]))
             , defInline = InlineAlways }
-
--- the arguments of parameters, taken from the first list for those in a sum and from the second
--- for the others
-interleave :: [(Path,Mode,VType)] -> [a] -> [a] -> [a]
-interleave ps xs ys
-  = case (ps,xs,ys) of
-      (p:ps',x:xs',_) | packs p -> x : interleave ps' xs' ys
-      (p:ps',_,y:ys') | not (packs p) -> y : interleave ps' xs ys'
-      _ -> []
 
 -- replace the tail calls to the functions of `points` by jumps to their join points, with the
 -- type parameters of the functions in the join and those that the join may quantify over:
