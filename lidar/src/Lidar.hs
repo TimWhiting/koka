@@ -55,7 +55,7 @@ import Lidar.Passes.Inline( inlineProgram )
 import Lidar.Passes.JoinArgs( joinArgsProgram )
 import Lidar.Passes.LambdaLift( lambdaLiftProgram )
 import Lidar.Passes.LazyUpdate( lazyUpdateProgram )
-import Lidar.Passes.Match( matchProgram )
+import Lidar.Passes.LowerSwitch( lowerSwitchProgram )
 import Lidar.Passes.Paths( pathsProgram )
 import Lidar.Passes.Peephole( peepholeProgram )
 import Lidar.Passes.Perceus( perceusProgram )
@@ -129,7 +129,7 @@ pipeline opts
     ++ [ Pass "dropspec" dropSpecProgram ]
     -- Only the allocations that reuse leaves fresh are extracted, so before `expandreuse`.
     ++ [Pass "extract-closed" (extractClosedProgram (optConstEval opts) (optExtractable opts)) | optExtractClosed opts]
-    ++ [ Pass "match" matchProgram
+    ++ [ Pass "lower-switch" lowerSwitchProgram
        , purePass "sinkjoins" sinkJoinsProgram
        , purePass "joinargs" joinArgsProgram
        ]

@@ -30,7 +30,7 @@
    scope, and the failure is outside the scope of the chain, so any order that
    respects the bindings is equivalent.
 -}
-module Lidar.Passes.Match( matchProgram ) where
+module Lidar.Passes.LowerSwitch( lowerSwitchProgram ) where
 
 import qualified Data.Map as Map
 import qualified Data.Set as S
@@ -46,8 +46,8 @@ import Lidar.Layout( shapeIsHeap )
 
 type Match a = M (Env,Gamma) () a
 
-matchProgram :: Program -> (Program,[String])
-matchProgram prog = perDef (\d -> (\e -> d{ defBody = levelE (reuseEstablished (defScope d) e) }) <$> evalM (matchE (defBody d)) (envOf prog,defGamma d) ()) prog
+lowerSwitchProgram :: Program -> (Program,[String])
+lowerSwitchProgram prog = perDef (\d -> (\e -> d{ defBody = levelE (reuseEstablished (defScope d) e) }) <$> evalM (matchE (defBody d)) (envOf prog,defGamma d) ()) prog
 
 matchE :: VExpr -> Match VExpr
 matchE expr
