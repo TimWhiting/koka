@@ -1436,7 +1436,7 @@ staticValue sc0 t (Ground binds res) blocks0
     binding sc blocks b
       = case b of
           GValue v -> staticLeaves sc blocks v
-          GCall f _ _ -> failG ("cannot fold " ++ show f)
+          GCall f _ _ -> failG ("cannot evaluate " ++ show f)
           GGlob g _ -> do ls <- maybe (failG ("not static: " ++ show g)) return (M.lookup g (scGlobals sc))
                           return (ls,blocks)
 

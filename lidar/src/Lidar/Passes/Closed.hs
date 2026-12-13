@@ -11,12 +11,12 @@
 
   A function that builds a closed value builds it afresh on every call. A value is closed if it
   is ground (`Lidar.Ground`: literals, boxes, injections, tuples, and calls that the client
-  folds), except that it may also read globals outside the recursive group of the function (by
+  evaluates), except that it may also read globals outside the recursive group of the function (by
   a `let glob`) and build closures whose captures are closed. This pass moves such values into
   top-level values: every closed `let` and every maximal closed operand of non-closed code, if
-  the value allocates (a box, a string, a closure with captures, or a folded call) and has a
+  the value allocates (a box, a string, a closure with captures, or a constant-evaluated call) and has a
   pointer type without type variables. Each becomes a `DefVal` `f@closed<n>` whose body is a
-  single value (or folded call): the extracted values and the globals it is built from are read
+  single value (or constant-evaluated call): the extracted values and the globals it is built from are read
   by `let glob`s (`[let-glob]`), the other closed values it is built from appear as their
   values. A closure reads or binds its captures that way at the start of its body, so that it
   has no captures left. Structurally equal values share one global. C generation writes a
@@ -37,7 +37,7 @@
   closed arguments of functions that the client declares extractable (pure; an action takes
   the world token, which is never closed). The globals that closed values may read are also
   those the client declares extractable. A global is initialised on demand, at its first use,
-  if it calls a function that is not folded or reads (outside closures) a global other than one
+  if it calls a function that is not constant-evaluated or reads (outside closures) a global other than one
   of the values extracted before that are initialised when the program is loaded; its body
   reads an extracted argument by a `let glob`, for an owned parameter as for a borrowed one. A
   call that refers to the recursive group of its function, directly or through its arguments,
@@ -66,10 +66,10 @@ import Lidar.Query( Gamma, reuseDef )
 import Lidar.Passes.Common( recGroups, paramModes, trivialTy, defGamma, typedChildren, NameSupply, dropValue, freshFor, freshPathFrom, mapAll, renameE, renameV, scopeOf, tvarsV )
 
 -- | Extract the closed ground values and calls of the functions of a program that do not opt
--- out of it, given the functions whose calls the client folds and those whose calls it can
+-- out of it, given the functions whose calls the client evaluates and those whose calls it can
 -- initialise on demand.
 closedProgram :: (Name -> Bool) -> (Name -> Bool) -> Program -> (Program,[String])
-closedProgram foldable extractable prog
+closedProgram constEval extractable prog
   = ( prog{ progSigs = M.union (progSigs prog) (M.fromList [(x,SigVal [] t) | DefVal x _ _ t _ <- new])
           , progDefs = new ++ map fst results }
     , concatMap snd results )
@@ -80,8 +80,8 @@ closedProgram foldable extractable prog
     closedDef def = case def of
                       DefFun{} | passExtract (defPasses def)
                         -> do let group = M.findWithDefault S.empty (defName def) groups
-                                  lets = fst (closedLets (envSigs (envOf prog)) foldable extractable group (defBody def))
-                              r <- either (return . Left) (closedBody (envOf prog) foldable extractable group)
+                                  lets = fst (closedLets (envSigs (envOf prog)) constEval extractable group (defBody def))
+                              r <- either (return . Left) (closedBody (envOf prog) constEval extractable group)
                                           (unfoldReuses (envOf prog) (M.keysSet lets) def)
                               return (either (\err -> (def,[show (defName def) ++ ": " ++ err]))
                                              (\body -> (def{ defBody = body },[])) r)
@@ -95,20 +95,20 @@ data St = St{ stKeys :: M.Map String Name, stDefs :: [Def], stNext :: Int, stAtL
 -- order of binding
 type Grounds = M.Map Path (VType,GroundBind,Int)
 
--- the variables that the closed `let`s of folded calls drop after the call
+-- the variables that the closed `let`s of constant-evaluated calls drop after the call
 type Dropped = M.Map Path [Path]
 
 closedBody :: Env -> (Name -> Bool) -> (Name -> Bool) -> S.Set Name -> Def -> State St (Either String VExpr)
-closedBody env foldable extractable group def
+closedBody env constEval extractable group def
   = do -- the globals that lets stand for: those they read, then the extracted lets, in the
        -- order of binding, so that each finds its dependencies
        letNames <- foldM (\m x -> case letBody env gs m x of
-                                    Just b -> do g <- global foldable f b (fst3 (gs M.! x))
+                                    Just b -> do g <- global constEval f b (fst3 (gs M.! x))
                                                  return (M.insert x g m)
                                     Nothing -> return m)
                          (M.mapMaybe readOf gs) (sortOn index (filter (candidate gs) (M.keys gs)))
        let (body',operands) = extractOperands gs letNames (defBody def)
-       opNames <- mapM (\(_,v,t) -> global foldable f (Ret v) t) operands
+       opNames <- mapM (\(_,v,t) -> global constEval f (Ret v) t) operands
        let ops = M.fromList (zip (map placeholder [0 ..]) (zip opNames [v | (v,_,_) <- operands]))
            kept = keptLets gs letNames body'
        -- the rewritten body reads the new globals
@@ -117,7 +117,7 @@ closedBody env foldable extractable group def
        return (evalM (rewrite env' gs dropped kept letNames ops body') (env',defGamma def) (freshFor def))
   where
     f = defName def
-    (gs,dropped) = closedLets (envSigs env) foldable extractable group (defBody def)
+    (gs,dropped) = closedLets (envSigs env) constEval extractable group (defBody def)
     index x = let (_,_,i) = gs M.! x in i
     readOf (_,b,_) = case b of
                        GGlob g [] -> Just g
@@ -130,13 +130,13 @@ rootOf :: Path -> Path
 rootOf (Path x _) = root x
 
 -- The closed lets of a body, in the order of binding (with lambdas): a let is closed if its
--- value is, or if it calls a folded function with closed arguments (then drops the arguments
+-- value is, or if it calls a constant-evaluated function with closed arguments (then drops the arguments
 -- that it passes to borrowed parameters), given those bound before; a `let glob` is closed if
 -- it reads a global that closed values may read, without type arguments. A closed call (of an
--- extractable function, given its type arguments) counts as a folded call unless its arguments
+-- extractable function, given its type arguments) counts as a constant-evaluated call unless its arguments
 -- refer to the recursive group, also through the values of the closed lets they use.
 closedLets :: Sigs -> (Name -> Bool) -> (Name -> Bool) -> S.Set Name -> VExpr -> (Grounds,Dropped)
-closedLets sigs foldable extractable group body = (grounds,drops)
+closedLets sigs constEval extractable group body = (grounds,drops)
   where
     (grounds,drops,_) = foldl add (M.empty,M.empty,S.empty) (zip [0..] (lets body))
     -- the closed lets so far, their drops, and those that refer to the recursive group
@@ -150,7 +150,7 @@ closedLets sigs foldable extractable group body = (grounds,drops)
              Right (Ret v) | ground v -> (M.insert x (t,GValue v,i) gs,ds,mark [v])
              Right e | Just (g,tys,vs,zs) <- callThenDrops e, all ground vs && all (`M.member` gs) zs
                      , all (null . ftv) tys
-                     , foldable g || (readable extractable group g && not (any refers vs))
+                     , constEval g || (readable extractable group g && not (any refers vs))
                  -> (M.insert x (t,GCall g tys vs,i) gs, M.insert x zs ds, mark vs)
              Right _ -> (gs,ds,recs)
     lets e = case e of
@@ -244,7 +244,7 @@ allocates gs val
 -- for globals as variables named after those globals (`readGlobals` reads them), the other
 -- closed lets as their values. A closure binds its captures so at the start of its body, which
 -- owns them (a persistent one needs no `drop`, see `persist`), and reads the globals there.
--- Nothing if it needs a folded call that is not extracted.
+-- Nothing if it needs a constant-evaluated call that is not extracted.
 expand :: Grounds -> M.Map Path Name -> VVal -> Maybe VVal
 expand gs names = go
   where
@@ -289,17 +289,17 @@ noPtr val
 
 -- The global of an extracted value with a body (from `expand`) and a type: an existing one with
 -- the same body, or a new one, initialised on demand if its body calls a function that is not
--- folded or reads (outside closures) a global other than those made before that are
+-- constant-evaluated or reads (outside closures) a global other than those made before that are
 -- initialised when the program is loaded.
 global :: (Name -> Bool) -> Name -> VExpr -> VType -> State St Name
-global foldable f marked t
+global constEval f marked t
   = state $ \st ->
       case M.lookup key (stKeys st) of
         Just g -> (g,st)
         Nothing -> let g = makeHiddenName ("closed" ++ show (stNext st)) f
                        reads = not (all (\(Path h _) -> S.member h (stAtLoad st)) (S.toList (fvE marked)))
                        onDemand = reads || case marked of
-                                             Call h _ _ -> not (foldable h)
+                                             Call h _ _ -> not (constEval h)
                                              _ -> False
                    in (g, st{ stKeys = M.insert key g (stKeys st)
                             , stDefs = DefVal g [] (if onDemand then OnDemand else AtLoad) t body : stDefs st
@@ -437,7 +437,7 @@ rewrite env gs dropped kept letNames ops = go
                          e' = runIdentity (descendE pure (Identity . renameV ren) (\_ e1 -> Identity e1) e)
                          reads = [(y,fst (ops M.! p)) | (y,p) <- zip ys ps]
                      lose lost =<< typedChildren go (foldr (\(y,g) -> LetGlob y g []) e' reads)
-    -- the values that a closed let consumes: a folded call's arguments at owned parameters and
+    -- the values that a closed let consumes: a constant-evaluated call's arguments at owned parameters and
     -- the variables it drops after the call
     consumedBy x b = case b of
                        GValue v -> [v]

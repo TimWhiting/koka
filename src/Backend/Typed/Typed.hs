@@ -37,7 +37,7 @@ typedFromCore enableReuse enableClosed assumeUnreachable checkAll nt ffi imports
                                         , optPeephole  = null elabErrs
                                         , optLazies    = lazyFuns nt (progTypes eprog)
                                         , optCheckBetween = checkAll
-                                        , optFoldable  = const False
+                                        , optConstEval = const False
                                         , optExtractable = (`S.member` extractable)
                                         , optAssumeUnreachable = assumeUnreachable }
         -- Elaboration does not name paths (Paths does), so only its types are checked.

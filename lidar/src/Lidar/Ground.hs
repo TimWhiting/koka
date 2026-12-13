@@ -12,8 +12,8 @@
   A value is *ground* if it is built only from literals (strings, characters and integers),
   units, injections, tuples, boxes, capture-free closures and the variables of the chain, through the run-time no-ops (`ptr`, `roll`, `up`, ...).
   The body of a ground `DefVal` is a chain of `let`s and `let cast`s of ground values, or of calls that the
-  client folds at compile time (`Lean`'s `Name.mkStr`, for instance), and of `let glob`s of ground
-  globals, ending in a ground value or a foldable call.
+  client evaluates at compile time (`Lean`'s `Name.mkStr`, for instance), and of `let glob`s of ground
+  globals, ending in a ground value or a constant-evaluated call.
   The dups of the chain are left out: static data is never freed, so its reference counts are
   stuck, and a value shared by several fields is written once. A ground value cannot have
   effects or diverge, so writing it statically never changes the meaning of a program.
@@ -41,16 +41,16 @@ data Ground = Ground{ groundBinds :: [(Path,VType,GroundBind)], groundResult :: 
             deriving (Show)
 
 data GroundBind = GValue VVal               -- ^ a ground value
-                | GCall Name [AType] [VVal] -- ^ a call that the client folds, with ground arguments
+                | GCall Name [AType] [VVal] -- ^ a call that the client evaluates, with ground arguments
                 | GGlob Name [AType]        -- ^ a ground global (`[let-glob]`)
                 deriving (Show)
 
--- | The ground values of a lowered program, given the functions whose calls the client folds.
+-- | The ground values of a lowered program, given the functions whose calls the client evaluates.
 -- A value is ground if its body is, given the ground values found so far: the least fixpoint,
 -- so that values never refer to each other in a cycle. A value initialised on demand is not
 -- ground: it keeps its once-cell, which its readers use.
 groundValues :: (Name -> Bool) -> Program -> M.Map Name Ground
-groundValues foldable prog = go M.empty
+groundValues constEval prog = go M.empty
   where
     vals = [(x,body) | DefVal x _ AtLoad _ body <- progDefs prog]
     go found
@@ -58,7 +58,7 @@ groundValues foldable prog = go M.empty
         in if M.size found' == M.size found then found else go found'
     ground found (x,body)
       | M.member x found = Nothing
-      | otherwise = do g <- groundBody foldable (progSigs prog) (M.keysSet found) body
+      | otherwise = do g <- groundBody constEval (progSigs prog) (M.keysSet found) body
                        return (x,g)
 
 -- | The ground values in an order in which each comes after the ground values it refers to.
@@ -80,14 +80,14 @@ bindVals b = case b of
 
 -- the body of a value as a ground chain, given the signatures and the ground globals
 groundBody :: (Name -> Bool) -> Sigs -> S.Set Name -> VExpr -> Maybe Ground
-groundBody foldable sigs globals body
+groundBody constEval sigs globals body
   = do (binds,res) <- chain body
        bound <- checkBinds S.empty binds
        if all (groundV bound) (bindVals res) then Just (Ground binds res) else Nothing
   where
     chain e = case e of
                 Ret v -> Just ([], GValue v)
-                Call f tys vs | foldable f -> Just ([], GCall f tys vs)
+                Call f tys vs | constEval f -> Just ([], GCall f tys vs)
                 Let x t e1 e2 -> do (b1,r1) <- chain e1
                                     (b2,r2) <- chain e2
                                     Just (b1 ++ [(x,t,r1)] ++ b2, r2)

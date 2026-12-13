@@ -172,7 +172,7 @@ instance Arbitrary Prog where
 options :: Options
 options = Options{ optReuse = True, optClosed = True, optPeephole = True
                  , optLazies = Lazies M.empty S.empty M.empty, optCheckBetween = True
-                 , optFoldable = chosen 2, optExtractable = chosen 3
+                 , optConstEval = chosen 2, optExtractable = chosen 3
                  , optAssumeUnreachable = True }
   where
     -- every k-th function by the characters of its stem: a subset that varies between
