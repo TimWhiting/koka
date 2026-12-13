@@ -162,6 +162,9 @@ applyA f ts
       AVar v    -> AApp v ts
       AApp v ss -> AApp v (ss ++ ts)
       ACon n ss -> ACon n (ss ++ ts)
+      -- A mutual tail-call wrapper uses any for the other alternatives'
+      -- type parameters, including higher-kinded ones.
+      AAny      -> AAny
       ALam vs b | length vs == length ts -> inst vs ts b
                 | length vs > length ts  -> ALam (drop (length ts) vs) (inst (take (length ts) vs) ts b)
       _         -> AApp (-1) ts

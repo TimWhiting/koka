@@ -173,6 +173,7 @@ owning m
 -- - `a`, `a⟨B̄⟩` and `T⟨B̄⟩` without a definition are opaque: their values are only passed around.
 -- - `λā.A` only occurs as the argument of a higher-kinded variable, and applying it is
 --   β-reduction. A partial application `T⟨B̄⟩` may occur there as well.
+--   As a higher-kinded argument, `any` is the constant type constructor returning `any`.
 -- - `T⟨B̄⟩` with a declaration `data T⟨ā⟩ := A` is a datatype, which may be recursive (also
 --   mutually) and nested. Named types are compared by name: only `[fold]`, `[unfold]` and
 --   `[memoize]` relate `T⟨B̄⟩` to `A[B̄/ā]` (iso-recursive types). Queries on layout and
