@@ -116,7 +116,7 @@ pipeline opts
        , purePass "lambda-lift" lambdaLiftProgram
        , Require "linear" checkLinear
        , Pass "perceus" perceusProgram
-       , purePass "tailrec" tailRecProgram
+       , purePass "tail-rec" tailRecProgram
        ]
     -- Without reuse every constructor allocates, so FIP is checked only with reuse.
     ++ whenReuse
@@ -124,18 +124,18 @@ pipeline opts
        , Pass "reuse" reuseProgram
        ]
     -- After reuse, so that FIP is checked on its result.
-    ++ [ purePass "uniquejoins" uniqueJoinsProgram ]
+    ++ [ purePass "unique-joins" uniqueJoinsProgram ]
     -- Expands the reuse forms that Perceus and reuse make, and specializes the other drops.
-    ++ [ Pass "dropspec" dropSpecProgram ]
-    -- Only the allocations that reuse leaves fresh are extracted, so before `expandreuse`.
+    ++ [ Pass "drop-spec" dropSpecProgram ]
+    -- Only the allocations that reuse leaves fresh are extracted, so before `expand-reuse`.
     ++ [Pass "extract-closed" (extractClosedProgram (optConstEval opts) (optExtractable opts)) | optExtractClosed opts]
     ++ [ Pass "lower-switch" lowerSwitchProgram
-       , purePass "sinkjoins" sinkJoinsProgram
+       , purePass "sink-joins" sinkJoinsProgram
        , purePass "static-args" staticArgsProgram
        ]
     ++ whenReuse
-       [ purePass "fillcredits" fillCreditsProgram
-       , purePass "expandreuse" expandReuseProgram
+       [ purePass "fill-credits" fillCreditsProgram
+       , purePass "expand-reuse" expandReuseProgram
        ]
     ++ [Pass "inline-values" inlineValuesProgram]
     ++ [Pass "peephole" peepholeProgram | optPeephole opts]
