@@ -178,11 +178,11 @@ ruE expr
                                 t <- liftE (reuseCredit g x)
                                 bind [(r,V t)] (offer r n (reuseDrop x r) (Drop x) e)
                   -- A single-constructor datatype (such as FIP padding) can hide
-                  -- a reusable box. Unrolling transfers ownership without copying.
+                  -- a reusable box. Unfolding transfers ownership without copying.
                   Left _ | Right b@(ABox s) <- dataBody env a, Right _ <- reuseSize s
-                    -> do let y = child x SRoll
+                    -> do let y = child x SFold
                           g <- asks reGamma
-                          reuseChildren (scopeOf (M.keys g)) . Unroll x y <$> bind [(y,A b)] (ruE (Drop y e))
+                          reuseChildren (scopeOf (M.keys g)) . Unfold x y <$> bind [(y,A b)] (ruE (Drop y e))
                   Left _ -> Drop x <$> ruE e
       Free r e
         -> do t <- typeOfName r
@@ -239,7 +239,7 @@ ruE expr
       IfWhnf{} -> plain
       Deref{} -> plain
       LetCast{} -> plain
-      Unroll{} -> plain
+      Unfold{} -> plain
       Unbox{} -> plain
       Unscalar{} -> plain
       Unpack{} -> plain

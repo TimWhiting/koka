@@ -1234,7 +1234,7 @@ elabBoxedCase tl info vargs v brs
                  [(_,con)] -> conBranch tl vargs con (Left z) (findBranch con brs)
                  _ | isLazyInfo info -> lazyCase tl vargs brs z cons
                    | otherwise -> sumCase tl vargs brs z cons (wildBody tl brs)
-       return (Deref v p (Unroll p z body))
+       return (Deref v p (Unfold p z body))
 
 -- A case on the alternatives `cons` of the boxed sum `z`. Those without a branch of their own
 -- take the default, if any; a case of the default alone is the default.

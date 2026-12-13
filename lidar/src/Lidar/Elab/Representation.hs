@@ -209,8 +209,8 @@ knownFun v tys
 
 -- The value of the constructor with index i of the datatype `T⟨B̄⟩`, given its fields `v` (a
 -- value of its field types, padded) and the types of their existentials: an injection into
--- a value sum, or a pointer to the rolled injection of its shape (`Box`, or `1` without
--- fields) into the unrolling of `T⟨B̄⟩`, also of a lazy one.
+-- a value sum, or a pointer to the folded injection of its shape (`Box`, or `1` without
+-- fields) into the unfolding of `T⟨B̄⟩`, also of a lazy one.
 conValue :: MonadFail m => TypeDefs -> Name -> [AType] -> Int -> Sub -> VVal -> m VVal
 conValue tdefs tname args i exSub v
   = case M.lookup tname tdefs of
@@ -222,7 +222,7 @@ conValue tdefs tname args i exSub v
                               t -> return (pack t)
              BodyRef b -> do let t = ACon tname args
                              w <- inj (inst tvs args b)
-                             return (Ptr t (Roll t w))
+                             return (Ptr t (Fold t w))
              _ -> fail ("constructing a value of the datatype " ++ show tname ++ ", which has no constructors")
       _ -> fail ("unknown datatype " ++ show tname)
   where

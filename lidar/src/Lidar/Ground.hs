@@ -10,7 +10,7 @@
   static data, without code that runs when the module is initialised.
 
   A value is *ground* if it is built only from literals (strings, characters and integers),
-  units, injections, tuples, boxes, capture-free closures and the variables of the chain, through the run-time no-ops (`ptr`, `roll`, `up`, ...).
+  units, injections, tuples, boxes, capture-free closures and the variables of the chain, through the run-time no-ops (`ptr`, `fold`, `up`, ...).
   The body of a ground `DefVal` is a chain of `let`s and `let cast`s of ground values, or of calls that the
   client evaluates at compile time (`Lean`'s `Name.mkStr`, for instance), and of `let glob`s of ground
   globals, ending in a ground value or a constant-evaluated call.
@@ -129,7 +129,7 @@ groundV bound = gv
              Fun _ -> True
              UnitA -> True
              InjA _ _ v -> ga v
-             Roll _ v -> ga v
+             Fold _ v -> ga v
              InjLazy _ _ v -> ga v
              Box v -> gv v
              Constant _ -> True

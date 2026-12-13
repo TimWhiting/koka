@@ -58,7 +58,7 @@ whnfTests expr
               r <- fresh "r"
               s <- fresh "whnf"
               l <- fresh "delay"
-              test <- (\e1' e0' -> Deref (Var x) d (Unroll d r (IfWhnf r (s,e1') (l,e0'))))
+              test <- (\e1' e0' -> Deref (Var x) d (Unfold d r (IfWhnf r (s,e1') (l,e0'))))
                         <$> whnfTests e1 <*> whnfTests e0
               joins' <- mapM (\(j,tvs,ps,e2) -> Join j tvs ps <$> whnfTests e2) joins
               let expr' = pre (foldr ($) test joins')

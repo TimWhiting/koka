@@ -27,7 +27,7 @@
   a parameter `x : V?` whose jumps all pass `some w`, and whose null test starts the join body,
   becomes `x : V`: the jumps pass `w`, and the test is its value branch (likewise for
   `V? ⊗ World`, `(some w, k)` and the null test of `x.0`). Then a jump whose arguments select an alternative of
-  a destructuring at the start of the join body (under dereferences, unrolls and projections) is replaced
+  a destructuring at the start of the join body (under dereferences, unfolds and projections) is replaced
   by a copy of that alternative, if it does not use its binder, with the same bindings. With
   the commuting conversions of `Anf`, this is case-of-case: in
   `join j(x) = case x of {...} in ... jump j(inj₁ ()) ...` the jump becomes the first
@@ -45,12 +45,12 @@
   whether it is empty (see `genAppend` in `CGen`).
 
   Finally, a case on a known value (an injection, or a value that the definition binds with
-  `let x = ret v`, through the pointers and rolls of `v`), or an `is-null` of a known `some`
+  `let x = ret v`, through the pointers and folds of `v`), or an `is-null` of a known `some`
   or `null`, is replaced by its alternative if that does not use its binder. An `is-null`
   whose value is unused and whose null branch is `unreachable` goes away: in `std/core/hnd`, a
   dummy may pass with the flag clear (the result of a final yield's continuation, or of a
   closure at a type variable), and only a used value needs the test. Inlining leaves such cases, mostly on constructors without
-  fields. The bindings of values, projections, pointers, rolls and globals that are then unused are removed.
+  fields. The bindings of values, projections, pointers, folds and globals that are then unused are removed.
   A let that only returns its binder is its bound expression, `let x = e in ret x` ~> `e`, so
   that a call there is in tail position (for `TailRec`): Lean's IR binds every call.
 
@@ -137,13 +137,13 @@ returns expr
       Ret v -> null (getConst (lamsV (\_ _ _ -> Const [()]) v))
       _ -> False
 
--- The alternative of a destructuring (under dereferences, unrolls and projections) that the
+-- The alternative of a destructuring (under dereferences, unfolds and projections) that the
 -- known values select, if it does not use its binder.
 selected :: M.Map Path VVal -> VExpr -> Maybe VExpr
 selected known expr
   = case expr of
       Deref v x e -> ifUsed x (Deref v x) <$> selected (shadow [x] known) e
-      Unroll v x e -> ifUsed x (Unroll v x) <$> selected (shadow [x] known) e
+      Unfold v x e -> ifUsed x (Unfold v x) <$> selected (shadow [x] known) e
       Proj v i x e -> ifUsed x (Proj v i x) <$> selected (field v i x (shadow [x] known)) e
       _ -> case decided known expr of
              Just (x,e) | not (used x e) -> Just e
@@ -261,7 +261,7 @@ knownE known expr
       Deref v x e -> keepIfUsed x (Deref v x) [] (knownE (shadow [x] known) e)
       LetCast v b x e -> keepIfUsed x (LetCast v b x) [] (knownE (shadow [x] known) e)
       LetGlob x g ts e -> keepIfUsed x (LetGlob x g ts) [] (knownE (shadow [x] known) e)
-      Unroll v x e -> keepIfUsed x (Unroll v x) [] (knownE (shadow [x] known) e)
+      Unfold v x e -> keepIfUsed x (Unfold v x) [] (knownE (shadow [x] known) e)
       _ | Just (x,e) <- decided known expr -> taken x e
       IsNull v n@Unreachable{} (x,e) -> keepIfUsed x (\e' -> IsNull v n (x,e')) [S.empty] (knownE (shadow [x] known) e)
       _ -> descend
@@ -330,7 +330,7 @@ knownAt known (Path x ss)
     insideA a steps
       = case (a,steps) of
           (_,[]) -> Just a
-          (Roll _ b, SRoll:as) -> insideA b as
+          (Fold _ b, SFold:as) -> insideA b as
           (InjA i _ _, SInjA j _:as) | i == j -> insideA a as
           (InjA i _ _, SRest excluded:as) | i `notElem` excluded -> insideA a as
           (InjA i _ _, SLo k:as) | i < k -> insideA a as

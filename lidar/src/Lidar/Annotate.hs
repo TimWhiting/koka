@@ -9,7 +9,7 @@
 
 {- Annotating values and expressions with their types, by bidirectional typing.
 
-  The printer omits the type annotations of injections, rolls, pointers, packs, contexts,
+  The printer omits the type annotations of injections, folds, pointers, packs, contexts,
   `null` and `unreachable`, as they follow from where they occur. This pass fills them in
   from the signatures and datatypes of the program: an expression is checked against its type,
   a value against the type that its position expects, and the type of a value is synthesized
@@ -17,7 +17,7 @@
 
   The pass does not check the program (`CheckTypes` does). An annotation that does not follow
   is left as it is, with a message: for example, without the definition of an imported datatype
-  its body is unknown, and so are the types of the binders of an `[unroll]` of its values.
+  its body is unknown, and so are the types of the binders of an `[unfold]` of its values.
 -}
 module Lidar.Annotate( annotateProgram ) where
 
@@ -248,9 +248,9 @@ checkA :: Ctx -> AVal -> AType -> An AVal
 checkA c val t
   = case (val,t) of
       (InjA i _ v, ASum ts) | Just s <- lookup i ts -> InjA i t <$> checkA c v s
-      (Roll _ v, _) -> case dataBody (ctxEnv c) t of
-                         Right b -> Roll t <$> checkA c v b
-                         Left err -> unknown err (Roll t v)
+      (Fold _ v, _) -> case dataBody (ctxEnv c) t of
+                         Right b -> Fold t <$> checkA c v b
+                         Left err -> unknown err (Fold t v)
       (InjLazy d _ v, ALazy l s) -> InjLazy d t <$> checkA c v (case d of { Whnf -> s; Delay -> l })
       (Box v, ABox s) -> Box <$> checkV c v s
       (BoxAt r v, ABox s) -> BoxAt r <$> checkV c v s
@@ -286,7 +286,7 @@ synthA c val
           lam = do ps' <- annParams c ps
                    Lam ps' r <$> annE c{ ctxGamma = lamGamma ps' e (ctxGamma c), ctxJoins = M.empty } e r
       InjA{} -> Nothing
-      Roll{} -> Nothing
+      Fold{} -> Nothing
       InjLazy{} -> Nothing
   where
     done t = Just (t, return val)

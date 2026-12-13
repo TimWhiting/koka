@@ -431,7 +431,7 @@ destructA ctx n t z ls a
       ACon tn _ | Right b <- dataBody (lidarEnv (cEnv ctx)) a
         -> do x <- freshRoot
               let labels = tdefLabels <$> M.lookup tn (geTypes (cEnv ctx))
-              Just . Unroll z x <$> genE (bindL x (A b) labels ctx) n t
+              Just . Unfold z x <$> genE (bindL x (A b) labels ctx) n t
       ASum ts -> g (frequency [(3, return True), (if length ts > 1 then 1 else 0, return False)]) >>= \isCase ->
                  if isCase then caseA ts else splitA ts
       ACon tn tys | cs@(_:_) <- openCons (cEnv ctx) tn -> caseOpen tys cs
@@ -544,7 +544,7 @@ genContext ctx n f a b
       = case a' of
           ABox v -> fmap Box <$> field k v
           ASum ts -> tryOptions [(1, fmap (InjA i a') <$> block k ti) | (i,ti) <- ts, has ti]
-          ACon _ _ | Right body <- dataBody (lidarEnv (cEnv ctx)) a' -> fmap (Roll a') <$> block k body
+          ACon _ _ | Right body <- dataBody (lidarEnv (cEnv ctx)) a' -> fmap (Fold a') <$> block k body
           _ -> return Nothing
     field k v
       = case v of
@@ -581,7 +581,7 @@ genAVal ctx n a
       ABox u -> fmap Box <$> genVal ctx n u
       AScalar r -> fmap Scalar <$> genVal ctx n (VRaw r)
       ASum ts -> tryOptions [(1, fmap (InjA i a) <$> genAVal ctx (n-1) ti) | (i,ti) <- ts]
-      ACon _ _ | Right b <- dataBody (lidarEnv (cEnv ctx)) a -> fmap (Roll a) <$> genAVal ctx n b
+      ACon _ _ | Right b <- dataBody (lidarEnv (cEnv ctx)) a -> fmap (Fold a) <$> genAVal ctx n b
       ACon tn tys | cs@(_:_) <- openCons (cEnv ctx) tn
         -> tryOptions [(1, fmap (OpenCon c tys) <$> allJust [genVal ctx (n-1) (inst tvs tys f) | f <- fs]) | (c,tvs,fs) <- cs]
       APrim PInt -> return (Just (Constant (ConstInt (2^(64::Int)))))

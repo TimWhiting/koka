@@ -178,7 +178,7 @@ merge full expr (r,m,t,stmt,us)
                 Ptr _ a -> tagA a
                 _ -> Nothing
     tagA a = case a of
-               Roll _ b -> tagA b
+               Fold _ b -> tagA b
                InjA i _ b -> tagA b <|> Just i
                _ -> Nothing
 
@@ -267,7 +267,7 @@ pick may stmt = getFirst (foldMap (First . pickV) (values stmt))
         inner = getFirst (getConst (descendV (Const . First . pickA) (Const . First . pickV) v))
     pickA a = getFirst (getConst (descendA (const (Const (First Nothing))) (Const . First . pickA) (Const . First . pickV) a))
     boxCredit a = case a of
-                    Roll _ b -> boxCredit b
+                    Fold _ b -> boxCredit b
                     InjA _ _ b -> boxCredit b
                     BoxAt r _ -> Just r
                     _ -> Nothing

@@ -8,7 +8,7 @@
 
 {- The annotations that the printer omits (`Pretty`), replaced by those that the parser gives
   (`Parse.unknownA`, `unknownV`), so that a program read back can be compared with the one
-  printed. This is the one place that lists them: the annotations of `inj`, `inj-a`, `roll`,
+  printed. This is the one place that lists them: the annotations of `inj`, `inj-a`, `fold`,
   `whnf`/`delay`, `ptr`, `pack`, `ctx`, `null` and `unreachable`. A pointer to a constant
   prints as the bare literal, which the parser reads with its type (`constVal`).
 
@@ -72,7 +72,7 @@ eraseA val
       Fun _ -> val
       UnitA -> val
       InjA i _ v -> InjA i unknownA (eraseA v)
-      Roll _ v -> Roll unknownA (eraseA v)
+      Fold _ v -> Fold unknownA (eraseA v)
       InjLazy d _ v -> InjLazy d unknownA (eraseA v)
       Box v -> Box (eraseV v)
       Constant _ -> val
@@ -120,7 +120,7 @@ eraseE expr
       IfWhnf z (x,e1) (y,e2) -> IfWhnf z (x,eraseE e1) (y,eraseE e2)
       Deref v x e -> Deref (eraseV v) x (eraseE e)
       LetCast v b x e -> LetCast (eraseV v) (at b) x (eraseE e)
-      Unroll z x e -> Unroll z x (eraseE e)
+      Unfold z x e -> Unfold z x (eraseE e)
       Unbox z x e -> Unbox z x (eraseE e)
       Unscalar z x e -> Unscalar z x (eraseE e)
       Unpack v tvs x e -> Unpack (eraseV v) tvs x (eraseE e)

@@ -68,7 +68,7 @@ keepsPtr s
   = case s of
       SDeref -> True
       SCast -> True
-      SRoll -> True
+      SFold -> True
       SInjA _ _ -> True
       SRest{} -> True
       SLo{} -> True
@@ -77,10 +77,10 @@ keepsPtr s
       SDelay -> True
       _ -> False
 
--- values of these types need no reference counting, where `unroll` gives the body of a
+-- values of these types need no reference counting, where `unfold` gives the body of a
 -- named type if it is known (a type with a single constructor without fields, for example)
 isTrivialWith :: (AType -> Maybe AType) -> Ty -> Bool
-isTrivialWith unroll t
+isTrivialWith unfold t
   = case t of
       V v -> trivialV v
       A a -> trivialA a
@@ -100,7 +100,7 @@ isTrivialWith unroll t
     trivialA a = case a of
                    AUnit     -> True
                    ASum ts   -> all (trivialA . snd) ts
-                   ACon _ _  -> maybe False trivialA (unroll a)
+                   ACon _ _  -> maybe False trivialA (unfold a)
                    AAny      -> False
                    APrim _   -> False
                    ALazy l b -> trivialA l && trivialA b
@@ -179,7 +179,7 @@ mentionedA a = case a of
   _ -> annotations ++ getConst (descendA (Const . (:[])) (Const . mentionedA) (Const . mentionedV) a)
   where annotations = case a of
           InjA _ t _ -> mentionedT (VPtr t)
-          Roll t _ -> mentionedT (VPtr t)
+          Fold t _ -> mentionedT (VPtr t)
           InjLazy _ t _ -> mentionedT (VPtr t)
           OpenCon _ ts _ -> concatMap (mentionedT . VPtr) ts
           _ -> []
@@ -376,7 +376,7 @@ substTypesA sub val
   = case val of
       Lam ps r e      -> Lam [(x,m,subst sub t) | (x,m,t) <- ps] (subst sub r) (substTypesE sub e)
       InjA i a v      -> InjA i (subst sub a) (substTypesA sub v)
-      Roll a v        -> Roll (subst sub a) (substTypesA sub v)
+      Fold a v        -> Fold (subst sub a) (substTypesA sub v)
       InjLazy d a v   -> InjLazy d (subst sub a) (substTypesA sub v)
       OpenCon c ts vs -> OpenCon c (map (subst sub) ts) (map (substTypesV sub) vs)
       _               -> mapA id (substTypesA sub) (substTypesV sub) val
@@ -432,7 +432,7 @@ substAWith renameRoot recur scope sub val
                     in Lam [(y,m,substVType sub' t) | (y,(_,m,t)) <- zip ys ps]
                          (substVType sub' r) (recur (bindScope ys captures) sub' e)
       InjA i a v -> InjA i (substAType sub a) (goA v)
-      Roll a v -> Roll (substAType sub a) (goA v)
+      Fold a v -> Fold (substAType sub a) (goA v)
       InjLazy d a v -> InjLazy d (substAType sub a) (goA v)
       OpenCon c ts vs -> OpenCon c (map (substAType sub) ts) (map goV vs)
       _ -> mapA (substName sub) goA goV val
@@ -781,7 +781,7 @@ tvarsA bound val
   where
     annotations = case val of
       InjA _ a _      -> ftv a
-      Roll a _        -> ftv a
+      Fold a _        -> ftv a
       OpenCon _ ts _  -> concatMap ftv ts
       _               -> []
 

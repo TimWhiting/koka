@@ -71,9 +71,9 @@ dataBody env t
       ACon n args -> case M.lookup n (envTypes env) of
                        Just TypeDef{ tdefParams = tvs, tdefBody = BodyRef body } | length tvs == length args
                          -> return (inst tvs args body)
-                       Just _  -> Left ("cannot unroll abstract type " ++ show n)
+                       Just _  -> Left ("cannot unfold abstract type " ++ show n)
                        Nothing -> Left ("unknown type " ++ show n)
-      _ -> Left ("unroll of " ++ ppr (A t))
+      _ -> Left ("unfold of " ++ ppr (A t))
 
 -- The constructor shape of a pointer, unfolding named types but not their
 -- payloads. Opaque representations supply no such evidence. Guard alias

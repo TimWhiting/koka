@@ -316,7 +316,7 @@ altTypes env t expr
         return ([[A t] | i <- indices, Just t <- [lookup i ts]] ++ maybe [] (const [[A (ASum rest)]]) def)
       (Deref{}, V (VPtr a)) -> return [[A a]]
       (LetCast _ b _ _, V a) | isPtr a -> checkTy (V (VPtr b)) >> return [[V (VPtr b)]]
-      (Unroll{}, A a) -> do b <- dataBody env a
+      (Unfold{}, A a) -> do b <- dataBody env a
                             return [[A b]]
       (Unbox{}, A (ABox s)) -> return [[V s]]
       (Unscalar{}, A (AScalar r)) -> return [[V (VRaw r)]]
@@ -336,7 +336,7 @@ isCtxValue k
                Ptr _ a -> block a
                _ -> False
     block a = case a of
-                Roll _ b -> block b
+                Fold _ b -> block b
                 InjA _ _ b -> block b
                 InjLazy _ _ b -> block b
                 Box v -> field v
@@ -423,7 +423,7 @@ lockGamma :: Gamma -> Path -> Q Gamma
 lockGamma g z
   = do s <- inferAVar g z >>= boxContents
        t <- case z of
-              Path r ss | (SInjA _ _ : splits) <- reverse ss, (SDelay : SRoll : rest) <- dropWhile isSplitStep splits
+              Path r ss | (SInjA _ _ : splits) <- reverse ss, (SDelay : SFold : rest) <- dropWhile isSplitStep splits
                 -> inferAVar g (Path r (reverse rest))
               _ -> Left ("locking " ++ show z ++ ", which is not a thunk of a lazy value")
        n <- reuseSize s
@@ -601,7 +601,7 @@ inferA env g val
       InjA i a v -> case a of
                       ASum ts | Just t <- lookup i ts -> checkShape a >> checkA env g v t >> return a
                       _ -> Left ("invalid boxed injection into " ++ ppr a)
-      Roll a v -> do b <- dataBody env a
+      Fold a v -> do b <- dataBody env a
                      checkA env g v b
                      return a
       InjLazy d a v -> case a of

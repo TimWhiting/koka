@@ -108,7 +108,7 @@ programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (pr
                      _ -> []
     avTypes a = case a of
       Lam ps r e -> r : map (\(_,_,t) -> t) ps ++ et e
-      Roll t w -> at t ++ avTypes w
+      Fold t w -> at t ++ avTypes w
       InjA _ t w -> at t ++ avTypes w
       InjLazy _ t w -> at t ++ avTypes w
       OpenCon _ ts ws -> concatMap at ts ++ concatMap vt ws

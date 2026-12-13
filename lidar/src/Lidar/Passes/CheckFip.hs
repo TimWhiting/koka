@@ -18,7 +18,7 @@
 
   - `box` allocates, as do `box@r` for a credit that may
     be empty and open constructors. A box that is not the payload of a constructor (below
-    `roll`) boxes a value for polymorphism, which Koka's frontend does not count. The count
+    `fold`) boxes a value for polymorphism, which Koka's frontend does not count. The count
     follows the frontend: the maximum over branches, the sum in sequence, and an allocation
     in sequence with a call to the recursive group is unbounded. A call adds the
     allocations its callee is annotated with, and must be callable from the definition.
@@ -421,7 +421,7 @@ fipA ptr val
       BoxAt r w -> do c <- fipV w
                       full <- isFull r
                       return (if full then c else c <> boxing)
-      Roll _ a -> fipA Nothing a
+      Fold _ a -> fipA Nothing a
       InjA _ _ a -> fipA ptr a
       InjLazy _ _ a -> fipA ptr a
       OpenCon _ _ ws -> (<> allocation) . mconcat <$> mapM fipV ws

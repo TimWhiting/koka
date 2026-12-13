@@ -36,8 +36,8 @@
     `unreachable` (`[unreachable]` consumes the cell).
   Any other use of a cell is an error (and `CheckLinear` rejects any other `memoize`). The functions are
   found by `Kind.Infer`'s naming (`lazyName`). `Paths` has already named the binders of a lock
-  as `[lock]` requires: the box `y.roll.delay.injⱼ` of the lazy value `y`, and its contents
-  `y.roll.delay.injⱼ.contents`. Elaboration has made Koka's tests of WHNF `[if-whnf]`
+  as `[lock]` requires: the box `y.fold.delay.injⱼ` of the lazy value `y`, and its contents
+  `y.fold.delay.injⱼ.contents`. Elaboration has made Koka's tests of WHNF `[if-whnf]`
   (`Elab.Lazy.whnfTests`).
 -}
 module Lidar.Passes.Lazy( lazyProgram ) where
@@ -103,7 +103,7 @@ cellE cs expr
   = do locked <- asks leLocked
        cons <- asks (lzCons . leLazies)
        case expr of
-         Deref (Var x) y (Unroll y' z (IfWhnf z' (s,e1) (l,CaseA l' alts def)))
+         Deref (Var x) y (Unfold y' z (IfWhnf z' (s,e1) (l,CaseA l' alts def)))
            | Just (x',a) <- locked, x == x', y' == y, z' == z, l' == l, M.null cs
            -> do ind <- indirectOf a
                  (thunks,_) <- sidesOf a
@@ -115,7 +115,7 @@ cellE cs expr
                  e1' <- cellE cs e1
                  alts' <- mapM lockAlt alts
                  def' <- traverse (\(u,e) -> (,) u <$> cellE cs e) def
-                 return (Deref (Var x) y (Unroll y z (IfWhnf z (s,e1') (l,CaseA l alts' def'))))
+                 return (Deref (Var x) y (Unfold y z (IfWhnf z (s,e1') (l,CaseA l alts' def'))))
          Memoize (Var c) Delay i v
            | Just (n,a) <- M.lookup c cs, M.size cs == 1, S.notMember c (fvV v)
            -> do ind <- indirectOf a
@@ -181,7 +181,7 @@ memoize :: Path -> Int -> AType -> VVal -> L VExpr
 memoize c n a v
   = do (thunks,strict) <- sidesOf a
        case v of
-         Ptr _ (Roll _ (InjLazy d _ (InjA k _ (Box w))))
+         Ptr _ (Fold _ (InjLazy d _ (InjA k _ (Box w))))
            | Just (ABox s) <- lookup k (case d of Whnf -> strict; Delay -> thunks), Right m <- reuseSize s, m <= n
            -> return (Memoize (Var c) d k w)
          _ -> indirect c a v
@@ -204,7 +204,7 @@ conValue a k vs
        (thunks,_) <- sidesOf a
        case lookup k thunks of
          Just (ABox VExists{}) -> fail ("a lazy constructor with existential fields: " ++ ppr (A a))
-         Just (ABox _) -> return (Ptr a (Roll a (InjLazy Delay b (InjA k (ASum thunks) (Box (prodVal vs))))))
+         Just (ABox _) -> return (Ptr a (Fold a (InjLazy Delay b (InjA k (ASum thunks) (Box (prodVal vs))))))
          _ -> fail ("no lazy constructor " ++ show k ++ " in " ++ ppr (A a))
 
 -- the thunks and the strict alternatives of a lazy type

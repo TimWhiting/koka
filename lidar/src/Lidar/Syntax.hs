@@ -67,7 +67,7 @@
       parent, and the parent is consumed once all of its children are: all fields of a product,
       the contents `z.contents` and the block `z.credit` of a box (which are not binders, see
       `[unbox-ru]`), or the single binder of any other destructuring. The binders of `[case-a]`, `[split-a]`, `[if-whnf]`, `[deref]`,
-      `[let-cast]`, `[unroll]` and `[unpack]` stand for the parent itself (or its pointer): consuming or
+      `[let-cast]`, `[unfold]` and `[unpack]` stand for the parent itself (or its pointer): consuming or
       testing them consumes or tests the parent.
     - Γ is a multiset: `[dup]` adds another owned reference under the same name. A reference
       held by a child outlives its parent, as consuming the parent consumes one reference of
@@ -174,7 +174,7 @@ owning m
 -- - `λā.A` only occurs as the argument of a higher-kinded variable, and applying it is
 --   β-reduction. A partial application `T⟨B̄⟩` may occur there as well.
 -- - `T⟨B̄⟩` with a declaration `data T⟨ā⟩ := A` is a datatype, which may be recursive (also
---   mutually) and nested. Named types are compared by name: only `[roll]`, `[unroll]` and
+--   mutually) and nested. Named types are compared by name: only `[fold]`, `[unfold]` and
 --   `[memoize]` relate `T⟨B̄⟩` to `A[B̄/ā]` (iso-recursive types). Queries on layout and
 --   triviality may look at the definition (`Env.dataBody`).
 -- - A lazy sum `L ~> S` is one flat sum at run time, split into the thunks L and the strict
@@ -324,7 +324,7 @@ data Ty = A AType | V VType
 -- bodies, and the declared types of fields (`lblDecls`), are metadata for C generation, which
 -- names Koka's types as Koka's C backend does. They are not part of any type, and type
 -- equivalence ignores them: a value datatype is inlined at its uses (`V`), and an open or
--- abstract one is never unrolled.
+-- abstract one is never unfolded.
 data TypeDef = TypeDef{ tdefName :: Name, tdefParams :: [TVar], tdefBody :: TypeBody, tdefLabels :: [ConLabel] }
              deriving (Eq,Ord,Show)
 
@@ -422,7 +422,7 @@ data Step = SField Int Field       -- [proj]
           | SPack                  -- [unpack]
           | SDeref                 -- [deref]
           | SCast                  -- [let-cast]
-          | SRoll                  -- [unroll]
+          | SFold                  -- [unfold]
           | SInjA Int Con         -- [case-a]: an explicit alternative
           | SRest [Int]           -- [case-a]: the default, with its excluded tags in order
           | SLo Int | SHi Int      -- [split-a]: the side and its threshold
@@ -442,7 +442,7 @@ instance Show Step where
              SPack     -> "pack"
              SDeref    -> "deref"
              SCast     -> "cast"
-             SRoll     -> "roll"
+             SFold     -> "fold"
              SInjA _ c -> show c
              SRest is  -> "rest" ++ concatMap (('-':) . show) is
              SLo k     -> "lo-" ++ show k
@@ -526,11 +526,11 @@ data AVal
   | InjA Int AType AVal
 
   --   data T⟨ā⟩ := A ∈ Σ    Γ ⊢ v : A[B̄/ā]
-  --  ─────────────────────────────────────── [roll]
-  --   Γ ⊢ roll v : T⟨B̄⟩
+  --  ─────────────────────────────────────── [fold]
+  --   Γ ⊢ fold v : T⟨B̄⟩
   --
   -- A no-op at run time.
-  | Roll AType AVal
+  | Fold AType AVal
 
   --       Γ ⊢ v : S                          Γ ⊢ v : L
   --  ─────────────────── [whnf]          ─────────────────── [delay]
@@ -592,7 +592,7 @@ data VVal
   --   x :q V ⊢ x :q V
   --
   -- As in the paper, a variable is a value only at an unboxed type. A boxed variable (bound by
-  -- `[case-a]`, `[deref]` or `[unroll]`) is only an operand: of a destructuring, `[unscalar]`,
+  -- `[case-a]`, `[deref]` or `[unfold]`) is only an operand: of a destructuring, `[unscalar]`,
   -- `[drop]`, `[dup]`, `[if-unique]` or `[app]`. It cannot be stored again as a boxed value.
   = Var Path
 
@@ -660,7 +660,7 @@ data VVal
   -- Constructor contexts (see "Constructor contexts" at the top) are built from a one-hole
   -- value K, whose hole lies in a field of a block that K allocates:
   --
-  --   K ::= □ | ptr C          C ::= roll C | injᵢ C | whnf C | delay C | box F | box@r F
+  --   K ::= □ | ptr C          C ::= fold C | injᵢ C | whnf C | delay C | box F | box@r F
   --   F ::= K | (F, v) | (v, F)
   --
   -- The hole occurs exactly once, in K (not in the values v beside the path, nor in a closure).
@@ -843,9 +843,9 @@ data VExpr
   | LetCast VVal AType Path VExpr
 
   --   data T⟨ā⟩ := A ∈ Σ    Γ₁ ⊢ v :^ T⟨B̄⟩    Γ₂, x :^ A[B̄/ā] ⊢ e : W
-  --  ──────────────────────────────────────────────────────────────── [unroll]
-  --   Γ₁, Γ₂ ⊢ let roll x = v in e : W
-  | Unroll Path Path VExpr
+  --  ──────────────────────────────────────────────────────────────── [unfold]
+  --   Γ₁, Γ₂ ⊢ let fold x = v in e : W
+  | Unfold Path Path VExpr
 
   --   Γ₁ ⊢ v :^ Box V    Γ₂, x :^ V ⊢ e : W
   --  ──────────────────────────────────────── [bunbox]
@@ -1007,7 +1007,7 @@ data VExpr
   --   Γ, z.contents :^ V, z.credit : cell_|V|⟨τ⟩ | J ⊢ e : W
   --  ──────────────────────────────────────────────────────── [lock]
   --   Γ, z : Box V, z.contents :^ V | J ⊢ let lock z.credit = z in e : W
-  --                 (z = y.roll.delay.p.injⱼ with y : τ, p ∈ {lo,hi}*)
+  --                 (z = y.fold.delay.p.injⱼ with y : τ, p ∈ {lo,hi}*)
   --
   -- Like `[unbox-ru]`, but for an owned thunk that may be shared (the `delay` step shows that
   -- z is a thunk). Its contents are taken out, and its block becomes the cell `z.credit`,

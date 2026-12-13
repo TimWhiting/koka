@@ -16,7 +16,7 @@
   of open types), and the definitions. Imported datatypes and signatures are not printed.
 
   In a definition, paths are shortened by the labels of datatypes (`shortSteps`): `t.Node.left`
-  for `t.deref.roll.Node.contents.left`. The binder of a destructuring prints the information
+  for `t.deref.fold.Node.contents.left`. The binder of a destructuring prints the information
   that its path omits (the tag of an alternative, the index of a field), and every path prints
   differently from the other binders of the definition, so that a printed path names its binder.
   Where two binders would print the same, they print with all their steps. Names that could be
@@ -68,7 +68,7 @@ reserved :: String -> Bool
 reserved s = null s || "(" `isPrefixOf` s || s `elem` keywords || "box@" `isPrefixOf` s || any numbered ["v","inj","inj-a","reuse","no-reuse","cell"]
   where
     numbered p = p `isPrefixOf` s && not (null (drop (length p) s)) && all isDigit (drop (length p) s)
-    keywords = words ("ret let glob in of case split at if-whnf whnf delay ptr roll box const scalar pack dup drop reuse free"
+    keywords = words ("ret let glob in of case split at if-whnf whnf delay ptr fold box const scalar pack dup drop reuse free"
                       ++ " if-unique if-full then else join rec and jump fn gen forall exists unreachable"
                       ++ " cast cast-ev total exceptional memoize ctx ctx-copy hole some null is-null up down lock @ @copy _"
                       ++ " module data con inline noinline noreuse noextract fun val ondemand extern foreign Box Scalar I World NaN Infinity"
@@ -89,7 +89,7 @@ fieldsOf :: TypeDefs -> Fields
 fieldsOf tdefs = M.fromList [(lblCon l, lblFields l) | d@TypeDef{ tdefBody = BodyRef _ } <- M.elems tdefs, l <- tdefLabels d]
 
 -- The steps of a path, shortened by labels: a constructor stands for the steps to its
--- alternative (`deref`, `roll`, and the tests of the tag on the way: `whnf`, `delay`, `lo`, `hi`
+-- alternative (`deref`, `fold`, and the tests of the tag on the way: `whnf`, `delay`, `lo`, `hi`
 -- and `rest`), and a field for the steps into the contents of its box (from the pointer, if it
 -- has no constructor). The contents of a constructor with one field are that field.
 shortSteps :: Fields -> [Step] -> [String]
@@ -106,8 +106,8 @@ shortSteps fields = go []
           SInjA _ c@(Con n) : rest -> show c : go (M.findWithDefault [] n fields) rest
           s : rest -> show s : go [] rest
     toAlt SRest{} = True
-    toAlt s = isSplitStep s || s `elem` [SDeref, SRoll, SWhnf, SDelay]
-    toBox s = s `elem` [SDeref, SRoll]
+    toAlt s = isSplitStep s || s `elem` [SDeref, SFold, SWhnf, SDelay]
+    toBox s = s `elem` [SDeref, SFold]
 
 -- The paths of a definition: shortened, unless another binder of the definition would print the
 -- same, shortened or with all its steps. Steps compare by tag and index, so a path prints with
@@ -231,7 +231,7 @@ prettyAVal pp val
       Fun f      -> nm f
       UnitA      -> "()"
       InjA i _ v -> "inj-a" <> pretty i <+> atomAVal pp v
-      Roll _ v   -> "roll" <+> atomAVal pp v
+      Fold _ v   -> "fold" <+> atomAVal pp v
       InjLazy d _ v -> side d <+> atomAVal pp v
       Box v      -> "box" <+> atomVal pp v
       Constant c -> "const" <+> prettyConstant c
@@ -318,7 +318,7 @@ prettyExpr pp expr
                               ([("inj-a" <> pretty i <+> pp x, e) | (i,x,e) <- alts] ++ [("_" <+> pp x, e) | Just (x,e) <- [def]])
       Deref v x e -> letIn emptyDoc ("ptr" <+> pp x) (prettyVal pp v) e
       LetCast v b x e -> letIn emptyDoc ("cast" <> tyArgs pp [b] <+> pp x) (prettyVal pp v) e
-      Unroll v x e -> letIn emptyDoc ("roll" <+> pp x) (pp v) e
+      Unfold v x e -> letIn emptyDoc ("fold" <+> pp x) (pp v) e
       Unbox v x e -> letIn emptyDoc ("box" <+> pp x) (pp v) e
       Unscalar v x e -> letIn emptyDoc ("scalar" <+> pp x) (pp v) e
       IsNull v n (x,e) -> caseOf "is-null" (prettyVal pp v) [("null", n), (pp x, e)]

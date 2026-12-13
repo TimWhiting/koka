@@ -20,7 +20,7 @@
   The variables one step below a variable are its children: a reference to a variable is one
   reference to each of its children (all fields of a product, the contents and the credit of a
   box, and the only child at any other step), so consuming a child takes it out of its parent,
-  and a parent is consumed once all of its children are. The binder of `[deref]`, `[unroll]`,
+  and a parent is consumed once all of its children are. The binder of `[deref]`, `[unfold]`,
   `[case-a]` or `[split-a]` of a boxed value is the pointer of its scrutinee, and that of
   `[unpack]` is its scrutinee, so consuming or testing it consumes or tests the scrutinee (`key`). So does a child whose
   siblings are of a trivial type, which is determined from the type of the parent: a `[case-open]`
@@ -326,7 +326,7 @@ alternative s
       SPack -> False
       SDeref -> False
       SCast -> False
-      SRoll -> False
+      SFold -> False
       SContents -> False
       SCredit -> False
 
@@ -562,7 +562,7 @@ ownedA env g val
               uses (map (consume env g) caps)
       UnitA -> return noUse
       InjA _ _ v -> ownedA env g v
-      Roll _ v -> ownedA env g v
+      Fold _ v -> ownedA env g v
       InjLazy _ _ v -> ownedA env g v
       Box v -> ownedV env g v
       Constant _ -> return noUse

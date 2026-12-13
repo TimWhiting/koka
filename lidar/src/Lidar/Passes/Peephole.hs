@@ -83,7 +83,7 @@ childrenV v = case v of
 childrenA :: AVal -> [(VVal, VVal -> AVal)]
 childrenA v = case v of
   InjA i a w -> [(u,InjA i a . rebuild) | (u,rebuild) <- childrenA w]
-  Roll a w -> [(u,Roll a . rebuild) | (u,rebuild) <- childrenA w]
+  Fold a w -> [(u,Fold a . rebuild) | (u,rebuild) <- childrenA w]
   InjLazy d a w -> [(u,InjLazy d a . rebuild) | (u,rebuild) <- childrenA w]
   Box w -> [(w,Box)]
   OpenCon c ts ws -> [(w,\x -> OpenCon c ts (take i ws ++ [x] ++ drop (i+1) ws)) | (i,w) <- zip [0..] ws]

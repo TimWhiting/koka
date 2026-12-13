@@ -32,7 +32,7 @@ coalesceRCProgram prog = prog{ progDefs = [d{ defBody = block (defBody d) } | d 
       LetCast v t x e -> next (LetCast (value v) t x) e
       Unpack v ts x e -> next (Unpack (value v) ts x) e
       Unbox z x e    -> next (Unbox z x) e
-      Unroll z x e   -> next (Unroll z x) e
+      Unfold z x e   -> next (Unfold z x) e
       Unscalar z x e -> next (Unscalar z x) e
       Drop x e       -> next (Drop x) e
       Free r e       -> next (Free r) e

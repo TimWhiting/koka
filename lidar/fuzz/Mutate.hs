@@ -117,7 +117,7 @@ indexV v
   where
     indexA a = case a of
                  InjA i t w -> [InjA j t w | j <- [i-1, i+1], j >= 0]
-                 Roll t w -> map (Roll t) (indexA w)
+                 Fold t w -> map (Fold t) (indexA w)
                  _ -> []
 
 -- replace a type argument by another one of the same list or a fixed one

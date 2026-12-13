@@ -12,7 +12,7 @@
   The pass works bottom-up: each expression is processed with the set of variables that are
   used after it (`Live`), and returns the variables that it uses besides those. Both sets are
   closed under in-scope alias prefixes: an alias of `z` (its pointer at a boxed type, from `[deref]`,
-  `[unroll]`, `[case-a]` or `[split-a]`, or at another pointer type, from `[let-cast]`) is `z` at run time, so a use of it needs `z`.
+  `[unfold]`, `[case-a]` or `[split-a]`, or at another pointer type, from `[let-cast]`) is `z` at run time, so a use of it needs `z`.
 
   At each point, the topmost variables that are still used hold the references (`held`), and
   the variables below them (the paths that pass through them: see `Syntax.Path`) are borrowed
@@ -132,12 +132,12 @@ prepare env g expr
                 V vt -> do c <- fresh "c"
                            prepare env g (Let c vt (Ret (Var x)) (inClosures (\_ _ -> renamePath x c)))
                 -- A boxed operand cannot be let-bound. Rebuild one alias at a time
-                -- inside the closure, so that p.deref.roll can share a capture of p.
+                -- inside the closure, so that p.deref.fold can share a capture of p.
                 A _ | Path n ss <- x, step : rest <- reverse ss
                     , let p = Path n (reverse rest), M.member p g
                     , Just bindAlias <- case step of
                                           SDeref -> Just (Deref (Var p) x)
-                                          SRoll -> Just (Unroll p x)
+                                          SFold -> Just (Unfold p x)
                                           _ -> Nothing
                     -> let rebind ps r e | S.member x (fvA (Lam ps r e)) = bindAlias e
                                          | otherwise = e

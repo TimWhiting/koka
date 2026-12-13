@@ -328,7 +328,7 @@ genHolePath cx k
                      Ptr _ a -> blockOf a
                      _ -> failG ("not a one-hole value: " ++ show v)
     blockOf a = case a of
-                  Roll _ w -> blockOf w
+                  Fold _ w -> blockOf w
                   InjA _ _ w -> blockOf w
                   InjLazy _ _ w -> blockOf w
                   Box v -> payload v
@@ -366,7 +366,7 @@ genAIn cx tag val
   = case val of
       Fun f -> staticFun f
       UnitA -> return ("kk_datatype_box(kk_datatype_from_tag((kk_tag_t)" <.> int (kkTag tag) <.> "))")
-      Roll _ v -> genAIn cx tag v
+      Fold _ v -> genAIn cx tag v
       InjA i (ASum _) v -> genAIn cx i v
       InjA _ _ _ -> failG "injection into a non-sum"
       InjLazy _ _ v -> genAIn cx tag v
@@ -525,7 +525,7 @@ fieldRange (VProd fs) i
   | i < length fs = Right (sum (map (length . leaves . snd) (take i fs)), snd (fs !! i))
 fieldRange _ _ = Left "projection of a non-product"
 
--- `[deref]` and `[unroll]` keep the pointer
+-- `[deref]` and `[unfold]` keep the pointer
 -- `x` is the same block as `y`, so it is shared if `y` is
 shareAlias :: Ctx -> Path -> Path -> Ctx
 shareAlias cx y x
@@ -979,7 +979,7 @@ genE cx dest expr
         -> do t <- liftC (globType (cxEnv cx) g ts)
               ge <- genGlob g
               genRead cx dest x t ge e
-      Unroll v x e
+      Unfold v x e
         -> do A t <- tyOfName cx v
               a <- liftC (dataBody (cxEnv cx) t)
               genAlias (shareAlias cx v x) dest (localName v) x (A a) e
@@ -1477,7 +1477,7 @@ staticBox :: SCtx -> [Doc] -> Int -> AVal -> G ([Doc],[Doc])
 staticBox sc blocks tag val
   = case val of
       UnitA -> return (["kk_datatype_tag_init(" <.> int (kkTag tag) <.> ")"],blocks)   -- `kk_datatype_from_tag`
-      Roll _ v -> staticBox sc blocks tag v
+      Fold _ v -> staticBox sc blocks tag v
       InjA i _ v -> staticBox sc blocks i v
       InjLazy _ _ v -> staticBox sc blocks tag v
       Box v -> do t <- liftC (inferV (scEnv sc) (scGamma sc) v)

@@ -33,7 +33,7 @@ typeBody nt info
   | null (dataInfoConstrs info) = Right BodyAbstract
   | otherwise = BodyRef . refShape info <$> mapM (conShape nt (paramArgs info)) (dataInfoConstrs info)
 
--- The unrolling of a reference datatype, given the shapes of its constructors: their sum by
+-- The unfolding of a reference datatype, given the shapes of its constructors: their sum by
 -- position, or for a lazy datatype the lazy sum `L ~> S` of its thunks (the lazy constructors) and
 -- its strict alternatives.
 refShape :: DataInfo -> [AType] -> AType

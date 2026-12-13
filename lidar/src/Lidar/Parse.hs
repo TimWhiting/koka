@@ -484,7 +484,7 @@ aValP :: P AVal
 aValP
   = choice
       [ do i <- numbered "inj-a"; InjA i unknownA <$> atomAValP
-      , kw "roll" >> (Roll unknownA <$> atomAValP)
+      , kw "fold" >> (Fold unknownA <$> atomAValP)
       , kw "whnf" >> (InjLazy Whnf unknownA <$> atomAValP)
       , kw "delay" >> (InjLazy Delay unknownA <$> atomAValP)
       , kw "box" >> (Box <$> atomValP)
@@ -554,7 +554,7 @@ letP
       , kw "glob" >> (do raw <- pathP; sym "="; g <- globalName <$> nameP; ts <- option [] tyArgsP; kw "in"
                          x <- rootBinder raw
                          LetGlob x g ts <$> exprP)
-      , kw "roll" >> destruct Unroll SRoll
+      , kw "fold" >> destruct Unfold SFold
       , kw "box" >> destruct Unbox SContents
       , kw "pack" >> (do vs <- bracketsP (commaSep tvarP); raw <- pathP; sym "="; v <- valP; kw "in"
                          x <- childBinder v (const SPack) raw

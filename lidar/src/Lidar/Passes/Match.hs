@@ -18,7 +18,7 @@
    Finally, the tests of a nested pattern are scheduled by level. A chain is a nest
    of tests with two alternatives that share one failure, interleaved with
    the reads that bring their operands into scope: projections,
-   dereferences, rolls, unboxes and cases with one alternative. Elaboration reads a
+   dereferences, folds, unboxes and cases with one alternative. Elaboration reads a
    field where it is first used, but unboxes a payload as soon as its tag is known,
    so the tests of sibling patterns are separated by reads, and the reads of their
    fields by tests. Like Koka's C backend, which tests a pattern one nesting level at
@@ -156,7 +156,7 @@ readStep expr
   = case expr of
       Proj v@(Var _) i x b -> Just (x,Proj v i x,b)
       Deref v@(Var _) x b -> Just (x,Deref v x,b)
-      Unroll v x b -> Just (x,Unroll v x,b)
+      Unfold v x b -> Just (x,Unfold v x,b)
       Unbox v x b -> Just (x,Unbox v x,b)
       CaseA v [(i,x,b)] Nothing -> Just (x,\b' -> CaseA v [(i,x,b')] Nothing,b)
       _ -> Nothing

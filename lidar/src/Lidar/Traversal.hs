@@ -33,7 +33,7 @@ descendA :: Applicative f => (Path -> f Path) -> (AVal -> f AVal) -> (VVal -> f 
 descendA fn fa fv val
   = case val of
       InjA i a v     -> InjA i a <$> fa v
-      Roll a v       -> Roll a <$> fa v
+      Fold a v       -> Fold a <$> fa v
       InjLazy d a v  -> InjLazy d a <$> fa v
       Box v          -> Box <$> fv v
       Scalar v       -> Scalar <$> fv v
@@ -120,7 +120,7 @@ descendB fn fv fb expr
       IfWhnf v (x,e1) (y,e2) -> IfWhnf <$> fn v <*> one x [SWhnf] e1 <*> one y [SDelay] e2
       Deref v x e           -> (\v' (x',e') -> Deref v' x' e') <$> fv v <*> one x [SDeref] e
       LetCast v b x e       -> (\v' (x',e') -> LetCast v' b x' e') <$> fv v <*> one x [SCast] e
-      Unroll v x e          -> (\v' (x',e') -> Unroll v' x' e') <$> fn v <*> one x [SRoll] e
+      Unfold v x e          -> (\v' (x',e') -> Unfold v' x' e') <$> fn v <*> one x [SFold] e
       Unbox v x e           -> (\v' (x',e') -> Unbox v' x' e') <$> fn v <*> one x [SContents] e
       Unscalar v x e        -> (\v' (x',e') -> Unscalar v' x' e') <$> fn v <*> one x [] e
       Unpack v tvs x e      -> (\v' (x',e') -> Unpack v' tvs x' e') <$> fv v <*> one x [SPack] e
@@ -396,7 +396,7 @@ destructAOf expr
       CaseA v alts def -> Just (Destruct v ([([x],e) | (_,x,e) <- alts] ++ maybe [] (\(x,e) -> [([x],e)]) def)
                                   (\v' es -> CaseA v' [(i,x,e) | ((i,x,_),e) <- zip alts es]
                                     (fmap (\(x,_) -> (x,last es)) def)))
-      Unroll v x e          -> Just (Destruct v [([x],e)] (\v' es -> Unroll v' x (head es)))
+      Unfold v x e          -> Just (Destruct v [([x],e)] (\v' es -> Unfold v' x (head es)))
       Unbox v x e           -> Just (Destruct v [([x],e)] (\v' es -> Unbox v' x (head es)))
       Unscalar v x e        -> Just (Destruct v [([x],e)] (\v' es -> Unscalar v' x (head es)))
       CaseOpen v alts def -> Just (Destruct v ([(xs,e) | (_,xs,e) <- alts] ++ [([],def)])
@@ -447,7 +447,7 @@ destructVOf expr
       Unpack v tvs x e      -> Just (Destruct v [([x],e)] (\v' es -> Unpack v' tvs x (head es)))
       IsNull v n (x,e)      -> Just (Destruct v [([],n),([x],e)] (\v' es -> IsNull v' (head es) (x,last es)))
       CaseA{} -> Nothing
-      Unroll{} -> Nothing
+      Unfold{} -> Nothing
       Unbox{} -> Nothing
       Unscalar{} -> Nothing
       CaseOpen{} -> Nothing

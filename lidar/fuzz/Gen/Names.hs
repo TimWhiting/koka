@@ -33,7 +33,7 @@ stems = plain ++ reservedWords ++ operators ++ cased ++ hidden
 -- stems of constructors and fields, shared by all datatypes
 labelStems :: [String]
 labelStems = ["Cons", "Nil", "head", "tail", "Just", "Nothing", "x", "inj0", "inj1", "field0", "field1"
-             , "left", "right", "contents", "credit", "some", "rest", "deref", "roll", "lo", "hi", "Leaf"
+             , "left", "right", "contents", "credit", "some", "rest", "deref", "fold", "lo", "hi", "Leaf"
              , "Node", "node", "value", "++", "@hidden", "case", "let"]
 
 moduleNames :: [String]

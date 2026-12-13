@@ -226,7 +226,7 @@ renA global ren val
                        Lam [(x',m,tyV t) | (x',(_,m,t)) <- zip xs ps] (tyV r) <$> renE global ren' e
       InjA i a v -> InjA i (tyA a) <$> renA global ren v
       InjLazy d a v -> InjLazy d (tyA a) <$> renA global ren v
-      Roll a v -> Roll (tyA a) <$> renA global ren v
+      Fold a v -> Fold (tyA a) <$> renA global ren v
       OpenCon c ts vs -> OpenCon c (map tyA ts) <$> mapM (renV global ren) vs
       _ -> descendA (pure . look ren) (renA global ren) (renV global ren) val
   where
