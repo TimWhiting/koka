@@ -245,20 +245,19 @@ data Sort = Unit | Scan | Raw | Mixed
 sortOf :: VType -> Sort
 sortOf t
   = case t of
-      VPtr _       -> Scan
-      VReuse _ _ _ -> Scan
-      VCtx _ _ _   -> Scan
-      VCell _ _    -> Scan
-      VWorld       -> Scan
-      VRaw _       -> Raw
-      VUnit        -> Unit
-      VProd fs     -> joinSorts (map (sortOf . snd) fs)
-      VExists _ b  -> sortOf b
-      VOrNull b    -> sortOf b
-      VSum ts      -> case joinSorts (map (sortOf . snd) ts) of
+      VScan s -> scanSort s
+      VRaw' _ -> Raw
+      VProduct fs -> joinSorts (map (sortOf . snd) fs)
+      VExists _ b -> sortOf b
+      VNullable b -> sortOf b
+      VAlternatives ts -> case joinSorts (map (sortOf . snd) ts) of
                         Unit -> Raw
                         s    -> s
   where
+    scanSort (SProd fs) = joinSorts (map (scanSort . snd) fs)
+    scanSort (SOrNull s) = scanSort s
+    scanSort _ = Scan
+
     joinSorts = foldr both Unit
     both Unit s = s
     both s Unit = s

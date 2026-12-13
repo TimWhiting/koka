@@ -5,6 +5,7 @@
 -- terms of the Apache License, Version 2.0. A copy of the License can be
 -- found in the LICENSE file at the root of this distribution.
 -----------------------------------------------------------------------------
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 
 {- The typed intermediate language.
@@ -234,18 +235,115 @@ data Side = Whnf | Delay
 --   of `V`.
 -- - `World` is the world token (see "The world token" above), with the layout of `𝟙`. Like a
 --   cell, it is linear, but it may be a field of a product.
-data VType = VPtr AType                 -- A*
-           | VUnit                      -- 𝟙
-           | VSum [(Con,VType)]         -- ⊕ᵢ Vᵢ, n-ary (a Koka value type with several constructors)
-           | VProd [(Field,VType)]      -- ⊗ᵢ fᵢ: Vᵢ, n-ary with n ≥ 1 (the fields of a Koka constructor)
-           | VRaw Raw                   -- raw: unboxed primitives (`int32`, `float64`, `char`, ...)
+-- Products, sums and nullable types stay at V level only when their children
+-- cannot yet be put in one sort (mixed products and existential binders).
+-- In particular, keep malformed sums representable for CheckTypes.sortedSums.
+data VType = VScan SType
+           | VRaw' RType                -- VRaw is the old primitive pattern below
+           | VProduct [(Field,VType)]
+           | VAlternatives [(Con,VType)]
            | VExists [TVar] VType       -- ∃ā. V
-           | VReuse Fill Int (Maybe Contents) -- ◇n[k; p : V] or ◆n[k; p : V]: if nonempty, an n-byte block with tag k containing p
-           | VCtx Fill AType AType      -- ctx⟨A,B⟩ or ctx⁺⟨A,B⟩: an A with a hole of type B*, nonempty if full
-           | VCell Int AType            -- cell_n⟨τ⟩: the n-byte block of a lazy value under evaluation
-           | VOrNull VType              -- V?: a V, or its null (`Types.orNull`)
-           | VWorld                     -- World: the world token
+           | VNullable VType
            deriving (Eq,Ord,Show)
+
+data SType = SPtr AType                 -- A*
+           | SProd [(Field,SType)]      -- 𝟙 is the empty product
+           | SSum [(Con,SType)]         -- at least one non-unit alternative
+           | SReuse Fill Int (Maybe Contents)
+           | SContext Fill AType AType
+           | SCell Int AType
+           | SOrNull SType
+           | SWorld
+           deriving (Eq,Ord,Show)
+
+data RType = RRaw Raw
+           | RProd [(Field,RType)]      -- 𝟙 is the empty product
+           | RSum [(Con,RType)]         -- includes enumerations
+           | ROrNull RType
+           deriving (Eq,Ord,Show)
+
+-- Compatibility views for unsplit clients. A unit-only tree belongs to either
+-- sort. At V level always return its scan spelling, even when projecting a raw
+-- field or an enum alternative, so that structural equality is stable.
+viewScan :: VType -> Maybe SType
+viewScan (VScan s) = Just s
+viewScan _ = Nothing
+
+viewRaw :: VType -> Maybe RType
+viewRaw (VRaw' r) = Just r
+viewRaw (VScan (SProd fs)) = RProd <$> traverse (traverse (viewRaw . VScan)) fs
+viewRaw (VScan (SOrNull s)) = ROrNull <$> viewRaw (VScan s)
+viewRaw _ = Nothing
+
+rawV :: RType -> VType
+rawV r = maybe (VRaw' r) VScan (unit r)
+  where
+    unit (RProd fs) = SProd <$> traverse (traverse unit) fs
+    unit (ROrNull t) = SOrNull <$> unit t
+    unit _ = Nothing
+
+pattern VPtr :: AType -> VType
+pattern VPtr a = VScan (SPtr a)
+
+pattern VUnit :: VType
+pattern VUnit = VScan (SProd [])
+
+pattern VRaw :: Raw -> VType
+pattern VRaw r = VRaw' (RRaw r)
+
+pattern VReuse :: Fill -> Int -> Maybe Contents -> VType
+pattern VReuse f n p = VScan (SReuse f n p)
+
+pattern VCtx :: Fill -> AType -> AType -> VType
+pattern VCtx f a b = VScan (SContext f a b)
+
+pattern VCell :: Int -> AType -> VType
+pattern VCell n a = VScan (SCell n a)
+
+pattern VWorld :: VType
+pattern VWorld = VScan SWorld
+
+-- Prefer scan for all-unit products and raw for all-unit sums.
+pattern VProd :: [(Field,VType)] -> VType
+pattern VProd fs <- (viewProd -> Just fs) where
+  VProd fs
+    | Just ss <- traverse (traverse viewScan) fs = VScan (SProd ss)
+    | Just rs <- traverse (traverse viewRaw) fs = VRaw' (RProd rs)
+    | otherwise = VProduct fs
+
+viewProd :: VType -> Maybe [(Field,VType)]
+viewProd (VScan (SProd [])) = Nothing
+viewProd (VScan (SProd fs)) = Just (map (fmap VScan) fs)
+viewProd (VRaw' (RProd fs)) = Just (map (fmap rawV) fs)
+viewProd (VProduct fs) = Just fs
+viewProd _ = Nothing
+
+pattern VSum :: [(Con,VType)] -> VType
+pattern VSum ts <- (viewSum -> Just ts) where
+  VSum ts
+    | Just rs <- traverse (traverse viewRaw) ts = VRaw' (RSum rs)
+    | Just ss <- traverse (traverse viewScan) ts = VScan (SSum ss)
+    | otherwise = VAlternatives ts
+
+viewSum :: VType -> Maybe [(Con,VType)]
+viewSum (VScan (SSum ts)) = Just (map (fmap VScan) ts)
+viewSum (VRaw' (RSum ts)) = Just (map (fmap rawV) ts)
+viewSum (VAlternatives ts) = Just ts
+viewSum _ = Nothing
+
+pattern VOrNull :: VType -> VType
+pattern VOrNull t <- (viewOrNull -> Just t) where
+  VOrNull (VScan s) = VScan (SOrNull s)
+  VOrNull (VRaw' r) = VRaw' (ROrNull r)
+  VOrNull t = VNullable t
+
+viewOrNull :: VType -> Maybe VType
+viewOrNull (VScan (SOrNull s)) = Just (VScan s)
+viewOrNull (VRaw' (ROrNull r)) = Just (rawV r)
+viewOrNull (VNullable t) = Just t
+viewOrNull _ = Nothing
+
+{-# COMPLETE VPtr, VUnit, VSum, VProd, VRaw, VExists, VReuse, VCtx, VCell, VOrNull, VWorld #-}
 
 -- raw types: unboxed primitive values, named by their C type (Koka's `TypeInfo.rawType`; the
 -- unsigned integer types wider than `uint8` are only Lean's)

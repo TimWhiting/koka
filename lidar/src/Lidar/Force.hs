@@ -23,6 +23,8 @@ deriving stock instance Generic AType
 deriving stock instance Generic Prim
 deriving stock instance Generic Side
 deriving stock instance Generic VType
+deriving stock instance Generic SType
+deriving stock instance Generic RType
 deriving stock instance Generic Raw
 deriving stock instance Generic IntType
 deriving stock instance Generic Sign
@@ -60,6 +62,8 @@ deriving anyclass instance NFData AType
 deriving anyclass instance NFData Prim
 deriving anyclass instance NFData Side
 deriving anyclass instance NFData VType
+deriving anyclass instance NFData SType
+deriving anyclass instance NFData RType
 deriving anyclass instance NFData Raw
 deriving anyclass instance NFData IntType
 deriving anyclass instance NFData Sign
