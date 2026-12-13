@@ -52,7 +52,6 @@ import Lidar.Passes.ExpandReuse( expandReuseProgram )
 import Lidar.Passes.ExtractClosed( extractClosedProgram )
 import Lidar.Passes.FillCredits( fillCreditsProgram )
 import Lidar.Passes.Inline( inlineProgram )
-import Lidar.Passes.JoinArgs( joinArgsProgram )
 import Lidar.Passes.LambdaLift( lambdaLiftProgram )
 import Lidar.Passes.LazyUpdate( lazyUpdateProgram )
 import Lidar.Passes.LowerSwitch( lowerSwitchProgram )
@@ -62,6 +61,7 @@ import Lidar.Passes.Perceus( perceusProgram )
 import Lidar.Passes.Reuse( reuseProgram )
 import Lidar.Passes.Simplify( simplifyProgram )
 import Lidar.Passes.SinkJoins( sinkJoinsProgram )
+import Lidar.Passes.StaticArgs( staticArgsProgram )
 import Lidar.Passes.TailRec( tailRecProgram )
 import Lidar.Passes.UniqueJoins( uniqueJoinsProgram )
 import Lidar.Passes.Unreachable( unreachableProgram )
@@ -131,7 +131,7 @@ pipeline opts
     ++ [Pass "extract-closed" (extractClosedProgram (optConstEval opts) (optExtractable opts)) | optExtractClosed opts]
     ++ [ Pass "lower-switch" lowerSwitchProgram
        , purePass "sinkjoins" sinkJoinsProgram
-       , purePass "joinargs" joinArgsProgram
+       , purePass "static-args" staticArgsProgram
        ]
     ++ whenReuse
        [ purePass "fillcredits" fillCreditsProgram

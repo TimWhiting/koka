@@ -17,7 +17,7 @@
 
   Afterwards the payload of a `box@r` names the same values as the description of `r`, so
   code generation compares them syntactically to omit the stores of unchanged fields. It runs
-  after `JoinArgs`, so that a captured variable is inlined into the join body as well.
+  after `StaticArgs`, so that a captured variable is inlined into the join body as well.
 
   In an enum alternative, a reused payload can name its old enum field instead of the
   equal constructor constant. Only variables still in scope are used; enum values carry no ownership. Descriptions

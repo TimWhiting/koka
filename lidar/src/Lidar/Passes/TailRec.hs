@@ -18,7 +18,7 @@
   The join point quantifies over the type parameters b̄ of f that the calls change (for
   polymorphic recursion). These must not occur in W (`[join-rec]` requires b̄ ∉ ftv(W)), so
   a call can only become a jump if it passes the parameters in W unchanged. The others stay
-  those of f, so that `JoinArgs` can capture variables whose types mention them. The body
+  those of f, so that `StaticArgs` can capture variables whose types mention them. The body
   of the function only has its parameters in scope, so the join point is closed.
 
   Functions f₁, ..., fₙ (n ≥ 2) that call each other in tail position share a worker, which

@@ -38,7 +38,6 @@ library
       Lidar.Passes.ExtractClosed
       Lidar.Passes.FillCredits
       Lidar.Passes.Inline
-      Lidar.Passes.JoinArgs
       Lidar.Passes.LambdaLift
       Lidar.Passes.LazyUpdate
       Lidar.Passes.LowerSwitch
@@ -48,6 +47,7 @@ library
       Lidar.Passes.Reuse
       Lidar.Passes.Simplify
       Lidar.Passes.SinkJoins
+      Lidar.Passes.StaticArgs
       Lidar.Passes.TailRec
       Lidar.Passes.UniqueJoins
       Lidar.Passes.Unreachable

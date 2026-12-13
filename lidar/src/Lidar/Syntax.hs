@@ -1026,7 +1026,7 @@ data VExpr
   -- As J is ∅ outside tail positions, every jump is a tail call. A borrowed parameter
   -- needs its arguments to stay alive throughout the join body. Perceus makes it owned
   -- if a jump may need to release a reference after the borrow. Captures come from
-  -- elaboration, `Anf`, `DropSpec`, `JoinArgs` and `ExpandReuse`; Perceus passes them owned
+  -- elaboration, `Anf`, `DropSpec`, `StaticArgs` and `ExpandReuse`; Perceus passes them owned
   -- at the jumps (or borrowed, where they hold no references). A captured variable is not
   -- bound again in e₂. The descriptions in V̄ do not mention x̄. The type parameters ā
   -- abstract over existentials that are unpacked before the jumps (`Elab.Match`).
@@ -1045,7 +1045,7 @@ data VExpr
   -- in e. The bodies cannot jump to outer joins, and have the result mode of the context. The
   -- parameters may have any mode: a borrowed one is lent anew by every jump. W is annotated for
   -- the jumps in the bodies. Recursive joins come from tail calls within a group of functions
-  -- (`TailRec`, after Perceus), and are closed until `JoinArgs` turns invariant borrowed
+  -- (`TailRec`, after Perceus), and are closed until `StaticArgs` turns invariant borrowed
   -- parameters into captures. (Not in the paper.)
   | JoinRec VType [JoinDef] VExpr
 

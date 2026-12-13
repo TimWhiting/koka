@@ -51,7 +51,7 @@
   then capture both the variable and its fields. Nor is a persistent variable (`[let-glob]`)
   captured, as the body would count it where it counted the parameter.
 -}
-module Lidar.Passes.JoinArgs( joinArgsProgram ) where
+module Lidar.Passes.StaticArgs( staticArgsProgram ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
@@ -64,8 +64,8 @@ import Lidar.Types( Types(..) )
 import Lidar.Traversal( bindersE, descendAll, descendE, fvE, fvV, joinCaptures, joinRecCaptures, jumpArgs, lamsV, within )
 import Lidar.Passes.Common( mapAll, belowAny, borrowedOf, letGlobs, Scope(..), bindAlt, bindScope, defScope, inScope, restrictScope, scopeOf, substEIn, substJump, valueAt )
 
-joinArgsProgram :: Program -> Program
-joinArgsProgram prog = prog{ progDefs = [d{ defBody = jaE (declared (defBody d)) M.empty S.empty (borrowedOf (defParams d)) (defScope d) (defBody d) } | d <- progDefs prog] }
+staticArgsProgram :: Program -> Program
+staticArgsProgram prog = prog{ progDefs = [d{ defBody = jaE (declared (defBody d)) M.empty S.empty (borrowedOf (defParams d)) (defScope d) (defBody d) } | d <- progDefs prog] }
   where
     defParams d = case d of
                     DefFun{ defArgs = ps } -> ps

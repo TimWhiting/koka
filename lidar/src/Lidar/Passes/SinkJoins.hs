@@ -7,7 +7,7 @@
 -----------------------------------------------------------------------------
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 
-{- Join sinking (before `JoinArgs`).
+{- Join sinking (before `StaticArgs`).
 
   A join point is moved into a subexpression of its scope as long as that subexpression
   contains all of its jumps. The match compiler defines the join of a guard's fall-through
@@ -19,9 +19,9 @@
 
     case z of { injᵢ y -> join j(x) = e1 in ... jump j(y) ... jump j(y) ...; ... }
 
-  so that `JoinArgs` can make the invariant argument `y` a capture (and a credit keeps its
+  so that `StaticArgs` can make the invariant argument `y` a capture (and a credit keeps its
   description in the join body). A recursive join point is sunk in the same way, so that
-  `JoinArgs` can capture a borrowed variable that the branch of its entry jumps binds.
+  `StaticArgs` can capture a borrowed variable that the branch of its entry jumps binds.
 
   A join point stays outside the binders of the free variables of its body and of the paths
   that its body binds (a path is bound at most once in a scope), and outside a join that it

@@ -7,7 +7,7 @@
 -----------------------------------------------------------------------------
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 
-{- Filling the credit of a uniqueness test in its shared branch (after `JoinArgs`, before
+{- Filling the credit of a uniqueness test in its shared branch (after `StaticArgs`, before
   `ExpandReuse`).
 
   The test that makes a credit (Lean's `reset`) leaves it empty in the shared branch. `DropSpec`

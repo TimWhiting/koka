@@ -7,7 +7,7 @@
 -----------------------------------------------------------------------------
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 
-{- Expansion of reuse (after `JoinArgs`), as in Lean's `ExpandResetReuse`.
+{- Expansion of reuse (after `StaticArgs`), as in Lean's `ExpandResetReuse`.
 
   The credits of `Reuse` come from uniqueness tests (`if-unique z`) and may be empty. Each
   allocation in a credit that may be empty is bound by its own join point (Lean's `reusejp`),
