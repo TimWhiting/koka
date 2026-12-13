@@ -170,7 +170,7 @@ instance Arbitrary Prog where
   shrink (Prog p) = map Prog (shrinkProgram p)
 
 options :: Options
-options = Options{ optReuse = True, optClosed = True, optPeephole = True
+options = Options{ optReuse = True, optExtractClosed = True, optPeephole = True
                  , optLazies = Lazies M.empty S.empty M.empty, optCheckBetween = True
                  , optConstEval = chosen 2, optExtractable = chosen 3
                  , optAssumeUnreachable = True }

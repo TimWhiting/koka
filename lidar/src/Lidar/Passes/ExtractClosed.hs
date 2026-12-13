@@ -46,7 +46,7 @@
   loaded read no global but each other, so a client that cannot write one statically can
   initialise it before any other value.
 -}
-module Lidar.Passes.Closed( closedProgram ) where
+module Lidar.Passes.ExtractClosed( extractClosedProgram ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
@@ -68,8 +68,8 @@ import Lidar.Passes.Common( recGroups, paramModes, trivialTy, defGamma, typedChi
 -- | Extract the closed ground values and calls of the functions of a program that do not opt
 -- out of it, given the functions whose calls the client evaluates and those whose calls it can
 -- initialise on demand.
-closedProgram :: (Name -> Bool) -> (Name -> Bool) -> Program -> (Program,[String])
-closedProgram constEval extractable prog
+extractClosedProgram :: (Name -> Bool) -> (Name -> Bool) -> Program -> (Program,[String])
+extractClosedProgram constEval extractable prog
   = ( prog{ progSigs = M.union (progSigs prog) (M.fromList [(x,SigVal [] t) | DefVal x _ _ t _ <- new])
           , progDefs = new ++ map fst results }
     , concatMap snd results )

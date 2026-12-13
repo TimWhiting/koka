@@ -12,7 +12,7 @@
   no parameters. A lambda without free variables is a top-level function: each becomes a `DefFun`
   `@lam<n>-f`, with the free type variables of the lambda as its type parameters, and is used
   as the static closure `Fun g` (instantiated with those variables). `Fun` is ground, so
-  `Closed` extracts the values that hold such closures.
+  `ExtractClosed` extracts the values that hold such closures.
 
   The lambdas are lifted bottom-up, so the body of a lifted lambda already uses the functions
   of the lambdas inside it. A lambda's parameters are owned (`[lam]`), as a closure needs

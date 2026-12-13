@@ -46,10 +46,10 @@ import Lidar.Passes.CheckFip( checkFip )
 import Lidar.Passes.CheckLinear( checkLinear )
 import Lidar.Passes.CheckTypes( checkProgram, checkTypes )
 import Lidar.Passes.CoalesceRC( coalesceRCProgram )
-import Lidar.Passes.Closed( closedProgram )
 import Lidar.Passes.Contify( contifyProgram )
 import Lidar.Passes.DropSpec( dropSpecProgram )
 import Lidar.Passes.ExpandReuse( expandReuseProgram )
+import Lidar.Passes.ExtractClosed( extractClosedProgram )
 import Lidar.Passes.FillCredits( fillCreditsProgram )
 import Lidar.Passes.Inline( inlineProgram )
 import Lidar.Passes.JoinArgs( joinArgsProgram )
@@ -69,15 +69,15 @@ import Lidar.Passes.Unreachable( unreachableProgram )
 -- what the client tells the passes about the program
 data Options = Options
   { optReuse     :: Bool                -- ^ reuse memory (and check FIP annotations)
-  , optClosed    :: Bool                -- ^ extract closed values (`Passes.Closed`)
+  , optExtractClosed :: Bool            -- ^ extract closed values (`Passes.ExtractClosed`)
   , optPeephole  :: Bool                -- ^ run the final peephole pass
   , optLazies    :: Lazies              -- ^ the lazy constructors (`Passes.Lazy`)
   , optCheckBetween :: Bool             -- ^ run the required checks after every pass, not only
                                         --   after the last one (to find the pass that breaks them)
   , optConstEval :: Name -> Bool        -- ^ the functions whose calls with ground arguments the
-                                        --   client evaluates at compile time (`Passes.Closed`)
+                                        --   client evaluates at compile time (`Passes.ExtractClosed`)
   , optExtractable :: Name -> Bool      -- ^ the pure functions whose calls with ground arguments
-                                        --   may be initialised on demand, once (`Passes.Closed`)
+                                        --   may be initialised on demand, once (`Passes.ExtractClosed`)
   , optAssumeUnreachable :: Bool        -- ^ reaching `unreachable` is undefined, rather than an
                                         --   abort, so tests of dead alternatives go away
                                         --   (`Passes.Unreachable`); code generation must then
@@ -128,7 +128,7 @@ pipeline opts
     -- Expands the reuse forms that Perceus and reuse make, and specializes the other drops.
     ++ [ Pass "dropspec" dropSpecProgram ]
     -- Only the allocations that reuse leaves fresh are extracted, so before `expandreuse`.
-    ++ [Pass "closed" (closedProgram (optConstEval opts) (optExtractable opts)) | optClosed opts]
+    ++ [Pass "extract-closed" (extractClosedProgram (optConstEval opts) (optExtractable opts)) | optExtractClosed opts]
     ++ [ Pass "match" matchProgram
        , purePass "sinkjoins" sinkJoinsProgram
        , purePass "joinargs" joinArgsProgram

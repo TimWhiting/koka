@@ -1125,7 +1125,7 @@ data Def
   --   ⊢ val x⟨ā⟩ : V = e
   --
   -- A top-level value. It may be polymorphic. It is initialised when the module is loaded, or
-  -- on demand (`defInit`): at its first use, once, if its body is pure (`Passes.Closed`).
+  -- on demand (`defInit`): at its first use, once, if its body is pure (`Passes.ExtractClosed`).
   | DefVal{ defName :: Name, defParams :: [TVar], defInit :: ValInit, defType :: VType, defBody :: VExpr }
   deriving (Eq,Ord,Show)
 
@@ -1145,7 +1145,7 @@ instance Show DefInline where
 
 -- The optional passes that run on a function, which a client can turn off for some of its
 -- functions (Lean's options `compiler.reuse` and `compiler.extract_closed`, set per declaration):
--- constructor reuse (`Passes.Reuse`), and the extraction of closed values (`Passes.Closed`).
+-- constructor reuse (`Passes.Reuse`), and the extraction of closed values (`Passes.ExtractClosed`).
 -- `Passes.LambdaLift` gives the functions it lifts those of their parent.
 data DefPasses = DefPasses{ passReuse :: Bool, passExtract :: Bool }
                deriving (Eq,Ord,Show)

@@ -33,7 +33,7 @@ typedFromCore enableReuse enableClosed assumeUnreachable checkAll nt ffi imports
         (eprog,elabErrs,notes) = elabProgram nt ffi imports acore
         extractable            = extractableOf (core:imports)
         opts                   = Options{ optReuse     = enableReuse
-                                        , optClosed    = enableClosed
+                                        , optExtractClosed = enableClosed
                                         , optPeephole  = null elabErrs
                                         , optLazies    = lazyFuns nt (progTypes eprog)
                                         , optCheckBetween = checkAll
@@ -49,7 +49,7 @@ typedFromCore enableReuse enableClosed assumeUnreachable checkAll nt ffi imports
     -- as in Koka's own checker, the FIP annotations of `std/core/debug` are trusted
     trusted (l,_) = C.coreProgName core == nameCoreDebug && "fip " `isPrefixOf` l
 
--- The functions whose calls `Passes.Closed` can initialise on demand: those whose type is total
+-- The functions whose calls `Passes.ExtractClosed` can initialise on demand: those whose type is total
 -- (not `div`), with total function parameters, unlike `unsafe-total` and `delay`, which run
 -- an effectful argument under a total type. Some primitives have a total type but read the
 -- context or the identity of their arguments (`@evv-at`, `fresh-marker`, `yielding`,

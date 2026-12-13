@@ -30,12 +30,12 @@ library
       Lidar.Passes.CheckFip
       Lidar.Passes.CheckLinear
       Lidar.Passes.CheckTypes
-      Lidar.Passes.Closed
       Lidar.Passes.CoalesceRC
       Lidar.Passes.Common
       Lidar.Passes.Contify
       Lidar.Passes.DropSpec
       Lidar.Passes.ExpandReuse
+      Lidar.Passes.ExtractClosed
       Lidar.Passes.FillCredits
       Lidar.Passes.Inline
       Lidar.Passes.JoinArgs
