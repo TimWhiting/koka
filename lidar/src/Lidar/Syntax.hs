@@ -1146,7 +1146,7 @@ instance Show DefInline where
 -- The optional passes that run on a function, which a client can turn off for some of its
 -- functions (Lean's options `compiler.reuse` and `compiler.extract_closed`, set per declaration):
 -- constructor reuse (`Passes.Reuse`), and the extraction of closed values (`Passes.Closed`).
--- `Passes.LiftLams` gives the functions it lifts those of their parent.
+-- `Passes.LambdaLift` gives the functions it lifts those of their parent.
 data DefPasses = DefPasses{ passReuse :: Bool, passExtract :: Bool }
                deriving (Eq,Ord,Show)
 

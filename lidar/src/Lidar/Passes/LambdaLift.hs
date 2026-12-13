@@ -8,7 +8,8 @@
 
 {- Lifting of closures without captures.
 
-  A lambda without free variables is a top-level function: each becomes a `DefFun`
+  Only lambdas without free variables are lifted, so unlike full lambda lifting the pass adds
+  no parameters. A lambda without free variables is a top-level function: each becomes a `DefFun`
   `@lam<n>-f`, with the free type variables of the lambda as its type parameters, and is used
   as the static closure `Fun g` (instantiated with those variables). `Fun` is ground, so
   `Closed` extracts the values that hold such closures.
@@ -32,7 +33,7 @@
   `fip(n)` becomes `fip` and `fbip(n)` becomes `fbip`, as `CheckFip` requires of the
   functions passed as closures.
 -}
-module Lidar.Passes.LiftLams( liftLamsProgram ) where
+module Lidar.Passes.LambdaLift( lambdaLiftProgram ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
@@ -46,8 +47,8 @@ import Lidar.Types( alphaEq, forallA, inst, tokenParam, unToken )
 import Lidar.Traversal( descendA, descendAll, descendE, descendV, fvA, fvE, usedIn )
 import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, tvarsA )
 
-liftLamsProgram :: Program -> Program
-liftLamsProgram prog
+lambdaLiftProgram :: Program -> Program
+lambdaLiftProgram prog
   = prog{ progSigs = M.union (progSigs prog) (M.fromList [(defName d, sigOf d fip) | (d,fip) <- lifted])
         , progDefs = concat [ds ++ [d] | (d,ds) <- results] }
   where

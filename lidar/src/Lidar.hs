@@ -53,7 +53,7 @@ import Lidar.Passes.ExpandReuse( expandReuseProgram )
 import Lidar.Passes.FillCredits( fillCreditsProgram )
 import Lidar.Passes.Inline( inlineProgram )
 import Lidar.Passes.JoinArgs( joinArgsProgram )
-import Lidar.Passes.LiftLams( liftLamsProgram )
+import Lidar.Passes.LambdaLift( lambdaLiftProgram )
 import Lidar.Passes.Lazy( lazyProgram )
 import Lidar.Passes.Match( matchProgram )
 import Lidar.Passes.Paths( pathsProgram )
@@ -113,7 +113,7 @@ pipeline opts
        , Pass "contify" contifyProgram
        , Pass "anf" anfProgram
        , Pass "simplify" simplifyProgram
-       , purePass "liftlams" liftLamsProgram
+       , purePass "lambda-lift" lambdaLiftProgram
        , Require "linear" checkLinear
        , Pass "perceus" perceusProgram
        , purePass "tailrec" tailRecProgram
