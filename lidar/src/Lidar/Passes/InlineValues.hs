@@ -141,10 +141,10 @@ valuesE expr = here <> getConst (descendAll (\_ e -> Const (valuesE e)) expr)
              Deref (Var x) _ _ -> (mempty,S.singleton x,mempty,mempty)
              LetCast (Var x) _ _ _ -> (mempty,S.singleton x,mempty,mempty)
              Dup _ x _ -> (mempty,S.singleton x,mempty,mempty)
-             UnboxRu x _ -> (mempty,mempty,S.singleton x,mempty)
+             Destruct x _ -> (mempty,mempty,S.singleton x,mempty)
              ReuseBox x _ _ -> (mempty,mempty,S.singleton x,mempty)
              Lock x _ -> (mempty,mempty,S.singleton x,mempty)
-             IsUnique (Path n _) _ _ -> (mempty,mempty,mempty,S.singleton (root n))
+             IfUnique (Path n _) _ _ -> (mempty,mempty,mempty,S.singleton (root n))
              _ -> mempty
 
 -- A branching destructuring can consume its scrutinee implicitly in a trivial

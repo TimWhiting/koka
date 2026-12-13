@@ -42,7 +42,7 @@
 
   The test that made the credit is Lean's `reset`, which `DropSpec` already expands,
   and whose credit `FillCredits` makes full where the continuation always allocates in it.
-  A credit is full where it is bound at a full type (`◆n`), by `[unbox-ru]` or `[copy-ru]`, and
+  A credit is full where it is bound at a full type (`◆n`), by `[destruct]` or `[copy-credit]`, and
   in the first branch of a test.
 -}
 module Lidar.Passes.ExpandReuse( expandReuseProgram ) where
@@ -100,9 +100,9 @@ exE full expr
                                 Join j tvs ps' e1' <$> exE full e2
       JoinRec t ds e -> do ds' <- mapM (\(JoinDef j tvs ps e1) -> uncurry (JoinDef j tvs) <$> point ps e1) ds
                            JoinRec t ds' <$> exE full e
-      UnboxRu z e -> UnboxRu z <$> exE (S.insert (child z SCredit) full) e
-      CopyRu z r e -> CopyRu z r <$> exE (S.insert r full) e
-      AllocRu z r e -> AllocRu z r <$> exE (S.insert r full) e
+      Destruct z e -> Destruct z <$> exE (S.insert (child z SCredit) full) e
+      CopyCredit z r e -> CopyCredit z r <$> exE (S.insert r full) e
+      AllocCredit z r e -> AllocCredit z r <$> exE (S.insert r full) e
       -- its credit may be empty, so each allocation in it is tested
       ReuseBox t r e -> ReuseBox t r <$> exE (S.delete r full) e
       IfFull r e1 e2 -> IfFull r <$> exE (S.insert r full) e1 <*> exE full e2

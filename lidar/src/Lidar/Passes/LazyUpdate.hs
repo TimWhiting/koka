@@ -193,7 +193,7 @@ indirect c a v
        r <- fresh "r"
        p <- fresh "p"
        return (Let r (VPtr a) (Ret v)
-                (IsUnique c (Free c (Ret (Var r)))
+                (IfUnique c (Free c (Ret (Var r)))
                             (Let p (VPtr a) (Memoize (Var c) Delay i (Var r)) (Ret (Var r)))))
 
 -- the lazy constructor with tag k and fields v̄ at the type of a cell

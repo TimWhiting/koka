@@ -35,7 +35,7 @@ import Lidar.Syntax
 import Lidar.Traversal( child, TestSide(..), boxTag, canonical, failingTo, fvA, fvE, fvV, holes, testSides, within )
 import Lidar.Types( inst, isToken, unToken )
 import Lidar.Env( Env(..), envOf, dataBody, pointerShape, openFields, boxContents, M, get, gets, liftE, modify, put, runM, state )
-import Lidar.Query( Gamma, globType, inferE, inferV, inferVar, noJoins, inferAVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, lockGamma, uniqueGamma, reuseDef )
+import Lidar.Query( Gamma, globType, inferE, inferV, inferVar, noJoins, inferAVar, altTypes, destructGamma, copyCreditGamma, allocCreditGamma, lockGamma, uniqueGamma, reuseDef )
 import Lidar.Layout
 import Lidar.Ground( Ground(..), GroundBind(..), groundValues, groundOrder )
 import Backend.Typed.CGen.Layout hiding( dupExpr, dropStmt )
@@ -59,7 +59,7 @@ data St = St{ stUniq :: Int, stStructs :: M.Map String String, stOrder :: [Strin
 -- recursive (its jumps then assign the parameters in parallel)
 data Ctx = Ctx{ cxEnv :: Env, cxCEnv :: CEnv, cxGamma :: Gamma
               , cxJoins :: M.Map Name (Doc,[(Path,VType)],Bool)
-              , cxShared :: S.Set Path }   -- blocks known to be shared (the else branch of `IsUnique`, and its aliases)
+              , cxShared :: S.Set Path }   -- blocks known to be shared (the else branch of `IfUnique`, and its aliases)
 
 type G a = M () St a
 
@@ -565,22 +565,22 @@ genRead cx dest x t ue e
        s <- genE (bindVar cx x (V t)) dest e
        return ([declare (cty ct) x ue] ++ s)
 
--- `[unbox-ru]` of `z` takes its block as a credit, which may then be freed or written. Its
--- contents were already loaded at `[bunbox]`.
-genUnboxRu :: Ctx -> Dest -> Path -> VExpr -> G [Doc]
-genUnboxRu cx dest z e
-  = do g' <- liftC (unboxRuGamma (cxGamma cx) z)
+-- `[destruct]` of `z` takes its block as a credit, which may then be freed or written. Its
+-- contents were already loaded at `[unbox]`.
+genDestruct :: Ctx -> Dest -> Path -> VExpr -> G [Doc]
+genDestruct cx dest z e
+  = do g' <- liftC (destructGamma (cxGamma cx) z)
        s <- genE cx{ cxGamma = g' } dest e
        return (declare "kk_reuse_t" (child z SCredit) ("kt_box_as_ptr(" <.> localName z <.> ",_ctx)") : s)
 
--- `[copy-ru]` of `z` allocates a block with the header of `z` and copies its payload, and
--- `[alloc-ru]` (`copy` is false) only allocates the block. The header is not copied: the
+-- `[copy-credit]` of `z` allocates a block with the header of `z` and copies its payload, and
+-- `[alloc-credit]` (`copy` is false) only allocates the block. The header is not copied: the
 -- reference count of `z` may change concurrently if `z` is thread-shared, and the copy needs a
 -- fresh one. The runtime's `kk_block_alloc_copy` would dup the fields, which the copy does
 -- not own.
-genCopyRu :: Bool -> Ctx -> Dest -> Path -> Path -> VExpr -> G [Doc]
-genCopyRu copy cx dest z r e
-  = do g' <- liftC ((if copy then copyRuGamma else allocRuGamma) (cxGamma cx) z r)
+genCopyCredit :: Bool -> Ctx -> Dest -> Path -> Path -> VExpr -> G [Doc]
+genCopyCredit copy cx dest z r e
+  = do g' <- liftC ((if copy then copyCreditGamma else allocCreditGamma) (cxGamma cx) z r)
        ct <- liftC (inferAVar (cxGamma cx) z >>= boxContents) >>= ctype
        bt <- blockType ct
        x <- fresh "copy"
@@ -891,7 +891,7 @@ genE cx dest expr
               ct <- ctOf t
               s <- genE cx dest e
               return (dupStmt cx n x t ct (localName x) : s)
-      IsUnique x e1 e2
+      IfUnique x e1 e2
         -> do t <- liftC (inferVar (cxGamma cx) x)
               s1 <- genE cx{ cxGamma = uniqueGamma (cxGamma cx) x } dest e1
               let xe = localName x
@@ -916,9 +916,9 @@ genE cx dest expr
               s1 <- genE (bindVar cx r full) dest e1
               s2 <- genE cx dest e2
               return ["if kk_likely(" <.> localName r <+> "!= kk_reuse_null)" <+> block s1 <+> "else" <+> block s2]
-      UnboxRu v e -> genUnboxRu cx dest v e
-      CopyRu z r e -> genCopyRu True cx dest z r e
-      AllocRu z r e -> genCopyRu False cx dest z r e
+      Destruct v e -> genDestruct cx dest v e
+      CopyCredit z r e -> genCopyCredit True cx dest z r e
+      AllocCredit z r e -> genCopyCredit False cx dest z r e
       ReuseBox t r e -> liftC (reuseDef (cxGamma cx) t r e) >>= genE cx dest
       Lock z e -> genLock cx dest z e
       Gen _ e -> genE cx dest e

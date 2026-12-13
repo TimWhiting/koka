@@ -117,7 +117,7 @@ reuseBox t r = reads False []
                    let (ps,give,giveNone)
                          | plain = ([],Free (child t SCredit) (Jump j [] []),Jump j [] [])
                          | otherwise = ([(r,Owned,t')],Jump j [] [Var (child t SCredit)],Jump j [] [NoReuse n desc])
-                   return (Join j [] ps body (IsUnique t (UnboxRu t (dropped give)) (passed (Drop t giveNone))))
+                   return (Join j [] ps body (IfUnique t (Destruct t (dropped give)) (passed (Drop t giveNone))))
 
 -- Duplicate `v : t` except for its fields `xs`, which the unique branch drops.
 dupExcept :: Env -> Gamma -> [Path] -> Path -> VType -> VExpr -> VExpr

@@ -36,7 +36,7 @@
   parameter gets that description, so the join body can still omit the stores: for example,
   the shared continuation of two branches that both took the block of the same box. Its
   names must be in scope at the join point, as substitution does not follow a name out of
-  its scope (such as `z.contents` before the `[bunbox]` of `z`); `SinkJoins` moves a join
+  its scope (such as `z.contents` before the `[unbox]` of `z`); `SinkJoins` moves a join
   into the branch that binds the box.
 
   A recursive join point can only capture borrowed variables (`[join-rec]`): a borrowed

@@ -111,7 +111,7 @@ altMember :: [Maybe CT] -> Int -> String
 altMember alts i = "c" ++ show i ++ (if sumPads alts !! i > 0 then ".v" else "")
 
 -- `_dup` is always inlined, as in Koka's C backend, which dups the fields one by one:
--- on a cold path (the shared branch of `IsUnique`) clang would otherwise call it out
+-- on a cold path (the shared branch of `IfUnique`) clang would otherwise call it out
 -- of line, which passes the struct through the stack and enlarges the caller's frame.
 dupDropDefs :: String -> [(String,CT)] -> String
 dupDropDefs name fs

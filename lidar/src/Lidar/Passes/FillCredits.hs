@@ -23,7 +23,7 @@
                                     else (dup z.contents; drop z; ret no-reuse n [k; z.contents : V]) in e
 
   The credit is the one that describes the contents of `z`. If every path of `e` allocates in
-  it (`consumed`), the shared branch fills it with a copy of the block of `z` (`[copy-ru]`)
+  it (`consumed`), the shared branch fills it with a copy of the block of `z` (`[copy-credit]`)
   instead, so that it is full on both paths:
 
     join j(ȳ,r : ◆n[k; z.contents : V]) = e
@@ -40,7 +40,7 @@
   - the copy writes the fields that `e` then overwrites;
 
   If no allocation keeps a field of `z` (`keepsField`), the copy preserves nothing: the shared
-  branch fills the credit with a fresh block with the header of `z` instead (`[alloc-ru]`), and
+  branch fills the credit with a fresh block with the header of `z` instead (`[alloc-credit]`), and
   the credit forgets its contents, which the allocations would not use, but keeps its tag:
 
     join j(ȳ,r : ◆n[k; _ : V]) = e
@@ -68,21 +68,21 @@ fillCreditsProgram prog
 fillE :: VExpr -> C VExpr
 fillE expr
   = case expr of
-      Join j tvs ps e (IsUnique z u s)
+      Join j tvs ps e (IfUnique z u s)
         | ((i,r,m,n,p):_) <- [(i,r,m,n,p) | (i,(r,m,VReuse MaybeEmpty n p)) <- zip [0 :: Int ..] ps, describes z p]
         , consumed r e
         -> do c <- state (freshPathFrom "fc")
               let (t,fill) = filled z r n p e c
                   ps' = [if k == i then (r,m,t) else b | (k,b) <- zip [0..] ps]
                   s' = substJump j (\ts vs -> Jump j ts [if k == i then Var c else v | (k,v) <- zip [0..] vs]) s
-              Join j tvs ps' <$> fillE e <*> (IsUnique z <$> fillE u <*> (fill <$> fillE s'))
+              Join j tvs ps' <$> fillE e <*> (IfUnique z <$> fillE u <*> (fill <$> fillE s'))
       -- the definition of `reuse` (`reuseDef`)
-      Let r (VReuse MaybeEmpty n p) (IsUnique z u (Dup 1 y (Drop z' (Ret NoReuse{})))) e
+      Let r (VReuse MaybeEmpty n p) (IfUnique z u (Dup 1 y (Drop z' (Ret NoReuse{})))) e
         | y == child z SContents, z' == z, describes z p, consumed r e
         -> do c <- state (freshPathFrom "fc")
               u' <- fillE u
               let (t,fill) = filled z r n p e c
-              Let r t (IsUnique z u' (fill (Dup 1 y (Drop z (Ret (Var c)))))) <$> fillE e
+              Let r t (IfUnique z u' (fill (Dup 1 y (Drop z (Ret (Var c)))))) <$> fillE e
       _ -> descendAll (\_ -> fillE) expr
 
 -- the description of a credit for the block of `z`
@@ -97,8 +97,8 @@ describes z p
 -- keep a field of it, and a fresh block with its header otherwise
 filled :: Path -> Path -> Int -> Maybe Contents -> VExpr -> Path -> (VType,VExpr -> VExpr)
 filled z r n p e c
-  | keepsField z r e = (VReuse Full n p,CopyRu z c)
-  | otherwise = (VReuse Full n (forget <$> p),AllocRu z c)
+  | keepsField z r e = (VReuse Full n p,CopyCredit z c)
+  | otherwise = (VReuse Full n (forget <$> p),AllocCredit z c)
   where forget (Contents k _ s) = Contents k Nothing s
 
 -- whether some allocation in the credit `r` keeps a field of the block of `z`: its payload is

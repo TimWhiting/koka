@@ -51,7 +51,7 @@
   bound alias.
 
   A variable of a trivial type needs no references, also in the contents of a box, which
-  code generation copies out of the block at `[bunbox]`.
+  code generation copies out of the block at `[unbox]`.
 
   `[lock]` consumes an owned box like any consumer: its contents `z.contents` become owned,
   and its cell is a new owned root. So `lazy-eval-locked` takes the fields of
@@ -78,7 +78,7 @@ import Data.List( transpose )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Build( K, compose )
-import Lidar.Traversal( Destruct(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpArgs, jumpTargets, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within )
+import Lidar.Traversal( Destructuring(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpArgs, jumpTargets, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within )
 import Lidar.Passes.Common( keepsPtr, letGlobs, paramModes, prefixes, trivialTy, trivialVarIn, NameSupply, defGamma, descendTyped, dropValue, freshFor, perDef, freshPathFrom, lamsTyped, mapLams, nameChildren, projectAll, renamePath, scopeOf )
 import Lidar.Env( Env(..), envOf, boxContents, reuseSize, M, evalM, get, lift, liftE, put, state, StateT, runStateT )
 import Lidar.Query( Gamma, bindAll, globType, inferV, altTypes, lamGamma, lockGamma, uniqueGamma )
@@ -409,7 +409,7 @@ readOf expr
       Just _ -> Nothing
       Nothing -> scrutVar expr
 
--- reads of part of a variable for the body (`[proj]`, `[bunbox]`, `[unscalar]`, and `[deref]`
+-- reads of part of a variable for the body (`[proj]`, `[unbox]`, `[unscalar]`, and `[deref]`
 -- for an `[unscalar]`)
 leadingRead :: VExpr -> Bool
 leadingRead expr
@@ -481,9 +481,9 @@ percExpr pe live expr
         -> do (u,es) <- branches pe live (usesOf pe (S.toList (fvV v))) [Branch pe [] [] e | e <- map snd alts ++ [def]] []
               return (u,CaseLit v (zip (map fst alts) es) (last es))
       -- `LazyUpdate` frees a unique cell: the cell becomes a credit, which `free` consumes
-      IsUnique x e1 e2
+      IfUnique x e1 e2
         -> do (u,[e1',e2']) <- branches pe live (usesOf pe [x]) [Branch pe{ peGamma = uniqueGamma (peGamma pe) x } [] [] e1, Branch pe [] [] e2] []
-              return (u,IsUnique x e1' e2')
+              return (u,IfUnique x e1' e2')
       Free r e
         -> do (u,e') <- percE pe live e
               return (S.union u (usesOf pe [r] `S.difference` live), Free r e')
@@ -510,10 +510,10 @@ percExpr pe live expr
       Dup{} -> unexpected
       Drop{} -> unexpected
       IfFull{} -> unexpected
-      UnboxRu{} -> unexpected
-      CopyRu{} -> unexpected
+      Destruct{} -> unexpected
+      CopyCredit{} -> unexpected
       ReuseBox{} -> unexpected
-      AllocRu{} -> unexpected
+      AllocCredit{} -> unexpected
       _ -> fail "unexpected destructuring form"
   where
     unexpected = fail ("unexpected form before Perceus: " ++ show expr)

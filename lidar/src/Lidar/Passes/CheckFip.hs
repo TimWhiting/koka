@@ -12,7 +12,7 @@
 
   A FIP function makes no allocations or deallocations when its owned arguments are unique.
   The check runs a definition under that assumption: `if-unique` takes its first branch,
-  `reuse` moves the contents of a box instead of sharing them, and a credit is full where it is bound at a full type (`[unbox-ru]`), in the first
+  `reuse` moves the contents of a box instead of sharing them, and a credit is full where it is bound at a full type (`[destruct]`), in the first
   branch of `if-full`, and where it is the result of such a branch (through a `let` or a
   jump). On these paths:
 
@@ -58,7 +58,7 @@ import Lidar.Traversal( descendA, descendAll, descendE, descendV, destructAOf, d
 import Lidar.Pretty( ppr )
 import Lidar.Passes.Common( recGroups, trivialTy )
 import Lidar.Env( Env(..), envOf, M, ask, asks, gets, liftE, local, modify, runM, state )
-import Lidar.Query( Gamma, bindAll, globType, inferVar, inferV, altTypes, unboxRuGamma, copyRuGamma, reuseBoxGamma, allocRuGamma, lockGamma, uniqueGamma )
+import Lidar.Query( Gamma, bindAll, globType, inferVar, inferV, altTypes, destructGamma, copyCreditGamma, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma )
 
 -- The allocations of the most allocating path; whether there are allocations, calls to the
 -- recursive group, and both in sequence; and the types of the values boxed for polymorphism.
@@ -272,23 +272,23 @@ fipE expr
       Dup _ x e
         -> do dup x
               fipE e
-      IsUnique x e1 _ -> local (\fe -> fe{ fGamma = uniqueGamma (fGamma fe) x }) (fipE e1)
+      IfUnique x e1 _ -> local (\fe -> fe{ fGamma = uniqueGamma (fGamma fe) x }) (fipE e1)
       IfFull r e1 e2
         -> do full <- isFull r
               alive <- alivePaths
               if full then fipE e1 else branches ([withFull [r] (fipE e1) | alive e1] ++ [fipE e2 | alive e2])
-      UnboxRu z e
+      Destruct z e
         -> do g <- asks fGamma
-              g' <- liftE (unboxRuGamma g z)
+              g' <- liftE (destructGamma g z)
               local (\fe -> fe{ fGamma = g' }) (fipE e)
       -- only in the shared branch of `if-unique`, which is not taken
-      CopyRu z r e
+      CopyCredit z r e
         -> do g <- asks fGamma
-              g' <- liftE (copyRuGamma g z r)
+              g' <- liftE (copyCreditGamma g z r)
               local (\fe -> fe{ fGamma = g' }) (fipE e)
-      AllocRu z r e
+      AllocCredit z r e
         -> do g <- asks fGamma
-              g' <- liftE (allocRuGamma g z r)
+              g' <- liftE (allocCreditGamma g z r)
               local (\fe -> fe{ fGamma = g' }) (fipE e)
       -- the box is unique, so its contents are moved out and its block becomes a full credit
       ReuseBox t r e

@@ -100,7 +100,7 @@ hasRegion expr
 
 -- Like `descendE`, but each binder comes with its steps from the scrutinee, and `fb` gives new
 -- binders for a subexpression. The binders of a `let`, a dup, a join point, the credit of
--- `[unbox-ru]` and `[copy-ru]`, the cell of `[lock]` and the token of `[total]` have no
+-- `[destruct]` and `[copy-credit]`, the cell of `[lock]` and the token of `[total]` have no
 -- steps, and neither has that of `[unscalar]`, which copies the contents of
 -- a scalar.
 descendB :: Applicative f => (Path -> f Path) -> (VVal -> f VVal) -> ([(Path,[Step])] -> VExpr -> f ([Path],VExpr)) -> VExpr -> f VExpr
@@ -132,12 +132,12 @@ descendB fn fv fb expr
       Drop x e              -> Drop <$> fn x <*> plain e
       Free r e              -> Free <$> fn r <*> plain e
       Dup n x e             -> Dup n <$> fn x <*> plain e
-      IsUnique x e1 e2      -> IsUnique <$> fn x <*> plain e1 <*> plain e2
+      IfUnique x e1 e2      -> IfUnique <$> fn x <*> plain e1 <*> plain e2
       IfFull r e1 e2        -> IfFull <$> fn r <*> plain e1 <*> plain e2
-      UnboxRu v e           -> (\v' (_,e') -> UnboxRu v' e') <$> fn v <*> one (child v SCredit) [SCredit] e
-      CopyRu v r e          -> (\v' (r',e') -> CopyRu v' r' e') <$> fn v <*> one r [] e
+      Destruct v e          -> (\v' (_,e') -> Destruct v' e') <$> fn v <*> one (child v SCredit) [SCredit] e
+      CopyCredit v r e      -> (\v' (r',e') -> CopyCredit v' r' e') <$> fn v <*> one r [] e
       ReuseBox v r e        -> (\v' (r',e') -> ReuseBox v' r' e') <$> fn v <*> one r [] e
-      AllocRu v r e         -> (\v' (r',e') -> AllocRu v' r' e') <$> fn v <*> one r [] e
+      AllocCredit v r e     -> (\v' (r',e') -> AllocCredit v' r' e') <$> fn v <*> one r [] e
       Lock z e              -> (\z' (_,e') -> Lock z' e') <$> fn z <*> one (child z SCredit) [SCredit] e
       Join j tvs ps e1 e2   -> (\(ps',e1') e2' -> Join j tvs ps' e1' e2') <$> params ps e1 <*> plain e2
       JoinRec t ds e        -> JoinRec t <$> traverse (\(JoinDef j tvs ps e1) -> uncurry (JoinDef j tvs) <$> params ps e1) ds <*> plain e
@@ -253,12 +253,12 @@ fieldsAt x t
       VProd fs -> [(child x (SField i f),i,s) | (i,(f,s)) <- zip [0..] fs]
       _ -> []
 
--- `[unbox-ru]` and `[lock]` of a box `z` take its contents out of its block and bind its
+-- `[destruct]` and `[lock]` of a box `z` take its contents out of its block and bind its
 -- block `z.credit`: the box and the body
 takesContents :: VExpr -> Maybe (Path,VExpr)
 takesContents expr
   = case expr of
-      UnboxRu z e -> Just (z,e)
+      Destruct z e -> Just (z,e)
       Lock z e -> Just (z,e)
       _ -> Nothing
 
@@ -384,22 +384,22 @@ bindersV = getConst . descendV (Const . bindersA) (Const . bindersV)
 
 -- destructuring forms: the scrutinee, the alternatives with their binders, and a rebuild function.
 -- Boxed scrutinees are names; unboxed scrutinees are values.
-data Destruct v = Destruct{ dsScrut :: v, dsAlts :: [([Path],VExpr)], dsBuild :: v -> [VExpr] -> VExpr }
+data Destructuring v = Destructuring{ dsScrut :: v, dsAlts :: [([Path],VExpr)], dsBuild :: v -> [VExpr] -> VExpr }
 
-destructAOf :: VExpr -> Maybe (Destruct Path)
+destructAOf :: VExpr -> Maybe (Destructuring Path)
 destructAOf expr
   = case expr of
-      SplitA v k (x,e1) (y,e2) -> Just (Destruct v [([x],e1),([y],e2)]
+      SplitA v k (x,e1) (y,e2) -> Just (Destructuring v [([x],e1),([y],e2)]
                                       (\v' es -> SplitA v' k (x,head es) (y,last es)))
-      IfWhnf v (x,e1) (y,e2) -> Just (Destruct v [([x],e1),([y],e2)]
+      IfWhnf v (x,e1) (y,e2) -> Just (Destructuring v [([x],e1),([y],e2)]
                                     (\v' es -> IfWhnf v' (x,head es) (y,last es)))
-      CaseA v alts def -> Just (Destruct v ([([x],e) | (_,x,e) <- alts] ++ maybe [] (\(x,e) -> [([x],e)]) def)
+      CaseA v alts def -> Just (Destructuring v ([([x],e) | (_,x,e) <- alts] ++ maybe [] (\(x,e) -> [([x],e)]) def)
                                   (\v' es -> CaseA v' [(i,x,e) | ((i,x,_),e) <- zip alts es]
                                     (fmap (\(x,_) -> (x,last es)) def)))
-      Unfold v x e          -> Just (Destruct v [([x],e)] (\v' es -> Unfold v' x (head es)))
-      Unbox v x e           -> Just (Destruct v [([x],e)] (\v' es -> Unbox v' x (head es)))
-      Unscalar v x e        -> Just (Destruct v [([x],e)] (\v' es -> Unscalar v' x (head es)))
-      CaseOpen v alts def -> Just (Destruct v ([(xs,e) | (_,xs,e) <- alts] ++ [([],def)])
+      Unfold v x e          -> Just (Destructuring v [([x],e)] (\v' es -> Unfold v' x (head es)))
+      Unbox v x e           -> Just (Destructuring v [([x],e)] (\v' es -> Unbox v' x (head es)))
+      Unscalar v x e        -> Just (Destructuring v [([x],e)] (\v' es -> Unscalar v' x (head es)))
+      CaseOpen v alts def -> Just (Destructuring v ([(xs,e) | (_,xs,e) <- alts] ++ [([],def)])
                                        (\v' es -> CaseOpen v' [(c,xs,e) | ((c,xs,_),e) <- zip alts es] (last es)))
       Proj{} -> Nothing
       CaseV{} -> Nothing
@@ -418,12 +418,12 @@ destructAOf expr
       Dup{} -> Nothing
       Drop{} -> Nothing
       Free{} -> Nothing
-      IsUnique{} -> Nothing
+      IfUnique{} -> Nothing
       IfFull{} -> Nothing
-      UnboxRu{} -> Nothing
-      CopyRu{} -> Nothing
+      Destruct{} -> Nothing
+      CopyCredit{} -> Nothing
       ReuseBox{} -> Nothing
-      AllocRu{} -> Nothing
+      AllocCredit{} -> Nothing
       Lock{} -> Nothing
       Join{} -> Nothing
       JoinRec{} -> Nothing
@@ -436,16 +436,16 @@ destructAOf expr
       Exceptional{} -> Nothing
       Memoize{} -> Nothing
 
-destructVOf :: VExpr -> Maybe (Destruct VVal)
+destructVOf :: VExpr -> Maybe (Destructuring VVal)
 destructVOf expr
   = case expr of
       SplitA{} -> Nothing
-      Proj v i x e          -> Just (Destruct v [([x],e)] (\v' es -> Proj v' i x (head es)))
-      CaseV v alts          -> Just (Destruct v [([x],e) | (_,x,e) <- alts] (\v' es -> CaseV v' [(i,x,e) | ((i,x,_),e) <- zip alts es]))
-      Deref v x e           -> Just (Destruct v [([x],e)] (\v' es -> Deref v' x (head es)))
-      LetCast v b x e       -> Just (Destruct v [([x],e)] (\v' es -> LetCast v' b x (head es)))
-      Unpack v tvs x e      -> Just (Destruct v [([x],e)] (\v' es -> Unpack v' tvs x (head es)))
-      IsNull v n (x,e)      -> Just (Destruct v [([],n),([x],e)] (\v' es -> IsNull v' (head es) (x,last es)))
+      Proj v i x e          -> Just (Destructuring v [([x],e)] (\v' es -> Proj v' i x (head es)))
+      CaseV v alts          -> Just (Destructuring v [([x],e) | (_,x,e) <- alts] (\v' es -> CaseV v' [(i,x,e) | ((i,x,_),e) <- zip alts es]))
+      Deref v x e           -> Just (Destructuring v [([x],e)] (\v' es -> Deref v' x (head es)))
+      LetCast v b x e       -> Just (Destructuring v [([x],e)] (\v' es -> LetCast v' b x (head es)))
+      Unpack v tvs x e      -> Just (Destructuring v [([x],e)] (\v' es -> Unpack v' tvs x (head es)))
+      IsNull v n (x,e)      -> Just (Destructuring v [([],n),([x],e)] (\v' es -> IsNull v' (head es) (x,last es)))
       CaseA{} -> Nothing
       Unfold{} -> Nothing
       Unbox{} -> Nothing
@@ -462,13 +462,13 @@ destructVOf expr
       Dup{} -> Nothing
       Drop{} -> Nothing
       Free{} -> Nothing
-      IsUnique{} -> Nothing
+      IfUnique{} -> Nothing
       IfWhnf{} -> Nothing
       IfFull{} -> Nothing
-      UnboxRu{} -> Nothing
-      CopyRu{} -> Nothing
+      Destruct{} -> Nothing
+      CopyCredit{} -> Nothing
       ReuseBox{} -> Nothing
-      AllocRu{} -> Nothing
+      AllocCredit{} -> Nothing
       Lock{} -> Nothing
       Join{} -> Nothing
       JoinRec{} -> Nothing

@@ -43,7 +43,7 @@
      Γ, x :^ t | J ⊢ e : W                   Γ, x :^ t | J ⊢ e : W
 
     - Variables of a trivial type are unrestricted and need no `dup` or `drop`. This includes
-      the trivial contents of a box after the box is consumed, as `[bunbox]` copied them out.
+      the trivial contents of a box after the box is consumed, as `[unbox]` copied them out.
     - When a case alternative establishes that the entire scrutinee is trivial, its
       reference count is unrestricted in that arm. If every returning arm establishes
       this, the count stays unrestricted after the case. Inspecting the scrutinee still
@@ -66,13 +66,13 @@
     - The children of an owned variable are owned. Consuming a child takes it out of its
       parent, and the parent is consumed once all of its children are: all fields of a product,
       the contents `z.contents` and the block `z.credit` of a box (which are not binders, see
-      `[unbox-ru]`), or the single binder of any other destructuring. The binders of `[case-a]`, `[split-a]`, `[if-whnf]`, `[deref]`,
+      `[destruct]`), or the single binder of any other destructuring. The binders of `[case-a]`, `[split-a]`, `[if-whnf]`, `[deref]`,
       `[let-cast]`, `[unfold]` and `[unpack]` stand for the parent itself (or its pointer): consuming or
       testing them consumes or tests the parent.
     - Γ is a multiset: `[dup]` adds another owned reference under the same name. A reference
       held by a child outlives its parent, as consuming the parent consumes one reference of
       each child: after `dup z.left; drop z`, the context still holds `z.left : V`.
-    - Code generation reads a block only at `[bunbox]`, where it copies the contents out.
+    - Code generation reads a block only at `[unbox]`, where it copies the contents out.
 
   Constructor contexts
 
@@ -427,7 +427,7 @@ data Step = SField Int Field       -- [proj]
           | SRest [Int]           -- [case-a]: the default, with its excluded tags in order
           | SLo Int | SHi Int      -- [split-a]: the side and its threshold
           | SWhnf | SDelay         -- [if-whnf]
-          | SContents | SCredit    -- [bunbox]: the contents; [unbox-ru], [lock]: the rest of the block
+          | SContents | SCredit    -- [unbox]: the contents; [destruct], [lock]: the rest of the block
           | SOpen Name             -- [case-open]
           | SSome                  -- [is-null]
           deriving (Eq,Ord)
@@ -776,7 +776,7 @@ data VExpr
   | App Path [VVal]
 
   -- Destructuring. As in the paper, destructuring borrows its scrutinee and has no mode; only
-  -- `[unbox-ru]` and `[lock]` take ownership. For a variable scrutinee z, the
+  -- `[destruct]` and `[lock]` take ownership. For a variable scrutinee z, the
   -- binders are children of z (see "Structural rules"): they are owned where z is owned, and
   -- those that stand for z itself are unique where z is unique. For any other scrutinee, the
   -- binders are roots that borrow the variables of the scrutinee in the whole alternative.
@@ -848,18 +848,18 @@ data VExpr
   | Unfold Path Path VExpr
 
   --   Γ₁ ⊢ v :^ Box V    Γ₂, x :^ V ⊢ e : W
-  --  ──────────────────────────────────────── [bunbox]
+  --  ──────────────────────────────────────── [unbox]
   --   Γ₁, Γ₂ ⊢ let box x = v in e : W
   --
-  -- Reads the contents of a box; code generation copies them out of the block. The paper's
-  -- owned `[unbox]` is `[unbox-ru]`.
+  -- Reads the contents of a box; code generation copies them out of the block. Unlike the
+  -- paper's `[unbox]`, it does not own the box: the owned unbox is `[destruct]`.
   | Unbox Path Path VExpr
 
   --   Γ₁ ⊢ v :^ Scalar raw    Γ₂, x : raw ⊢ e : W
   --  ───────────────────────────────────────────── [unscalar]
   --   Γ₁, Γ₂ ⊢ let scalar x = v in e : W
   --
-  -- Copies the contents, which are trivial, so x is a root. Like `[bunbox]`, it only reads the
+  -- Copies the contents, which are trivial, so x is a root. Like `[unbox]`, it only reads the
   -- scalar, which is dropped separately (a scalar is never reused, so an owned read would only
   -- combine the read with the drop).
   | Unscalar Path Path VExpr
@@ -929,8 +929,8 @@ data VExpr
   --   Γ, t : Box V, t.contents : V | J ⊢ let r = reuse t in e : W
   --
   -- Consumes t: its contents become owned, and its block a credit, full if t was unique (and
-  -- empty otherwise). As for `[unbox-ru]`, the contents must have been read. Like the binder of
-  -- `[copy-ru]`, r is a new root. Its definition (`Query.reuseDef`):
+  -- empty otherwise). As for `[destruct]`, the contents must have been read. Like the binder of
+  -- `[copy-credit]`, r is a new root. Its definition (`Query.reuseDef`):
   --
   --   let r = reuse t in e  ≜  let r = if-unique t then (let @ t.credit = t in ret t.credit)
   --                                    else (dup t.contents; drop t; ret no-reuse) in e
@@ -965,7 +965,7 @@ data VExpr
   --
   -- Tests whether a box or a cell is unique (`DropSpec`). Nobody else sees a unique cell, so
   -- it is just an empty block: a full credit.
-  | IsUnique Path VExpr VExpr
+  | IfUnique Path VExpr VExpr
 
   --   Γ, r : ◆n[k; p : V] ⊢ e₁ : W    Γ ⊢ e₂ : W
   --  ─────────────────────────────────────────────── [if-full]
@@ -975,41 +975,41 @@ data VExpr
   | IfFull Path VExpr VExpr
 
   --   Γ, z.contents :^ V, z.credit : ◆n[tag(z); z.contents : V] ⊢ e : W    |V| = n
-  --  ──────────────────────────────────────────────────────────────── [unbox-ru]
+  --  ──────────────────────────────────────────────────────────────── [destruct]
   --   Γ, z :! Box V, z.contents :^ V ⊢ let @ z.credit = z in e : W
   --
   -- The paper's `[destruct]`, and the inverse of `[box-at]`: a unique box whose contents were
   -- read splits into its contents and its block, which becomes the credit `z.credit`. No
   -- reference counts change. The body consumes both children instead of z. The description of
   -- the credit names the contents, which the block still holds until it is written.
-  | UnboxRu Path VExpr
+  | Destruct Path VExpr
 
   --   Γ, z :^ Box V, r : ◆n[tag(z); z.contents : V] ⊢ e : W    |V| = n
-  --  ─────────────────────────────────────────────────────────────────── [copy-ru]
+  --  ─────────────────────────────────────────────────────────────────── [copy-credit]
   --   Γ, z :^ Box V ⊢ let @copy r = z in e : W
   --
-  -- Like `[unbox-ru]`, but for a box that may be shared: the credit r is a fresh block that
+  -- Like `[destruct]`, but for a box that may be shared: the credit r is a fresh block that
   -- holds a bitwise copy of z, with the same tag. No reference counts change, as the block of z
-  -- still holds the copied fields. As the credit has the same description as in `[unbox-ru]`,
+  -- still holds the copied fields. As the credit has the same description as in `[destruct]`,
   -- the branches of an `[if-unique]` can agree on it (`FillCredits`).
-  | CopyRu Path Path VExpr
+  | CopyCredit Path Path VExpr
 
   --   Γ, z :^ Box V, r : ◆n[tag(z); _ : V] ⊢ e : W    |V| = n
-  --  ─────────────────────────────────────────────────────── [alloc-ru]
+  --  ─────────────────────────────────────────────────────── [alloc-credit]
   --   Γ, z :^ Box V ⊢ let @alloc r = z in e : W
   --
-  -- Like `[copy-ru]`, but the fresh block only has the header of z: its contents are unknown,
+  -- Like `[copy-credit]`, but the fresh block only has the header of z: its contents are unknown,
   -- so a box written into it writes all fields. A credit can forget its contents, so this one
   -- can stand for a described credit of the other branch of an `[if-unique]` (`FillCredits`).
   -- The block of z is not read.
-  | AllocRu Path Path VExpr
+  | AllocCredit Path Path VExpr
 
   --   Γ, z.contents :^ V, z.credit : cell_|V|⟨τ⟩ | J ⊢ e : W
   --  ──────────────────────────────────────────────────────── [lock]
   --   Γ, z : Box V, z.contents :^ V | J ⊢ let lock z.credit = z in e : W
   --                 (z = y.fold.delay.p.injⱼ with y : τ, p ∈ {lo,hi}*)
   --
-  -- Like `[unbox-ru]`, but for an owned thunk that may be shared (the `delay` step shows that
+  -- Like `[destruct]`, but for an owned thunk that may be shared (the `delay` step shows that
   -- z is a thunk). Its contents are taken out, and its block becomes the cell `z.credit`,
   -- which `[memoize]` must fill (or `[if-unique-cell]` frees). Consuming both children
   -- consumes z, and so the pointer it was matched from.

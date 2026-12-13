@@ -35,7 +35,7 @@ import Lidar.Syntax
 import Lidar.Traversal( child, descendA, descendE, descendV, fvV, jumpArgs, mapA, mapV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut )
 import Lidar.Passes.Common( defGamma, dropValue, trivialTy, NameSupply, freshFor, freshPathFrom, perBody, reuseChildren, scopeOf, substJump )
 import Lidar.Env( Env, envOf, boxContents, reuseSize, dataBody, M, ask, asks, evalM, get, gets, liftE, local, modify, put, state )
-import Lidar.Query( Gamma, bindAll, inferV, inferAVar, globType, lamGamma, inferVar, altTypes, unboxRuGamma, copyRuGamma, reuseCredit, reuseBoxGamma, allocRuGamma, lockGamma, uniqueGamma, inferE, noJoins )
+import Lidar.Query( Gamma, bindAll, inferV, inferAVar, globType, lamGamma, inferVar, altTypes, destructGamma, copyCreditGamma, reuseCredit, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma, inferE, noJoins )
 
 -- credits with the size of their block
 type Credits = [(Path,Int)]
@@ -189,25 +189,25 @@ ruE expr
               case t of
                 V (VReuse _ n _) -> offer r n return (Free r) e
                 _ -> fail ("free of a non-credit: " ++ show r)
-      IsUnique x e1 e2
+      IfUnique x e1 e2
         -> do g <- asks reGamma
               es <- branchActions [withGamma (uniqueGamma g x) (ruE e1), ruE e2]
-              return (IsUnique x (es !! 0) (es !! 1))
+              return (IfUnique x (es !! 0) (es !! 1))
       IfFull r e1 e2
         -> do es <- branches [([],e1),([],e2)]
               return (IfFull r (es !! 0) (es !! 1))
-      UnboxRu v e
+      Destruct v e
         -> do g <- asks reGamma
-              g' <- liftE (unboxRuGamma g v)
-              UnboxRu v <$> withGamma g' (ruE e)
-      CopyRu z r e
+              g' <- liftE (destructGamma g v)
+              Destruct v <$> withGamma g' (ruE e)
+      CopyCredit z r e
         -> do g <- asks reGamma
-              g' <- liftE (copyRuGamma g z r)
-              CopyRu z r <$> withGamma g' (ruE e)
-      AllocRu z r e
+              g' <- liftE (copyCreditGamma g z r)
+              CopyCredit z r <$> withGamma g' (ruE e)
+      AllocCredit z r e
         -> do g <- asks reGamma
-              g' <- liftE (allocRuGamma g z r)
-              AllocRu z r <$> withGamma g' (ruE e)
+              g' <- liftE (allocCreditGamma g z r)
+              AllocCredit z r <$> withGamma g' (ruE e)
       -- a `free r` in the body is offered as any other
       ReuseBox t r e
         -> do g <- asks reGamma

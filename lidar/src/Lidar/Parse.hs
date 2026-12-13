@@ -516,7 +516,7 @@ exprP
       , kw "dup" >> (Dup <$> option 1 (bracketsP dupCountP) <*> localP <* sym ";" <*> exprP)
       , kw "drop" >> (Drop <$> localP <* sym ";" <*> exprP)
       , kw "free" >> (Free <$> localP <* sym ";" <*> exprP)
-      , kw "if-unique" >> (IsUnique <$> localP <*> (kw "then" >> exprP) <*> (kw "else" >> exprP))
+      , kw "if-unique" >> (IfUnique <$> localP <*> (kw "then" >> exprP) <*> (kw "else" >> exprP))
       , kw "if-full" >> (IfFull <$> localP <*> (kw "then" >> exprP) <*> (kw "else" >> exprP))
       , kw "join" >> joinP
       , kw "jump" >> (Jump <$> (localName <$> nameP) <*> option [] tyArgsP <*> argsP)
@@ -559,9 +559,9 @@ letP
       , kw "pack" >> (do vs <- bracketsP (commaSep tvarP); raw <- pathP; sym "="; v <- valP; kw "in"
                          x <- childBinder v (const SPack) raw
                          Unpack v vs x <$> exprP)
-      , kw "@" >> (do (raw,z) <- takeBlock; _ <- bind raw (child z SCredit); UnboxRu z <$> exprP)
-      , kw "@copy" >> (do (raw,z) <- takeBlock; r <- rootBinder raw; CopyRu z r <$> exprP)
-      , kw "@alloc" >> (do (raw,z) <- takeBlock; r <- rootBinder raw; AllocRu z r <$> exprP)
+      , kw "@" >> (do (raw,z) <- takeBlock; _ <- bind raw (child z SCredit); Destruct z <$> exprP)
+      , kw "@copy" >> (do (raw,z) <- takeBlock; r <- rootBinder raw; CopyCredit z r <$> exprP)
+      , kw "@alloc" >> (do (raw,z) <- takeBlock; r <- rootBinder raw; AllocCredit z r <$> exprP)
       , kw "lock" >> (do (raw,z) <- takeBlock; _ <- bind raw (child z SCredit); Lock z <$> exprP)
       , do raw <- pathP
            (sym ":" >> typed raw) <|> (sym "=" >> (reuseBox raw <|> proj raw)) ]

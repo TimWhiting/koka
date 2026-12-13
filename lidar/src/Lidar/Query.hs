@@ -10,7 +10,7 @@
 -- Type inference and typing-context queries shared by typed IR consumers.
 -- Keep inference in sync with the typing rules in Syntax.
 module Lidar.Query( Gamma, noJoins, bindAll, borrowedVars, checkE, inferE, inferA, inferV, globType, signature
-                          , inferVar, inferAVar, altTypes, unboxRuGamma, copyRuGamma, reuseCredit, reuseBoxGamma, reuseDef, allocRuGamma, lockGamma, uniqueGamma
+                          , inferVar, inferAVar, altTypes, destructGamma, copyCreditGamma, reuseCredit, reuseBoxGamma, reuseDef, allocCreditGamma, lockGamma, uniqueGamma
                           , lamGamma, tokenTy, litType
                           ) where
 
@@ -153,7 +153,7 @@ inferExpr env g js expr
       Dup n x e -> do unless (n > 0) (Left "dup count must be positive")
                       inferVar g x >>= checkDupType
                       inferE env g js e
-      IsUnique x e1 e2 -> do t <- inferVar g x
+      IfUnique x e1 e2 -> do t <- inferVar g x
                              case t of
                                V (VCell _ _) -> return ()
                                _ -> () <$ (inferAVar g x >>= boxContents >>= reuseSize)
@@ -163,14 +163,14 @@ inferExpr env g js expr
                            case t of
                              VReuse _ n p -> branches env [inferE env (M.insert r (V (VReuse Full n p)) g) js e1, inferE env (M.delete r g) js e2]
                              _ -> Left ("test of a non-credit: " ++ ppr t)
-      UnboxRu v e -> do g' <- unboxRuGamma g v
-                        inferE env g' js e
-      CopyRu z r e -> do g' <- copyRuGamma g z r
+      Destruct v e -> do g' <- destructGamma g v
                          inferE env g' js e
+      CopyCredit z r e -> do g' <- copyCreditGamma g z r
+                             inferE env g' js e
       ReuseBox t r e -> do g' <- reuseBoxGamma g t r
                            inferE env g' js e
-      AllocRu z r e -> do g' <- allocRuGamma g z r
-                          inferE env g' js e
+      AllocCredit z r e -> do g' <- allocCreditGamma g z r
+                              inferE env g' js e
       Lock z e -> do g' <- lockGamma g z
                      inferE env g' js e
       Join j tvs ps e1 e2
@@ -201,7 +201,7 @@ inferExpr env g js expr
               let group = M.fromList [(j,(caps,tvs,[(m,p) | (_,m,p) <- ps],t)) | JoinDef j tvs ps _ <- ds]
               forM_ ds $ \(JoinDef _ _ ps e1) -> checkE env (bindAll [(x,V p) | (x,_,p) <- ps] g) js{ jsPoints = group } e1 t
               t <$ checkE env g js{ jsPoints = M.union group (jsPoints js) } e t
-      -- the captured variables must still be in scope (`[unbox-ru]` and `[lock]` split a box into its children)
+      -- the captured variables must still be in scope (`[destruct]` and `[lock]` split a box into its children)
       Jump j ts vs -> case M.lookup j (jsPoints js) of
                      Just (caps,tvs,ps,t) -> do forM_ (S.toList caps) $ \x ->
                                                   unless (M.member x g) (Left ("jump to " ++ show j ++ ", which captures " ++ show x ++ ", out of its scope"))
@@ -358,11 +358,11 @@ tokenTy t = case t of
               V u -> holdsToken u
               A _ -> False
 
--- The context of the body of `[unbox-ru]`: the contents `z.contents` of the box must have
+-- The context of the body of `[destruct]`: the contents `z.contents` of the box must have
 -- been read, and the box `z` splits into them and the credit `z.credit` of its block, whose
 -- tag follows from the path of the box.
-unboxRuGamma :: Gamma -> Path -> Q Gamma
-unboxRuGamma g z
+destructGamma :: Gamma -> Path -> Q Gamma
+destructGamma g z
   = do s <- inferAVar g z >>= boxContents
        n <- reuseSize s
        let x = child z SContents
@@ -371,10 +371,10 @@ unboxRuGamma g z
          _ -> Left ("taking the block of " ++ show z ++ " whose contents are not read")
        return (M.insert (child z SCredit) (V (VReuse Full n (Just (Contents (Just (boxTag z)) (Just (Var x)) s)))) (M.delete z g))
 
--- The context of the body of `[copy-ru]`: the binder is a credit with the description of the
+-- The context of the body of `[copy-credit]`: the binder is a credit with the description of the
 -- block of `z`, a new root.
-copyRuGamma :: Gamma -> Path -> Path -> Q Gamma
-copyRuGamma g z r
+copyCreditGamma :: Gamma -> Path -> Path -> Q Gamma
+copyCreditGamma g z r
   = do s <- inferAVar g z >>= boxContents
        n <- reuseSize s
        return (M.insert r (V (VReuse Full n (Just (Contents (Just (boxTag z)) (Just (Var (child z SContents))) s)))) g)
@@ -387,11 +387,11 @@ reuseCredit g x
        n <- reuseSize s
        return (VReuse MaybeEmpty n (Just (Contents (Just (boxTag x)) (Just (Var (child x SContents))) s)))
 
--- The context of the body of `[reuse]`: that of `[unbox-ru]`, with the credit `r` that may be
+-- The context of the body of `[reuse]`: that of `[destruct]`, with the credit `r` that may be
 -- empty in place of `t.credit`.
 reuseBoxGamma :: Gamma -> Path -> Path -> Q Gamma
 reuseBoxGamma g t r
-  = do g' <- unboxRuGamma g t
+  = do g' <- destructGamma g t
        c <- reuseCredit g t
        return (M.insert r (V c) (M.delete (child t SCredit) g'))
 
@@ -405,18 +405,18 @@ reuseDef g t r e
        c <- reuseCredit g t
        case c of
          VReuse _ n desc -> do let shared = Dup 1 (child t SContents) (Drop t (Ret (NoReuse n desc)))
-                               return (Let r c (IsUnique t (UnboxRu t (Ret (Var (child t SCredit)))) shared) e)
+                               return (Let r c (IfUnique t (Destruct t (Ret (Var (child t SCredit)))) shared) e)
          _ -> Left ("reuse of a box without a block: " ++ show t)
 
--- The context of the body of `[alloc-ru]`: the binder is a credit with the tag of `z` and unknown
+-- The context of the body of `[alloc-credit]`: the binder is a credit with the tag of `z` and unknown
 -- contents, a new root.
-allocRuGamma :: Gamma -> Path -> Path -> Q Gamma
-allocRuGamma g z r
+allocCreditGamma :: Gamma -> Path -> Path -> Q Gamma
+allocCreditGamma g z r
   = do s <- inferAVar g z >>= boxContents
        n <- reuseSize s
        return (M.insert r (V (VReuse Full n (Just (Contents (Just (boxTag z)) Nothing s)))) g)
 
--- The context of the body of `[lock]`: as for `[unbox-ru]`, the contents `z.contents` of the
+-- The context of the body of `[lock]`: as for `[destruct]`, the contents `z.contents` of the
 -- box must have been read, and the box splits into them and the cell `z.credit` of its
 -- block. The box is a thunk of a value `y` of a lazy type, also after `[split-a]`.
 lockGamma :: Gamma -> Path -> Q Gamma

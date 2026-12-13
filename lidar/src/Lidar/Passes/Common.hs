@@ -23,7 +23,7 @@ import Lidar.Syntax
 import Lidar.Types( Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents, withToken )
 import Lidar.Traversal
 import Lidar.Env( Env(..), M, dataBody, ask, local )
-import Lidar.Query( Gamma, bindAll, inferVar, inferV, globType, altTypes, lamGamma, tokenTy, uniqueGamma, unboxRuGamma, copyRuGamma, reuseBoxGamma, allocRuGamma, lockGamma )
+import Lidar.Query( Gamma, bindAll, inferVar, inferV, globType, altTypes, lamGamma, tokenTy, uniqueGamma, destructGamma, copyCreditGamma, reuseBoxGamma, allocCreditGamma, lockGamma )
 import Lidar.Pretty( ppr )
 import Lidar.Name( Name, newHiddenName )
 
@@ -657,15 +657,15 @@ subGammas env g expr
       Join _ _ ps _ _ -> return [bindAll [(x,V t) | (x,_,t) <- ps] g, g]
       JoinRec _ ds _ -> return ([bindAll [(x,V t) | (x,_,t) <- joinParams d] g | d <- ds] ++ [g])
       Dup{} -> return [g]
-      IsUnique x _ _ -> return [uniqueGamma g x, g]
+      IfUnique x _ _ -> return [uniqueGamma g x, g]
       IfFull r _ _ -> do t <- inferV env g (Var r)
                          case t of
                            VReuse _ n p -> return [M.insert r (V (VReuse Full n p)) g, M.delete r g]
                            _ -> Left ("test of a non-credit: " ++ ppr t)
-      UnboxRu z _ -> pure <$> unboxRuGamma g z
-      CopyRu z r _ -> pure <$> copyRuGamma g z r
+      Destruct z _ -> pure <$> destructGamma g z
+      CopyCredit z r _ -> pure <$> copyCreditGamma g z r
       ReuseBox t r _ -> pure <$> reuseBoxGamma g t r
-      AllocRu z r _ -> pure <$> allocRuGamma g z r
+      AllocCredit z r _ -> pure <$> allocCreditGamma g z r
       Lock z _ -> pure <$> lockGamma g z
       _ -> return (map (const g) (subexprs expr))
   where

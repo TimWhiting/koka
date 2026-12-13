@@ -327,12 +327,12 @@ prettyExpr pp expr
       Dup n x e -> stmt (("dup" <> (if n == 1 then emptyDoc else brackets (pretty n))) <+> pp x) e
       Drop x e -> stmt ("drop" <+> pp x) e
       Free r e -> stmt ("free" <+> pp r) e
-      IsUnique x e1 e2 -> ifThen ("if-unique" <+> pp x) e1 e2
+      IfUnique x e1 e2 -> ifThen ("if-unique" <+> pp x) e1 e2
       IfFull r e1 e2 -> ifThen ("if-full" <+> pp r) e1 e2
-      UnboxRu z e -> letIn emptyDoc ("@" <+> pp (child z SCredit)) (pp z) e
-      CopyRu z r e -> letIn emptyDoc ("@copy" <+> pp r) (pp z) e
+      Destruct z e -> letIn emptyDoc ("@" <+> pp (child z SCredit)) (pp z) e
+      CopyCredit z r e -> letIn emptyDoc ("@copy" <+> pp r) (pp z) e
       ReuseBox t r e -> letIn emptyDoc (pp r) ("reuse" <+> pp t) e
-      AllocRu z r e -> letIn emptyDoc ("@alloc" <+> pp r) (pp z) e
+      AllocCredit z r e -> letIn emptyDoc ("@alloc" <+> pp r) (pp z) e
       Lock z e -> letIn emptyDoc ("lock" <+> pp (child z SCredit)) (pp z) e
       Join j tvs ps e1 e2 -> vsep [ "join" <+> nm j <> tyParams tvs <> params pp ps <+> "="
                                   , indent 2 (prettyExpr pp e1)

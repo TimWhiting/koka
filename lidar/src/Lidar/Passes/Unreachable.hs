@@ -26,7 +26,7 @@ module Lidar.Passes.Unreachable( unreachableProgram ) where
 import qualified Data.Set as S
 import Lidar.Name( Name )
 import Lidar.Syntax
-import Lidar.Traversal( Destruct(..), destructAOf, destructVOf, fvE, usedIn )
+import Lidar.Traversal( Destructuring(..), destructAOf, destructVOf, fvE, usedIn )
 import Lidar.Passes.Common( mapAll )
 
 unreachableProgram :: Program -> Program

@@ -44,16 +44,16 @@
   error. They are borrowed owners, also in closures and join points that capture them
   (`ownerOf`), so the contents of their boxes are borrowed children.
 
-  A unique variable is owned and holds the only reference to its block, so `UnboxRu` may
+  A unique variable is owned and holds the only reference to its block, so `Destruct` may
   take its contents and keep its block as a credit: it splits `z` into its contents and its
   block `z.credit`, which the body consumes as the children of `z` (`z` itself is out of
-  scope). `CopyRu` only reads the block of `z` and binds a copy of it as a new root;
+  scope). `CopyCredit` only reads the block of `z` and binds a copy of it as a new root;
   `ReuseBox` consumes `t` like `Drop` after a dup of its contents, and binds its block as a
   new root. `Lock`
-  is checked like `UnboxRu`, but needs an owned box, and its block is a cell. A cell is
+  is checked like `Destruct`, but needs an owned box, and its block is a cell. A cell is
   linear: it is owned and not trivial, so it must be consumed (as `Check` rejects a dup or a
   drop of it, by `memoize`, a uniqueness test or a call or jump). A token is linear too.
-  An owned variable is unique in the first branch of `IsUnique`; unique parameters and a
+  An owned variable is unique in the first branch of `IfUnique`; unique parameters and a
   `let` whose bound expression has a unique result are unique too, and so are the binders
   that are the pointer of a unique variable (`key`). An expression has a unique result (its result mode `q`, which
   follows the join points in scope) if it returns a unique value (a unique variable or a fresh
@@ -107,7 +107,7 @@ import Lidar.Traversal( child, descendV, destructAOf, destructVOf, dsAlts, dsScr
 import Lidar.Types( checkDupType, prodV )
 import Lidar.Passes.Common( paramModes, prefixes, resultMode, trivialTy, trivialVarIn )
 import Lidar.Env( Env(..), envOf, M, ask, evalM, get, gets, liftE, local, modify )
-import Lidar.Query( Gamma, bindAll, borrowedVars, inferV, globType, inferA, inferVar, altTypes, unboxRuGamma, copyRuGamma, reuseBoxGamma, allocRuGamma, lockGamma, uniqueGamma )
+import Lidar.Query( Gamma, bindAll, borrowedVars, inferV, globType, inferA, inferVar, altTypes, destructGamma, copyCreditGamma, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma )
 
 -- A join capture may be passed even as unique, so its uses are checked as if it were
 -- (`ownerMode`): the jump then makes the same use of it in the enclosing scope. Keep its
@@ -696,7 +696,7 @@ checkE env g js q expr
       -- the test reads the variable without borrowing it, which is unique in the first branch.
       -- The first branch does not report a unique use, so a join capture needs an owned
       -- enclosing mode here already.
-      IsUnique x e1 e2 -> do m <- modeOf enclosingMode x
+      IfUnique x e1 e2 -> do m <- modeOf enclosingMode x
                              when (m == Borrowed) (fail ("uniqueness test of a variable that is not owned: " ++ show x))
                              z <- keyOf x
                              u1 <- checkE env (uniqueGamma g x) js q e1
@@ -708,18 +708,18 @@ checkE env g js q expr
                            before (readVar env g r) (branches [u1, u2])
       -- a unique use of `z` that splits it into its contents and its block `z.credit`, which
       -- the body consumes as children of `z`
-      UnboxRu z e
-        -> do g' <- liftE (unboxRuGamma g z)
+      Destruct z e
+        -> do g' <- liftE (destructGamma g z)
               u <- uniqueName env g z
               before (return u{ uNet = M.empty }) (checkE env g' js q e)
       -- a copy of the block of `z`, which only reads the block `z.credit`, as a new root
-      CopyRu z r e
-        -> do g' <- liftE (copyRuGamma g z r)
+      CopyCredit z r e
+        -> do g' <- liftE (copyCreditGamma g z r)
               c <- keyOf (child z SCredit)
               before (return noUse{ uPeak = M.singleton c 1 }) (roots env Owned [(r,g' M.! r)] (checkE env g' js q e))
       -- a fresh block with the header of `z`, which does not read the block of `z`, as a new root
-      AllocRu z r e
-        -> do g' <- liftE (allocRuGamma g z r)
+      AllocCredit z r e
+        -> do g' <- liftE (allocCreditGamma g z r)
               roots env Owned [(r,g' M.! r)] (checkE env g' js q e)
       -- the same for an owned box, whose block becomes a cell
       Lock z e

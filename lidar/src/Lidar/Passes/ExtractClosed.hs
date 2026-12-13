@@ -378,7 +378,7 @@ persist x = go
     go e = case e of
              Dup _ p e' | mine p -> go e'
              Drop p e' | mine p -> go e'
-             IsUnique p _ e2 | p `within` x -> go e2
+             IfUnique p _ e2 | p `within` x -> go e2
              _ -> mapAll (const go) e
 
 -- A definition with each `reuse` of a box below one of the variables `xs` replaced by its
