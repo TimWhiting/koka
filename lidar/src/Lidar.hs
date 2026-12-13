@@ -51,7 +51,7 @@ import Lidar.Passes.DropSpec( dropSpecProgram )
 import Lidar.Passes.ExpandReuse( expandReuseProgram )
 import Lidar.Passes.ExtractClosed( extractClosedProgram )
 import Lidar.Passes.FillCredits( fillCreditsProgram )
-import Lidar.Passes.Inline( inlineProgram )
+import Lidar.Passes.InlineValues( inlineValuesProgram )
 import Lidar.Passes.LambdaLift( lambdaLiftProgram )
 import Lidar.Passes.LazyUpdate( lazyUpdateProgram )
 import Lidar.Passes.LowerSwitch( lowerSwitchProgram )
@@ -137,7 +137,7 @@ pipeline opts
        [ purePass "fillcredits" fillCreditsProgram
        , purePass "expandreuse" expandReuseProgram
        ]
-    ++ [Pass "inline" inlineProgram]
+    ++ [Pass "inline-values" inlineValuesProgram]
     ++ [Pass "peephole" peepholeProgram | optPeephole opts]
     ++ [purePass "coalesce-rc" coalesceRCProgram]
   where

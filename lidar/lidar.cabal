@@ -37,7 +37,7 @@ library
       Lidar.Passes.ExpandReuse
       Lidar.Passes.ExtractClosed
       Lidar.Passes.FillCredits
-      Lidar.Passes.Inline
+      Lidar.Passes.InlineValues
       Lidar.Passes.LambdaLift
       Lidar.Passes.LazyUpdate
       Lidar.Passes.LowerSwitch

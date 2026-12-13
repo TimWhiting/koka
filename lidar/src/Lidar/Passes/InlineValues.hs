@@ -31,7 +31,7 @@
   A let that owns references is also retained when a branching destructuring of it can
   consume it implicitly in a trivial alternative (`caseOwners`).
 -}
-module Lidar.Passes.Inline( inlineProgram ) where
+module Lidar.Passes.InlineValues( inlineValuesProgram ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
@@ -47,8 +47,8 @@ import Lidar.Query( Gamma, inferVar, lamGamma )
 -- the structural values bound by lets
 type Values = M.Map Path VVal
 
-inlineProgram :: Program -> (Program,[String])
-inlineProgram prog
+inlineValuesProgram :: Program -> (Program,[String])
+inlineValuesProgram prog
   = perBody (\d -> evalM (reuseE (defBody d)) (envOf inlined,defGamma d,M.empty) ()) inlined
   where
     inlined = prog{ progDefs = map (inlineDef (envOf prog)) (progDefs prog) }

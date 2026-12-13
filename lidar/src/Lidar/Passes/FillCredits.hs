@@ -103,8 +103,8 @@ filled z r n p e c
 
 -- whether some allocation in the credit `r` keeps a field of the block of `z`: its payload is
 -- the contents of `z`, or a tuple with a field `z.contents.i` at the index `i` (code generation
--- stores only the fields that change), or with an enum constant, which `Inline` replaces by the
--- old field where the branch proves them equal
+-- stores only the fields that change), or with an enum constant, which `InlineValues` replaces
+-- by the old field where the branch proves them equal
 keepsField :: Path -> Path -> VExpr -> Bool
 keepsField z r = any keeps . allocsE
   where
