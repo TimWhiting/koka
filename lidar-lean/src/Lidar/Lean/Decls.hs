@@ -201,7 +201,7 @@ irType inds t
                 KPrim v -> v
                 KAbstract -> VPtr (ACon (leanName n) [])
                 KTrivial f _ -> irType inds f
-                KEnum cs -> VSum [(Con (leanName c), VUnit) | c <- cs]
+                KEnum cs -> enumType cs
                 KRef -> VPtr (ACon (leanName n) [])
 
 -- | The IR types of the parameters and the result of a function with parameters and result of
@@ -269,10 +269,13 @@ typeDef ctors ind
     shape (_,fs) = ABox (prodFields fs)
     label (c,fs) = ConLabel (leanName c) (map fst fs) (map (const Nothing) fs)
 
+enumType :: [D.Name] -> VType
+enumType cs = rawV (RSum [(Con (leanName c), RProd []) | c <- cs])
+
 -- | The datatype of an enumeration.
 enumDef :: D.Name -> [D.Name] -> TypeDef
 enumDef n cs
-  = TypeDef (leanName n) [] (BodyValue (VSum [(Con (leanName c), VUnit) | c <- cs])) [ConLabel (leanName c) [] [] | c <- cs]
+  = TypeDef (leanName n) [] (BodyValue (enumType cs)) [ConLabel (leanName c) [] [] | c <- cs]
 
 -- | The signature of a function or value with the given parameters and mono type. The modes
 -- are the borrow flags of its impure signature, which Lean's callers rely on, if it has one.
