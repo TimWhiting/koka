@@ -35,7 +35,7 @@ import Prettyprinter( Doc, pretty, vsep, hsep, nest, hardline, (<+>), layoutPret
 import Prettyprinter.Render.String( renderString )
 import Lidar
 import Lidar.Env( Env(..), envOf, dataBody, pointerShape, boxContents, M, runM, liftE, state, modify, get, put )
-import Lidar.Query( Gamma, globType, inferV, inferVar, altTypes, unboxRuGamma, copyRuGamma, allocRuGamma, reuseDef, uniqueGamma )
+import Lidar.Query( Gamma, globType, inferV, inferVar, altTypes, destructGamma, copyCreditGamma, allocCreditGamma, reuseDef, uniqueGamma )
 import Lidar.Traversal( child, boxTag, fvA, descendA, descendV, descendE, globalsE, subexprs )
 import Lidar.Layout( shapeIsHeap )
 import qualified Lidar.Lean.Dump as D
@@ -125,7 +125,7 @@ type G a = M () St a
 -- `cxJoins`: the label and the parameters of each join point in scope, and whether it is
 -- recursive (its jumps then assign the parameters in parallel); `cxBeats`: the static values
 -- whose reads count a heartbeat (see `beatsOf`); `cxShared`: the objects known to be shared (the
--- else branch of `IsUnique`) and their aliases, which are objects and not boxed scalars
+-- else branch of `IfUnique`) and their aliases, which are objects and not boxed scalars
 data Ctx = Ctx{ cxEnv :: Env, cxTargets :: M.Map Name Target, cxGamma :: Gamma
               , cxJoins :: M.Map Name (String,[(Path,VType)],Bool), cxBeats :: S.Set Name
               , cxOnDemand :: S.Set Name    -- the values initialised on demand
@@ -356,7 +356,7 @@ genA cx tag val
 -- A constructor object: fresh, or in the block of a credit. The leaves are evaluated before
 -- the block is written. All fields are written, so a block may come from any credit of its
 -- size: its header gets the tag and the number of objects. Spill objects are always fresh, as
--- a credit has none (`UnboxRu`).
+-- a credit has none (`Destruct`).
 genBox :: Ctx -> Int -> Maybe Path -> VVal -> G String
 genBox cx tag at v
   = do ls <- tyOf cx v >>= leavesOf
@@ -523,7 +523,7 @@ genE cx dest expr
                         V (VReuse Full _ _) -> text ("lean_free_object(" ++ localName r ++ ");")
                         _ -> text ("if (" ++ localName r ++ " != NULL) lean_free_object(" ++ localName r ++ ");")
            return (free : s)
-      IsUnique x e1 e2 ->
+      IfUnique x e1 e2 ->
         do t <- tyOfName cx x
            case t of
              A _ -> return ()
@@ -539,16 +539,16 @@ genE cx dest expr
            s1 <- genE (bindVar cx r full) dest e1
            s2 <- genE cx dest e2
            return (ifElse dest (localName r ++ " != NULL") (s1,e1) (s2,e2))
-      UnboxRu z e ->
-        do g <- liftQ (unboxRuGamma (cxGamma cx) z)
+      Destruct z e ->
+        do g <- liftQ (destructGamma (cxGamma cx) z)
            A a <- tyOfName cx z
            pl <- liftQ (boxContents a) >>= leavesOf >>= liftQ . payload
            s <- genE cx{ cxGamma = g } dest e
            return (map text (releaseSpills pl (localName z))
                    ++ text ("lean_object* " ++ localName (child z SCredit) ++ " = " ++ localName z ++ ";") : s)
       -- the credit needs no copy of the contents, as a box written into it writes all fields
-      CopyRu z r e -> freshCtor copyRuGamma z r e
-      AllocRu z r e -> freshCtor allocRuGamma z r e
+      CopyCredit z r e -> freshCtor copyCreditGamma z r e
+      AllocCredit z r e -> freshCtor allocCreditGamma z r e
       ReuseBox t r e -> liftQ (reuseDef (cxGamma cx) t r e) >>= genE cx dest
       Gen _ e -> genE cx dest e
       CastEv _ _ e -> genE cx dest e
