@@ -17,7 +17,8 @@ or @NULL@ if it is empty.
 Lean's scalars are unsigned (a @char@ is a @uint32_t@); Lean has no signed raw types.
 
 Lean has no value sums, except enumerations, so a value sum has a layout of lidar-lean's own: a
-tag, then slots. The tag is a scalar of the size Lean gives an enumeration of the alternatives.
+tag, then slots. For both scan and raw sums, the tag is a scalar of the size Lean gives an
+enumeration of the alternatives.
 Each kind of leaf has as many slots as the alternative with the most leaves of that kind, and the
 j-th leaf of that kind of an alternative is in the j-th slot of the kind. The slots that the
 alternative does not use hold @lean_box(0)@, @NULL@ or @0@, so dup and drop need no tag. An
@@ -42,6 +43,7 @@ import qualified Data.Map as M
 import Data.List( nub )
 import Data.Maybe( isJust )
 import Lidar.Syntax
+import Lidar.Types( Sort(..), sortOf )
 import Lidar.Layout( leaves )
 
 -- | The representation of a leaf.
@@ -73,6 +75,8 @@ data SumLayout = SumLayout{ sumTag :: Raw, sumSlots :: [Leaf], sumAlts :: [[Int]
 
 sumLayout :: [(Con,VType)] -> Either String SumLayout
 sumLayout ts
+  | sortOf (VSum ts) == Mixed = Left "mixed scan and raw alternatives in a value sum"
+  | otherwise
   = do alts <- mapM (fmap (map fst) . leanLeaves . snd) ts
        let kinds = nub (concat alts)
            count k ls = length (filter (== k) ls)
