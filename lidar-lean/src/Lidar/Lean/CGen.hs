@@ -1146,7 +1146,7 @@ cgenModule d prog
     env = envOf prog
     -- the values that lowering extracted (`Passes.Closed`) are static globals of their own
     closed = M.fromList [(x, "_lt_" ++ encode (show x)) | DefVal{ defName = x } <- progDefs prog, not (M.member x dumpNames)]
-    -- the functions that lowering made (`Passes.LiftLams`, `Passes.TailRec`) get names of that form
+    -- the functions that lowering made (`Passes.LambdaLift`, `Passes.TailRec`) get names of that form
     made = M.union closed (M.fromList [(f, "_lt_" ++ encode (show f)) | DefFun{ defName = f } <- progDefs prog, not (M.member f dumpNames)])
     dumpNames = M.fromList [(leanName (D.declName x), ()) | x <- D.dumpDecls d]
     onDemand = S.fromList [x | DefVal x _ OnDemand _ _ <- progDefs prog]
