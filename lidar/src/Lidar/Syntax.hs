@@ -213,9 +213,9 @@ data Side = Whnf | Delay
 -- - Types are equal up to renaming of bound variables and β-reduction.
 -- - A type is *trivial* if it contains no pointers (`Passes.Common.trivialTy`): `𝟙`, raw
 --   types, and sums, products, existentials and named types of trivial types.
--- - Any `⊕ᵢ Vᵢ` has a valid layout (`Layout.sumPads`): a tag, then each alternative after
---   padding boxes that keep its raw fields behind the scanned words of every alternative. A sum
---   that Koka accepts as a value type needs no padding and has Koka's layout.
+-- - The alternatives of ⊕ᵢ Vᵢ must all be scan types or all raw types (`Types.sortOf`).
+--   Unit fits either sort. Scan sums have a boxed tag and raw sums have a raw tag.
+--   A sum of units is a raw enumeration. Products may mix the two sorts.
 -- - `|V|` is the size of the heap block of a `Box V` (`Layout.blockSize`); unit has a block
 --   with just a header. Fields are laid out in memory order, whatever the order of a product.
 --   Heap blocks never contain credits or cells.
@@ -795,8 +795,9 @@ data VExpr
   --  ────────────────────────────────────────────────────────── [case]
   --   Γ₁, Γ₂ ⊢ case v of { injᵢ xᵢ -> eᵢ } : W
   --
-  -- Every alternative occurs once; code generation tests them in the given order. For a
-  -- variable scrutinee z, branch i substitutes injᵢ xᵢ for z in credit descriptions.
+  -- Every alternative occurs once, in the order in which to test them. Each Vᵢ has the
+  -- sort of the sum or is unit. For a variable scrutinee z, branch i substitutes injᵢ xᵢ
+  -- for z in credit descriptions.
   | CaseV VVal [(Int,Path,VExpr)]
 
   --   Γ₁ ⊢ v :^ ⊕ⱼ∈J Aⱼ    Γ₂, xᵢ :^ Aᵢ ⊢ eᵢ : W (i ∈ I)    Γ₂, d :^ ⊕ⱼ∈J\I Aⱼ ⊢ e : W

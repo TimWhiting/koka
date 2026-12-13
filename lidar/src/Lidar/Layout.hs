@@ -8,18 +8,19 @@
 
 -- Memory representations shared by typed IR queries, validation and code generation.
 -- Products are flattened and ordered with scanned words first, then raw fields by
--- decreasing alignment. Sums have a tag and storage for their largest alternative; an
--- alternative with raw fields starts after padding boxes (`sumPads`), so that its raw fields
--- follow every scanned word of the sum.
+-- decreasing alignment. A sum has a tag followed by a union of its alternatives, all
+-- of the same sort. In a scan sum, injection fills unused scanned words with null boxes.
+-- An enumeration needs only its raw tag.
 -- Sizes and alignment currently assume 64-bit words.
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
-module Lidar.Layout( leaves, isEnum, CT(..), EnumSize(..), enumBytes, layout, orderFields, shapeIsHeap, niche
-                           , checkLayout, scanOf, sumPads, blockSize, sizeAlign, fieldOffsets
+module Lidar.Layout( leaves, isEnum, CT(..), SumTag(..), EnumSize(..), enumBytes, layout, orderFields, shapeIsHeap, niche
+                           , checkLayout, scanOf, sumScan, blockSize, sizeAlign, fieldOffsets
                            ) where
 
 import Data.List( foldl', sortOn )
 import qualified Data.Ord as Ord
 import Lidar.Syntax
+import Lidar.Types( Sort(..), sortOf )
 
 -- leaves of a product
 leaves :: VType -> [VType]
@@ -40,20 +41,18 @@ leaves t
 isEnum :: VType -> Bool
 isEnum t
   = case t of
-      VSum ts -> length ts > 1 && all (isUnitT . snd) ts
+      VSum ts -> all ((== Unit) . sortOf . snd) ts
       _ -> False
-  where
-    isUnitT VUnit = True
-    isUnitT (VProd fs) = all (isUnitT . snd) fs
-    isUnitT (VExists _ b) = isUnitT b
-    isUnitT _ = False
+
+data SumTag = BoxedTag | RawTag EnumSize
+            deriving (Eq,Show)
 
 data CT = CBox
         | CPrim Raw
         | CUnit
         | CEnum EnumSize              -- the width of the tag
         | CProd [(Int,CT)]            -- leaves in memory order, with their position in the product
-        | CSum [Maybe CT]             -- the payload of each alternative (if not unit)
+        | CSum SumTag [Maybe CT]             -- the payload of each alternative (if not unit)
         | CReuse                      -- a reuse credit
         deriving (Eq,Show)
 
@@ -86,7 +85,8 @@ layout t
       VExists _ b -> layout b
       VReuse _ _ _  -> CReuse
       VSum ts | isEnum t -> CEnum (enumSize (length ts))
-      VSum ts     -> CSum (map (altLayout . snd) ts)
+      VSum ts     -> let tag = if sortOf t == Raw then RawTag (enumSize (length ts)) else BoxedTag
+                     in CSum tag (map (altLayout . snd) ts)
       VProd _     -> case map layout (leaves t) of
                        [] -> CUnit
                        [ct] -> ct
@@ -113,7 +113,7 @@ niche :: CT -> Maybe ([Int],CT)
 niche ct
   = case ct of
       CBox -> Just ([],ct)
-      CSum _ -> Just ([],ct)
+      CSum _ _ -> Just ([],ct)
       CEnum _ -> Just ([],ct)
       CProd fs -> case [(i:path,leaf) | (i,f) <- fs, Just (path,leaf) <- [niche f]] of
                     n:_ -> Just n
@@ -129,12 +129,11 @@ enumSize n
   | n <= 65535 = Enum16
   | otherwise  = Enum32
 
--- scanned fields first (pointers before mixed ones), then raw fields by decreasing alignment
+-- scanned fields first, then raw fields by decreasing alignment
 -- (so that small fields share a word, as in Koka); units take no space
 orderFields :: [(Int,CT)] -> [(Int,CT)]
 orderFields fs
-  = [f | f@(_,ct) <- fs, scanOf ct > 0, not (rawOf ct)] ++
-    [f | f@(_,ct) <- fs, scanOf ct > 0, rawOf ct] ++
+  = [f | f@(_,ct) <- fs, scanOf ct > 0] ++
     sortOn (Ord.Down . snd . sizeAlign . snd) [f | f@(_,ct) <- fs, scanOf ct == 0, notUnit ct]
   where
     notUnit CUnit = False
@@ -145,35 +144,16 @@ scanOf ct
   = case ct of
       CBox -> 1
       CProd fs -> sum (map (scanOf . snd) fs)
-      CSum alts -> 1 + maximum (0 : map (maybe 0 scanOf) alts)
+      CSum (RawTag _) _ -> 0
+      CSum BoxedTag alts -> 1 + sumScan alts
       CPrim _ -> 0
       CUnit -> 0
       CEnum _ -> 0
       CReuse -> 0
 
--- The number of padding boxes in front of each alternative of a sum: the scanned words of the
--- sum that come before the alternative's own. An alternative with raw fields needs them, so that
--- its raw fields do not overlap a scanned word; the others leave their unused scanned words to
--- the null fill of `Inj`. A sum that Koka accepts as a value type has no padding.
-sumPads :: [Maybe CT] -> [Int]
-sumPads alts
-  = [case alt of
-       Just a | rawOf a -> scan - scanOf a
-       _ -> 0
-    | alt <- alts]
-  where
-    scan = maximum (0 : map (maybe 0 scanOf) alts)
-
-rawOf :: CT -> Bool
-rawOf ct
-  = case ct of
-      CBox -> False
-      CUnit -> False
-      CProd fs -> any (rawOf . snd) fs
-      CSum alts -> any (maybe False rawOf) alts
-      CPrim _ -> True
-      CEnum _ -> True
-      CReuse -> True
+-- The scanned words of a sum's payload, excluding its tag.
+sumScan :: [Maybe CT] -> Int
+sumScan alts = maximum (0 : [scanOf a | Just a <- alts])
 
 -- The size in bytes of the block of a box (checked by the C compiler where it is reused).
 blockSize :: CT -> Int
@@ -189,12 +169,15 @@ sizeAlign ct
       CEnum size -> let n = enumBytes size in (n,n)
       CPrim p -> let n = primSize p in (n,n)
       CProd fs -> structSize (map (sizeAlign . snd) fs)
-      CSum alts -> let scan = scanOf ct - 1
-                       members = [padded p (sizeAlign a) | (Just a,p) <- zip alts (sumPads alts)]
-                                 ++ [if scan > 0 then (8*scan,8) else (4,4)]
-                       padded p sa = if p > 0 then structSize [(8*p,8), sa] else sa
-                       union = (alignUp (maximum (map fst members)) (maximum (map snd members)), maximum (map snd members))
-                   in structSize [(8,8), union]
+      CSum tag alts ->
+        let members = [sizeAlign a | Just a <- alts]
+            union xs = let align = maximum (map snd xs)
+                       in (alignUp (maximum (map fst xs)) align, align)
+        in case tag of
+             RawTag s -> structSize [sizeAlign (CEnum s), union members]
+             BoxedTag -> let scan = sumScan alts
+                             fields = if scan > 0 then (8*scan,8) else (4,4)
+                         in structSize [(8,8), union (fields : members)]
 
 structSize :: [(Int,Int)] -> (Int,Int)
 structSize fields
@@ -229,7 +212,7 @@ checkLayout ct = prefix ++ nested
                || any (\(off,n) -> off < 8 * scanOf ct && off+n > 0) (rawRanges ct)]
     nested = case ct of
       CProd fs -> concatMap (checkLayout . snd) fs
-      CSum as -> concatMap checkLayout [a | Just a <- as]
+      CSum _ as -> concatMap checkLayout [a | Just a <- as]
       _ -> []
     fields fs = zip (fieldOffsets (map (sizeAlign . snd) fs)) (map snd fs)
     scanned c = case c of
@@ -239,7 +222,7 @@ checkLayout ct = prefix ++ nested
       _ -> []
     rawRanges c = case c of
       CProd fs -> [(off+i,n) | (off,f) <- fields fs, (i,n) <- rawRanges f]
-      CSum as -> [(8+8*p+i,n) | (Just a,p) <- zip as (sumPads as), (i,n) <- rawRanges a]
+      CSum BoxedTag as -> [(8+i,n) | Just a <- as, (i,n) <- rawRanges a]
       CBox -> []
       CUnit -> []
       _ -> [(0,fst (sizeAlign c))]

@@ -222,15 +222,17 @@ genV cx val
         | isEnum t -> do ct <- ctype t
                          return ("((" <.> cty ct <.> ")" <.> int i <.> ")")
         | otherwise
-        -> do ct@(CSum alts) <- ctype t
-              let scan = scanOf ct
+        -> do ct@(CSum tag alts) <- ctype t
+              let tagValue = case tag of
+                    BoxedTag -> "kk_value_tag(" <.> int (i+1) <.> ")"
+                    RawTag _ -> int i
               x <- fresh "v"
               e <- genV cx v
               let setAlt = case alts !! i of
-                             Just _ -> x <.> "._cons." <.> text (altMember alts i) <+> "=" <+> e <.> ";"
+                             Just _ -> x <.> "._cons.c" <.> int i <+> "=" <+> e <.> ";"
                              Nothing -> empty
-              return (stmtExpr ([cty ct <+> x <.> ";", x <.> "._tag = kk_value_tag(" <.> int (i+1) <.> ");"]
-                                ++ [x <.> "._cons._fields[" <.> int j <.> "] = kk_box_null();" | j <- [0..scan-2]]
+              return (stmtExpr ([cty ct <+> x <.> ";", x <.> "._tag = " <.> tagValue <.> ";"]
+                                ++ [x <.> "._cons._fields[" <.> int j <.> "] = kk_box_null();" | j <- [0..sumScan alts - 1]]
                                 ++ [setAlt]) x)
       Tuple _ -> do t <- tyOf cx val
                     genProd cx t (prodLeafVals val)
@@ -649,7 +651,8 @@ yieldedValue ct
 leafNull :: CT -> Doc
 leafNull leaf
   = case leaf of
-      CSum _ -> "kt_null_tag"
+      CSum BoxedTag _ -> "kt_null_tag"
+      CSum (RawTag s) _ -> enumNull (CEnum s)
       _ -> enumNull leaf
 
 enumNull :: CT -> Doc
@@ -660,7 +663,7 @@ nicheField :: ([Int],CT) -> Doc -> Doc
 nicheField (path,leaf) e
   = let field = hcat (e : [".f" <.> int i | i <- path])
     in case leaf of
-         CSum _ -> field <.> "._tag"
+         CSum _ _ -> field <.> "._tag"
          _ -> field
 
 -- whether the niche of a value is the null
@@ -669,8 +672,20 @@ nullTest n@(_,leaf) e
   = let field = nicheField n e
     in case leaf of
          CBox -> "kt_is_box_any(" <.> field <.> ",_ctx)"
-         CSum _ -> "kt_is_null_tag(" <.> field <.> ")"
-         _ -> "(" <.> field <+> "==" <+> enumNull leaf <.> ")"
+         CSum BoxedTag _ -> "kt_is_null_tag(" <.> field <.> ")"
+         _ -> "(" <.> field <+> "==" <+> leafNull leaf <.> ")"
+
+-- A scan sum stores its one-based tag as a small integer. Raw tags are zero-based.
+sumTag :: CT -> Doc -> Doc
+sumTag ct z = case ct of
+  CSum BoxedTag _ -> "kk_smallint_from_integer(" <.> z <.> "._tag) - 1"
+  CSum (RawTag _) _ -> z <.> "._tag"
+  _ -> z
+
+sumPayload :: CT -> Doc -> Int -> Doc
+sumPayload ct z i = case ct of
+  CSum _ alts | Just _ <- alts !! i -> z <.> "._cons.c" <.> int i
+  _ -> "kk_Unit"
 
 -- literals
 
@@ -1032,12 +1047,10 @@ genE cx dest expr
               brs <- forM alts $ \(i,x,e) ->
                        do let ti = snd (ts !! i)
                           cti <- ctype ti
-                          let payload = case ct of
-                                CSum alts' | Just _ <- alts' !! i -> z <.> "._cons." <.> text (altMember alts' i)
-                                _ -> "kk_Unit"
+                          let payload = sumPayload ct z i
                           body <- genE (bindVar cx x (V ti)) dest e
                           return ([i], declare (cty cti) x payload : body)
-              let tag = case ct of { CEnum _ -> z; _ -> "kk_smallint_from_integer(" <.> z <.> "._tag) - 1" }
+              let tag = sumTag ct z
                   dispatch = case brs of
                     [(_,body)] -> body
                     [([i],first),(_,second)] -> [ifChain [("(" <.> tag <.> ") ==" <+> int i,first)] second]
@@ -1173,13 +1186,10 @@ twoWay cx expr
         -> do t@(VSum ts) <- tyOf cx v
               ct <- ctype t
               z <- genV cx v
-              let tag = case ct of { CEnum _ -> z; _ -> "kk_smallint_from_integer(" <.> z <.> "._tag) - 1" }
-                  payload k = case ct of
-                    CSum alts | Just _ <- alts !! k -> z <.> "._cons." <.> text (altMember alts k)
-                    _ -> "kk_Unit"
+              let tag = sumTag ct z
                   binder k w = do let tk = snd (ts !! k)
                                   ctk <- ctype tk
-                                  return (w,V tk,declare (cty ctk) w (payload k))
+                                  return (w,V tk,declare (cty ctk) w (sumPayload ct z k))
               a <- binder i x
               b <- binder j y
               return ("(" <.> tag <.> ") ==" <+> int i,a,b)

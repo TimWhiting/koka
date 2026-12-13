@@ -121,7 +121,7 @@ valueDecls (d,v)
   = case v of
       -- (a single constructor whose only field is a sum is that sum, see `conFields`)
       VSum ts | length ts == length labels, isEnum v -> enumDecls ts ++ dupDrop ++ [enumBox]
-      VSum ts | length ts == length labels, Just alts <- mapM altFields (zip ts labels) -> sumDecls ts alts ++ dupDrop
+      VSum ts | length ts == length labels, CSum BoxedTag _ <- ct, Just alts <- mapM altFields (zip ts labels) -> sumDecls ts alts ++ dupDrop
       _ | length labels > 1 -> structural ++ dupDrop
       _ | [lbl] <- labels, not (null (leaves v)), Just fields <- namedFields lbl v
         -> singleDecls lbl fields ++ dupDrop ++ box
@@ -149,9 +149,6 @@ valueDecls (d,v)
       | otherwise = Just <$> namedFields lbl s
 
     sumDecls ts alts
-      | CSum cts <- ct, any (/= 0) (sumPads cts)
-      = error ("Decls.sumDecls: the value type " ++ show (tdefName d) ++ " needs padding, unlike in Koka's C backend")
-      | otherwise
       = let scan = scanOf ct - 1
             sname = kokaName (tdefName d) ++ "_s"
             cons = zip3 [1 :: Int ..] (zip ts labels) alts

@@ -21,38 +21,11 @@ import Lidar.Types( Types(..), Sort(..), sortOf )
 import Lidar.Pretty( ppr )
 import Lidar.Env( Env, envOf )
 import Lidar.Query( checkE, signature, noJoins )
-import Lidar.Layout( layout, checkLayout )
 import Lidar.Passes.Common( outside, tvarsE )
 
 checkProgram :: Program -> [String]
 checkProgram prog
-  = checkLayoutProgram prog ++ [show (defName d) ++ ": " ++ err | d <- progDefs prog, Left err <- [checkPaths d >> checkTypeVars d >> checkDef (envOf prog) d]]
-
--- The types of a program, and the contents of their boxes, have valid layouts.
-checkLayoutProgram :: Program -> [String]
-checkLayoutProgram p = concatMap check (programTypes p)
-  where
-    check t = checkLayout (layout t) ++ inner t
-    inner t = case t of
-      VProd fs -> concatMap (inner . snd) fs
-      VExists _ b -> inner b
-      VPtr a -> atomic a
-      VSum ts -> concatMap (inner . snd) ts
-      VCtx _ a b -> atomic a ++ atomic b
-      VCell _ a -> atomic a
-      VOrNull b -> inner b
-      VReuse _ _ d -> maybe [] (\(Contents _ _ s) -> inner s) d
-      _ -> []
-    atomic a = case a of
-      ABox t -> check t
-      ASum ts -> concatMap (atomic . snd) ts
-      AFun ps r -> concatMap check (r : map snd ps)
-      AForall _ b -> atomic b
-      ALam _ b -> atomic b
-      ALazy l b -> atomic l ++ atomic b
-      ACon _ ts -> concatMap atomic ts
-      AApp _ ts -> concatMap atomic ts
-      _ -> []
+  = sortedSums prog ++ [show (defName d) ++ ": " ++ err | d <- progDefs prog, Left err <- [checkPaths d >> checkTypeVars d >> checkDef (envOf prog) d]]
 
 -- Every sum of a program is of one sort (`Types.sortOf`): its alternatives do not mix scanned
 -- and raw parts.
@@ -151,7 +124,7 @@ programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (pr
 -- their paths, so the elaborated program is checked for these only, not by `checkPaths`.
 checkTypes :: Program -> [String]
 checkTypes prog
-  = [show (defName d) ++ ": " ++ err | d <- progDefs prog, Left err <- [checkTypeVars d >> checkDef (envOf prog) d]]
+  = sortedSums prog ++ [show (defName d) ++ ": " ++ err | d <- progDefs prog, Left err <- [checkTypeVars d >> checkDef (envOf prog) d]]
 
 -- The variables are named by their paths (see `Syntax.Path`): the binder of a destructuring
 -- of a variable is the variable followed by the step of the form, every other binder is a

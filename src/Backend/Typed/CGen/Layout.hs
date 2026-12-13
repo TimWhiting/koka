@@ -9,7 +9,7 @@
 -- C names, declarations and runtime operations for the shared memory layouts.
 -- Struct names are hashes of their canonical layouts so modules agree on them.
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
-module Backend.Typed.CGen.Layout( cName, encode, ctName, structDefs, altMember, blockName, blockDef, leafSlots
+module Backend.Typed.CGen.Layout( cName, encode, ctName, structDefs, blockName, blockDef, leafSlots
                             , needsRC, dupExpr, dropStmt, dupFun, dropFun, boxFields
                             , primBox, scalarHeapSize, shapeIsSmall, fnv
                             ) where
@@ -48,8 +48,12 @@ ctName ct
       CEnum Enum16 -> "uint16_t"
       CEnum Enum32 -> "uint32_t"
       CProd fs -> structName ("P(" ++ intercalate "," [show i ++ ":" ++ canonCT f | (i,f) <- fs] ++ ")")
-      CSum alts -> structName ("S[" ++ intercalate "|" (map (maybe "U" canonCT) alts) ++ "]")
+      CSum tag alts -> structName (sumName tag ++ "[" ++ intercalate "|" (map (maybe "U" canonCT) alts) ++ "]")
       CReuse -> "kk_reuse_t"
+
+sumName :: SumTag -> String
+sumName BoxedTag = "S"
+sumName (RawTag s) = "R" ++ show (enumBytes s)
 
 canonCT :: CT -> String
 canonCT ct
@@ -59,7 +63,7 @@ canonCT ct
       CEnum size -> "E" ++ show (enumBytes size)
       CPrim _ -> ctName ct
       CProd _ -> ctName ct
-      CSum _ -> ctName ct
+      CSum _ _ -> ctName ct
       CReuse -> ctName ct
 
 structName :: String -> String
@@ -78,7 +82,7 @@ structDefs :: CT -> [(String,String)]
 structDefs ct
   = case ct of
       CProd fs -> concatMap (structDefs . snd) fs ++ [(name, prodDef name [("f" ++ show i, f) | (i,f) <- fs])]
-      CSum alts -> concatMap structDefs [a | Just a <- alts] ++ [(name, sumDef name alts (scanOf ct - 1))]
+      CSum tag alts -> concatMap structDefs [a | Just a <- alts] ++ [(name, sumDef name tag alts)]
       CBox -> []
       CPrim _ -> []
       CUnit -> []
@@ -94,21 +98,23 @@ prodDef name fs
   = guarded name ("typedef struct " ++ name ++ " {\n" ++ concat ["  " ++ ctName ct ++ " " ++ f ++ ";\n" | (f,ct) <- fs] ++ "} " ++ name ++ ";\n"
                   ++ dupDropDefs name [("x." ++ f, ct) | (f,ct) <- fs, needsRC ct])
 
-sumDef :: String -> [Maybe CT] -> Int -> String
-sumDef name alts scan
-  = guarded name ("typedef struct " ++ name ++ " {\n  kk_value_tag_t _tag;\n  union {\n"
-                  ++ concat ["    " ++ altType ct p ++ " c" ++ show i ++ ";\n" | (i,Just ct,p) <- zip3 [0::Int ..] alts (sumPads alts)]
-                  ++ (if scan > 0 then "    kk_box_t _fields[" ++ show scan ++ "];\n" else "    int32_t _unused;\n")
+sumDef :: String -> SumTag -> [Maybe CT] -> String
+sumDef name tag alts
+  = guarded name ("typedef struct " ++ name ++ " {\n  " ++ tagType ++ " _tag;\n  union {\n"
+                  ++ concat ["    " ++ ctName ct ++ " c" ++ show i ++ ";\n" | (i,Just ct) <- zip [0::Int ..] alts]
+                  ++ fields
                   ++ "  } _cons;\n} " ++ name ++ ";\n"
                   ++ dupDropDefs name [("x._cons._fields[" ++ show i ++ "]", CBox) | i <- [0..scan-1]])
 
   where
-    altType ct p | p > 0 = "struct { kk_box_t _pad[" ++ show p ++ "]; " ++ ctName ct ++ " v; }"
-                 | otherwise = ctName ct
-
--- the member of the union of a sum that holds alternative i, after its padding (`sumPads`)
-altMember :: [Maybe CT] -> Int -> String
-altMember alts i = "c" ++ show i ++ (if sumPads alts !! i > 0 then ".v" else "")
+    scan = sumScan alts
+    tagType = case tag of
+      BoxedTag -> "kk_value_tag_t"
+      RawTag s -> ctName (CEnum s)
+    fields = case tag of
+      RawTag _ -> ""
+      BoxedTag | scan > 0 -> "    kk_box_t _fields[" ++ show scan ++ "];\n"
+               | otherwise -> "    int32_t _unused;\n"
 
 -- `_dup` is always inlined, as in Koka's C backend, which dups the fields one by one:
 -- on a cold path (the shared branch of `IfUnique`) clang would otherwise call it out
@@ -131,7 +137,7 @@ dupFun ct
   = case ct of
       CBox -> Just "kk_box_dup"
       CProd _ | needsRC ct -> Just (ctName ct ++ "_dup")
-      CSum _  | needsRC ct -> Just (ctName ct ++ "_dup")
+      CSum _ _ | needsRC ct -> Just (ctName ct ++ "_dup")
       _ -> Nothing   -- raw values need none; credits are linear and never duplicated
 
 dropFun :: CT -> Maybe String
@@ -140,7 +146,7 @@ dropFun ct
       CBox -> Just "kk_box_drop"
       CReuse -> Just "kt_reuse_drop"
       CProd _ | needsRC ct -> Just (ctName ct ++ "_drop")
-      CSum _  | needsRC ct -> Just (ctName ct ++ "_drop")
+      CSum _ _ | needsRC ct -> Just (ctName ct ++ "_drop")
       _ -> Nothing
 
 -- the boxed fields of a C value `e` of a C type, as C expressions (those that `_dup` dups)
@@ -149,7 +155,7 @@ boxFields ct e
   = case ct of
       CBox -> [e]
       CProd fs -> concat [boxFields f (e ++ ".f" ++ show i) | (i,f) <- fs]
-      CSum _ -> [e ++ "._cons._fields[" ++ show i ++ "]" | i <- [0..scanOf ct - 2]]
+      CSum _ alts -> [e ++ "._cons._fields[" ++ show i ++ "]" | i <- [0..sumScan alts - 1]]
       _ -> []
 
 dupExpr :: CT -> String -> String
