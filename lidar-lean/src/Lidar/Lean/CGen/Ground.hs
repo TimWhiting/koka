@@ -180,7 +180,7 @@ genObj :: Int -> AVal -> G s String
 genObj tag val
   = case val of
       UnitA -> return (tagged (toInteger tag))
-      Roll _ v -> genObj tag v
+      Fold _ v -> genObj tag v
       InjA i _ v -> genObj i v
       Box v -> do env <- cxEnv <$> ask
                   g <- gets stGamma

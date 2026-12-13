@@ -550,9 +550,9 @@ refAlts tname
                            _ -> [(0,body)])
          _ -> fail ("destructuring a value of " ++ tname ++ ", which is not a datatype")
 
--- `let ptr d = x in let roll r = d in k r`, for `x : T*` (cast to `T*` first if needed)
-unrollLocal :: D.Var -> D.Name -> (Path -> E VExpr) -> E VExpr
-unrollLocal x tname k
+-- `let ptr d = x in let fold r = d in k r`, for `x : T*` (cast to `T*` first if needed)
+unfoldLocal :: D.Var -> D.Name -> (Path -> E VExpr) -> E VExpr
+unfoldLocal x tname k
   = do t <- irT (D.TConst tname)
        (kx,v) <- localVal x t
        (bind,s) <- case v of
@@ -560,9 +560,9 @@ unrollLocal x tname k
                      _ -> do s <- fresh "p"
                              return (Let s t (Ret v), s)
        let d = child s SDeref
-           r = child d SRoll
+           r = child d SFold
        body <- k r
-       return (kx (bind (Deref (Var s) d (Unroll d r body))))
+       return (kx (bind (Deref (Var s) d (Unfold d r body))))
 
 -- The fields of an alternative `y` of a constructor, bound to the parameters `ps` of a
 -- `cases` alternative (one for each field of the constructor) around the code of `k`.
@@ -624,7 +624,7 @@ elabStructProj tname i x
        case (drop i (ciFields ci), body) of
          (Just ft : _, ABox contents) ->
            do let s = length [() | Just _ <- take i (ciFields ci)]
-              e <- unrollLocal x tname $ \y ->
+              e <- unfoldLocal x tname $ \y ->
                      do let c = child y SContents
                             fp = child c (SField s (posField s))
                         return (Unbox y c (case contents of
@@ -688,7 +688,7 @@ elabCases res tname x alts
                                 return (CaseA r as de)
                 case (body, rest, p0) of
                   (ASum _, Just (Rest p d excl), Just p') | p == p' -> caseSum (Just p) d excl
-                  _ -> unrollLocal x tname $ \r ->
+                  _ -> unfoldLocal x tname $ \r ->
                          case (body, sortOn fst explicit) of
                            (ASum _, _) -> caseSum (mfilter (r `within`) p0) r []
                            (_, [a]) -> alt r a

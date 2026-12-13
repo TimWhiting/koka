@@ -340,7 +340,7 @@ genA cx tag val
   = case val of
       Fun f -> genFun cx f
       UnitA -> return ("lean_box(" ++ show tag ++ ")")
-      Roll _ v -> genA cx tag v
+      Fold _ v -> genA cx tag v
       InjA i _ v -> genA cx i v
       Box v -> genBox cx tag Nothing v
       Constant (ConstInt n) | n >= 0 -> return (natLit n)
@@ -604,7 +604,7 @@ genE cx dest expr
         do [ve] <- genV cx v
            body <- genE (bindVar (shareValAlias cx v x) x (V (VPtr b))) dest e
            return (declare x [LObj] [ve] ++ body)
-      Unroll v x e ->
+      Unfold v x e ->
         do A t <- tyOfName cx v
            a <- liftQ (dataBody (cxEnv cx) t)
            body <- genE (bindVar (shareAlias cx v x) x (A a)) dest e
