@@ -8,7 +8,7 @@
 
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 module Lidar.Types( Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents, collapse
-                          , isPtr, forallA, prodV, prodFields
+                          , isPtr, forallA, prodV, prodFields, Sort(..), sortOf
                           , checkDupType, isShape, containsLinear, wellNull, yields, eraseEv, castEvTypes, orNull, unNull, underNull
                           , withToken, unToken, isToken, holdsToken, tokenParam
                           , applyA, atAny, vtInt, vtString, vtChar, vtFloat
@@ -234,6 +234,36 @@ isPtr t
       VCell _ _   -> False
       VOrNull _   -> False
       VWorld      -> False
+
+-- The sort of a value: scanned (pointers and linear resources, which Perceus and CheckLinear
+-- track), raw (raw values and enumerations, copied freely), unit (neither), or mixed (both).
+data Sort = Unit | Scan | Raw | Mixed
+          deriving (Eq,Show)
+
+-- A sum takes the sort of its alternatives, and keeps a boxed tag if it is a scan sum. A sum of
+-- units is an enumeration, so it is raw.
+sortOf :: VType -> Sort
+sortOf t
+  = case t of
+      VPtr _       -> Scan
+      VReuse _ _ _ -> Scan
+      VCtx _ _ _   -> Scan
+      VCell _ _    -> Scan
+      VWorld       -> Scan
+      VRaw _       -> Raw
+      VUnit        -> Unit
+      VProd fs     -> joinSorts (map (sortOf . snd) fs)
+      VExists _ b  -> sortOf b
+      VOrNull b    -> sortOf b
+      VSum ts      -> case joinSorts (map (sortOf . snd) ts) of
+                        Unit -> Raw
+                        s    -> s
+  where
+    joinSorts = foldr both Unit
+    both Unit s = s
+    both s Unit = s
+    both s s' | s == s'   = s
+              | otherwise = Mixed
 
 eqV :: VType -> VType -> Bool
 eqV s t

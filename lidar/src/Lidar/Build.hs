@@ -12,7 +12,7 @@ module Lidar.Build where
 
 import Lidar.Syntax
 import Lidar.Traversal( child )
-import Lidar.Types( alphaEq, unNull, unToken, yields )
+import Lidar.Types( Sort(..), alphaEq, prodV, sortOf, unNull, unToken, yields )
 
 -- A continuation that wraps an expression.
 type K = VExpr -> VExpr
@@ -53,6 +53,26 @@ prodVal :: [VVal] -> VVal
 prodVal []  = UnitV
 prodVal [v] = v
 prodVal vs  = Tuple vs
+
+-- The sum `⊕ᵢ ⟨Sᵢ | Rᵢ⟩` of alternatives with a scan part Sᵢ and a raw part Rᵢ (`Types.sortOf`)
+-- as a scan sum `⊕ᵢ Sᵢ` and a raw sum `⊕ᵢ Rᵢ` with the same constructors, in a product. Where
+-- the parts of one sort are all units, it is only the sum of the other sort; a sum of units is
+-- an enumeration, so a raw sum. `Representation.viewMixedSum` recognises it.
+mixedSum :: [(Con,VType,VType)] -> VType
+mixedSum alts = prodV [t | (t,_) <- sumParts alts UnitV UnitV]
+
+-- the alternative i of a `mixedSum`, given its scan part and its raw part
+mixedInj :: [(Con,VType,VType)] -> Int -> VVal -> VVal -> VVal
+mixedInj alts i s r = prodVal [Inj i t v | (t,v) <- sumParts alts s r]
+
+-- the sums of a `mixedSum`, each with the value of its part
+sumParts :: [(Con,VType,VType)] -> VVal -> VVal -> [(VType,VVal)]
+sumParts alts s r = [(VSum ss, s) | scan] ++ [(VSum rs, r) | not scan || fields rs]
+  where
+    ss = [(c,x) | (c,x,_) <- alts]
+    rs = [(c,y) | (c,_,y) <- alts]
+    fields = any ((/= Unit) . sortOf . snd)
+    scan = fields ss
 
 -- the values of the fields of a constructor `fields`, followed by those of its padding
 padFields :: [VType] -> [VVal] -> [VVal]

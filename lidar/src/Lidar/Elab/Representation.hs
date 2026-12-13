@@ -13,11 +13,11 @@ module Lidar.Elab.Representation( rep, boxrep, boxA, shapeLeaves, leafCons
                                 , scalarField, varV, atAny, sumOf
                                 , tapp, injA, caseSum
                                 , withField, leafField, leafStarts, boxLeaf, isMultiSum
-                                , ptrA, funPair, knownFun, conValue ) where
+                                , ptrA, funPair, knownFun, conValue, viewMixedSum ) where
 
 import qualified Data.Map as M
 import Lidar.Name( Name )
-import Lidar.Types( Sub, atAny, underNull, withToken, unToken, isToken, inst, tokenParam )
+import Lidar.Types( Sort(..), sortOf, Sub, atAny, underNull, withToken, unToken, isToken, inst, tokenParam )
 import Lidar.Syntax
 import Lidar.Layout( leaves, isEnum )
 import Lidar.Traversal( child )
@@ -175,6 +175,24 @@ boxLeaf t v
       VCell _ _   -> Box v
       VOrNull _   -> Box v
       VWorld      -> Box v
+
+-- The alternatives `⟨Sᵢ | Rᵢ⟩` of a `Build.mixedSum`, recognised by its structure: a product of
+-- a scan sum and a raw sum with the same constructors, or a sum of one sort, whose parts of the
+-- other sort are units. Nothing for other types, also for a sum of mixed sort.
+viewMixedSum :: VType -> Maybe [(Con,VType,VType)]
+viewMixedSum t
+  = case t of
+      VProd [(_,s@(VSum ss)),(_,r@(VSum rs))]
+        | sortOf s == Scan, sortOf r == Raw, conNames ss == conNames rs
+        -> Just [(c,x,y) | ((c,x),(_,y)) <- zip ss rs]
+      VSum ts -> case sortOf t of
+                   Scan -> Just [(c,x,VUnit) | (c,x) <- ts]
+                   Raw  -> Just [(c,VUnit,y) | (c,y) <- ts]
+                   _    -> Nothing
+      _ -> Nothing
+  where
+    -- `Con` compares equal regardless of its name
+    conNames ts = [n | (Con n,_) <- ts]
 
 isMultiSum :: VType -> Bool
 isMultiSum (VSum ts) = length ts > 1

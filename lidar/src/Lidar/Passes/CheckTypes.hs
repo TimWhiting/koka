@@ -9,7 +9,7 @@
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 
 -- Whole-program type validation; Query implements the typing rules.
-module Lidar.Passes.CheckTypes( checkProgram, checkTypes ) where
+module Lidar.Passes.CheckTypes( checkProgram, checkTypes, sortedSums ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
@@ -17,7 +17,7 @@ import Data.Functor.Const( Const(..) )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Traversal( descendA, descendB, descendE, descendV, fvA, pathOf, scrutVar )
-import Lidar.Types( Types(..) )
+import Lidar.Types( Types(..), Sort(..), sortOf )
 import Lidar.Pretty( ppr )
 import Lidar.Env( Env, envOf )
 import Lidar.Query( checkE, signature, noJoins )
@@ -52,6 +52,39 @@ checkLayoutProgram p = concatMap check (programTypes p)
       ALazy l b -> atomic l ++ atomic b
       ACon _ ts -> concatMap atomic ts
       AApp _ ts -> concatMap atomic ts
+      _ -> []
+
+-- Every sum of a program is of one sort (`Types.sortOf`): its alternatives do not mix scanned
+-- and raw parts.
+sortedSums :: Program -> [String]
+sortedSums prog
+  = S.toList (S.fromList ["sum of mixed sort: " ++ ppr t | t@(VSum _) <- concatMap subtypes (programTypes prog), sortOf t == Mixed])
+
+-- a type and the types in it, also under pointers and in function types
+subtypes :: VType -> [VType]
+subtypes t
+  = t : case t of
+          VPtr a -> inA a
+          VSum ts -> concatMap (subtypes . snd) ts
+          VProd fs -> concatMap (subtypes . snd) fs
+          VExists _ b -> subtypes b
+          VReuse _ _ p -> maybe [] (\(Contents _ _ s) -> subtypes s) p
+          VCtx _ a b -> inA a ++ inA b
+          VCell _ a -> inA a
+          VOrNull b -> subtypes b
+          VUnit -> []
+          VRaw _ -> []
+          VWorld -> []
+  where
+    inA a = case a of
+      ABox v -> subtypes v
+      ASum ts -> concatMap (inA . snd) ts
+      AFun ps r -> concatMap subtypes (r : map snd ps)
+      AForall _ b -> inA b
+      ALam _ b -> inA b
+      ALazy l b -> inA l ++ inA b
+      ACon _ ts -> concatMap inA ts
+      AApp _ ts -> concatMap inA ts
       _ -> []
 
 -- All the types that a program mentions.
