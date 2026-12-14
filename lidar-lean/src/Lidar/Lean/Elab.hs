@@ -134,7 +134,7 @@ tokenIn k = local (\c -> c{ cToken = k })
 
 -- the current token, as an argument (none outside of actions)
 tokenArgs :: E [VVal]
-tokenArgs = maybe [] (\k -> [Var k]) <$> asks cToken
+tokenArgs = maybe [] (\k -> [scanVar k]) <$> asks cToken
 
 -- locals of the state of the world, which the token stands for, bound to `()`
 worlds :: [D.Param] -> E VExpr -> E VExpr
@@ -156,46 +156,46 @@ irT t = do is <- inds
 coerce :: VType -> VType -> VVal -> E (K,VVal)
 coerce from to v
   | alphaEq from to = return (id, v)
-  | VScan (SPtr _) <- from, VScan (SPtr b) <- to, b /= AAny = fmap Var <$> castTo b v
+  | VScan (SPtr _) <- from, VScan (SPtr b) <- to, b /= AAny = fmap scanVar <$> castTo b v
   | otherwise = do (k1,a) <- toAny from v
                    (k2,w) <- fromAny to a
                    return (k1 . k2, w)
 
 -- the constant that erased values and the unit stand for at `any*` (Lean's `lean_box(0)`)
 erasedAny :: VVal
-erasedAny = Up (Ptr AUnit UnitA)
+erasedAny = VUp (VPtr AUnit UnitA)
 
 toAny :: VType -> VVal -> E (K,VVal)
 toAny t v
   = case t of
       VScan (SPtr AAny) -> return (id, v)
-      VScan (SPtr _) -> return (id, Up v)
-      VRaw (RRaw r) -> return (id, Up (Ptr (AScalar r) (Scalar v)))
+      VScan (SPtr _) -> return (id, VUp v)
+      VRaw (RRaw r) -> return (id, VUp (VPtr (AScalar r) (Scalar (rawValue v))))
       VScan (SProd []) -> return (id, erasedAny)
       VRaw (RSum ts) | isEnum t ->
         do r <- fresh "box"
            alts <- mapM (\i -> do y <- fresh "e"
-                                  return (i, y, Ret (Up (Ptr (boxA t) (injA (shapeLeaves t) i UnitA))))) [0 .. length ts - 1]
-           return (Let (bindAt anyT r) anyT (CaseV v alts), Var r)
+                                  return (i, y, Ret (VUp (VPtr (boxA t) (injA (shapeLeaves t) i UnitA))))) [0 .. length ts - 1]
+           return (Let (bindAt anyT r) anyT (CaseV (singleVal v) alts), scanVar r)
       _ -> fail ("cannot convert a value of type " ++ ppr t ++ " to any*")
 
 fromAny :: VType -> VVal -> E (K,VVal)
 fromAny t a
   = case t of
       VScan (SPtr AAny) -> return (id, a)
-      VScan (SPtr b) -> fmap Var <$> castTo b a
+      VScan (SPtr b) -> fmap scanVar <$> castTo b a
       VScan (SProd []) -> return (id, UnitV)
       VRaw (RRaw r) ->
         do (k,s) <- castTo (AScalar r) a
            x <- fresh "x"
            let d = child s SDeref
-           return (k . Deref (Var s) d . Unscalar d x, Var x)
+           return (k . Deref (SVar s) d . Unscalar d x, rawVar x)
       VRaw (RSum ts) | isEnum t ->
         do (k,s) <- castTo (boxA t) a
            r <- fresh "e"
            let d = child s SDeref
            body <- caseSum (map fst ts) (shapeLeaves t) d (\i _ -> return (Ret (Inj i t UnitV)))
-           return (k . Deref (Var s) d . Let (bindAt t r) t body, Var r)
+           return (k . Deref (SVar s) d . Let (bindAt t r) t body, valAt t r)
       _ -> fail ("cannot convert any* to " ++ ppr t)
 
 -- `let cast[b] y = v`, which binds `y : b*`: the child `p.cast` of a variable `p`, so that it
@@ -205,14 +205,14 @@ castTo b v
   = do y <- case v of
               Var p -> return (child p SCast)
               _ -> fresh "c"
-       return (LetCast v b y, y)
+       return (LetCast (scanValue v) b y, y)
 
 -- a local at type `t`
 localVal :: D.Var -> VType -> E (K,VVal)
 localVal x t
   = do ls <- asks cLocals
        case M.lookup x ls of
-         Just (v,s) -> coerce s t (Var v)
+         Just (v,s) -> coerce s t (valAt s v)
          Nothing -> fail ("unknown local " ++ x)
 
 localType :: D.Var -> E VType
@@ -223,7 +223,7 @@ localType x = do ls <- asks cLocals
 argVal :: D.Arg -> VType -> E (K,VVal)
 argVal _ (VScan SWorld)
   = do k <- asks cToken
-       maybe (fail "an action called without a token") (\p -> return (id, Var p)) k
+       maybe (fail "an action called without a token") (\p -> return (id, scanVar p)) k
 argVal a t
   = case a of
       D.AVar x -> localVal x t
@@ -306,7 +306,7 @@ bindValue x n tx e te m
       do body <- m
          if alphaEq te tx then return (Let (bindAt tx p) tx e body)
            else do tmp <- fresh "v"
-                   (kc,w) <- coerce te tx (Var tmp)
+                   (kc,w) <- coerce te tx (valAt te tmp)
                    return (Let (bindAt te tmp) te e (kc (Let (bindAt tx p) tx (Ret w) body)))
 
 -- whether a `let` value of type `t` runs an action: a call of an action with all its
@@ -357,7 +357,7 @@ elabValue action t v
       D.VConst c as -> elabConst action c as
       D.VFVar f [] -> do ls <- asks cLocals
                          case M.lookup f ls of
-                           Just (p,s) -> return (id, Ret (Var p), s)
+                           Just (p,s) -> return (id, Ret (valAt s p), s)
                            Nothing -> fail ("unknown local " ++ f)
       D.VFVar f as -> do (k1,fv) <- localVal f anyT
                          (k2,e,te) <- apply action fv as
@@ -387,7 +387,7 @@ apply action fv as
        let ft = AFun [(Owned,t) | t <- ts'] r
        (kf,s) <- castTo ft fv
        let g = child s SDeref
-       return (k, kf (Deref (Var s) g (App g vs)), r)
+       return (k, kf (Deref (SVar s) g (App g vs)), r)
 
 -- a constant applied to arguments: a constructor value, a call, a closure for a partial
 -- application, or a call whose result is applied to the remaining arguments
@@ -405,14 +405,14 @@ elabConst action c as
                                          return (k, Ret lam, anyT)
            | otherwise -> do (k1,vs) <- args (take (length ps) as) (map snd ps)
                              x <- fresh "r"
-                             (k2,fv) <- coerce r anyT (Var x)
+                             (k2,fv) <- coerce r anyT (valAt r x)
                              (k3,e,te) <- apply action fv (drop (length ps) as)
                              return (k1 . Let (bindAt r x) r (Call (leanName c) [] vs) . k2 . k3, e, te)
          (_, Just (SigVal _ t))
            | otherwise -> do x <- fresh "g"
                              let k0 = LetGlob (bindAt t x) (leanName c) []
-                             if null as then return (k0, Ret (Var x), t)
-                             else do (k1,fv) <- coerce t anyT (Var x)
+                             if null as then return (k0, Ret (valAt t x), t)
+                             else do (k1,fv) <- coerce t anyT (valAt t x)
                                      (k2,e,te) <- apply action fv as
                                      return (k0 . k1 . k2, e, te)
          _ -> fail ("unknown constant " ++ c)
@@ -430,7 +430,7 @@ closure f ps r as
        (k,vs) <- args as given
        caps <- zipWithM capture given vs
        xs <- mapM (const (fresh "a")) rest'
-       cs <- zipWithM (\x (_,t) -> coerce anyT t (Var x)) xs rest'
+       cs <- zipWithM (\x (_,t) -> coerce anyT t (valAt anyT x)) xs rest'
        (tparam,_) <- tokenBinder token
        body <- resultAny r (Call f [] ([v | (_,_,v) <- caps] ++ map snd cs ++ [bindVal x t | (x,_,t) <- tparam]))
        return (k . compose [ko | (ko,_,_) <- caps], lambda ([(scanBind x,Owned,anyT) | x <- xs] ++ tparam) (anyResult r) (compose ([ki | (_,ki,_) <- caps] ++ map fst cs) body))
@@ -446,14 +446,14 @@ elabLam (D.FunDecl _ _ ps t b)
        let (ts0,r) = funTypes is (map D.paramType ps) (resultType (length ps) t)
            (ts,token) = tokenParam [((),s) | s <- ts0]
            (own,world) = splitAt (length ts) ps
-       caps <- sequence [ do (ko,ki,v) <- capture s (Var p)
+       caps <- sequence [ do (ko,ki,v) <- capture s (valAt s p)
                              q <- fresh "y"
                              return (ko, ki . Let (bindAt s q) s (Ret v), (y,(q,s)))
                         | y <- S.toList (S.difference (freeVars b) (S.fromList (map D.paramVar ps)))
                         , Just (p,s) <- [M.lookup y ls], isScalarRep s ]
        xs <- mapM (const (fresh "a")) own
        let vs = [varPath (D.paramVar p) (D.paramName p) | p <- own]
-       cs <- zipWithM (\x (_,s) -> coerce anyT s (Var x)) xs ts
+       cs <- zipWithM (\x (_,s) -> coerce anyT s (valAt anyT x)) xs ts
        (tparam,withTok) <- tokenBinder token
        body <- local (\c -> c{ cRests = M.empty, cBorrowed = borrowedLocals S.empty b })
                  (withLocals ([l | (_,_,l) <- caps] ++ zip (map D.paramVar own) (zip vs (map snd ts)))
@@ -475,12 +475,12 @@ capture t v
   | isScalarRep t
   = do c <- fresh "capture"
        (ko,a) <- coerce t anyT v
-       (ki,w) <- coerce anyT t (Var c)
+       (ki,w) <- coerce anyT t (valAt anyT c)
        return (ko . Let (bindAt anyT c) anyT (Ret a), ki, w)
   | Var _ <- v = return (id, id, v)
   | otherwise
   = do c <- fresh "capture"
-       return (Let (bindAt t c) t (Ret v), id, Var c)
+       return (Let (bindAt t c) t (Ret v), id, valAt t c)
 
 -- whether a type is represented by a scalar: a raw value or an enumeration
 isScalarRep :: VType -> Bool
@@ -492,7 +492,7 @@ isScalarRep t
 
 -- a closure with parameters and result, as a value of type `any*`
 lambda :: [(Bind,Mode,VType)] -> VType -> VExpr -> VVal
-lambda ps r e = Up (Ptr (AFun [(m,t) | (_,m,t) <- ps] r) (Lam ps r e))
+lambda ps r e = VUp (VPtr (AFun [(m,t) | (_,m,t) <- ps] r) (Lam ps r e))
 
 -- an expression with type `r` as one with type `anyResult r`
 resultAny :: VType -> VExpr -> E VExpr
@@ -502,12 +502,12 @@ resultAny r e
       Just r0 -> do p <- fresh "p"
                     y <- fresh "value"
                     world <- fresh "k"
-                    (kr,w) <- coerce r0 anyT (Var y)
-                    let ret = retToken anyT w (Var world)
+                    (kr,w) <- coerce r0 anyT (valAt r0 y)
+                    let ret = retToken anyT w (scanVar world)
                     return (bindToken r0 p y world e (kr ret))
       Nothing | alphaEq r anyT -> return e
       Nothing -> do y <- fresh "r"
-                    (kr,w) <- coerce r anyT (Var y)
+                    (kr,w) <- coerce r anyT (valAt r y)
                     return (Let (bindAt r y) r e (kr (Ret w)))
 
 -- a constructor applied to its fields (without its parameters); that of a trivial structure
@@ -568,7 +568,7 @@ unfoldLocal x tname k
        let d = child s SDeref
            r = child d SFold
        body <- k r
-       return (kx (bind (Deref (Var s) d (Unfold d r body))))
+       return (kx (bind (Deref (SVar s) d (Unfold d r body))))
 
 -- Lean stores each field in just one part. Project the requested fields
 -- from the two unbox binders and restore source order.
@@ -577,12 +577,12 @@ storedFields ci (Bind s r) wanted
   = (ks . kr, map snd (sortOn fst (ss ++ rs)))
   where
     fields = zip [0::Int ..] [t | Just t <- ciFields ci]
-    (ks,ss) = project s (partFields Scan fields)
-    (kr,rs) = project r (partFields Raw fields)
-    project x [(i,_)] = (id,[(i,x) | wanted i])
-    project x fs =
+    (ks,ss) = project (SV . SVar) s (partFields Scan fields)
+    (kr,rs) = project (RV . RVar) r (partFields Raw fields)
+    project _ x [(i,_)] = (id,[(i,x) | wanted i])
+    project var x fs =
       let ys = [(j,i,child x (SField j (posField j))) | (j,(i,_)) <- zip [0..] fs, wanted i]
-      in (compose [Proj (Var x) j y | (j,_,y) <- ys],[(i,y) | (_,i,y) <- ys])
+      in (compose [Proj (var x) j y | (j,_,y) <- ys],[(i,y) | (_,i,y) <- ys])
 
 -- The fields of an alternative `y` of a constructor, bound to the parameters `ps` of a
 -- `cases` alternative (one for each field of the constructor) around the code of `k`.
@@ -601,7 +601,7 @@ bindFields ci shape y ps k
            case (f,xs) of
              (Just ft,fp:ys)
                | alphaEq ft tp -> withLocals [(D.paramVar p,(fp,tp))] (go ys rest)
-               | otherwise -> do (kc,w) <- coerce ft tp (Var fp)
+               | otherwise -> do (kc,w) <- coerce ft tp (valAt ft fp)
                                  bindLocal (D.paramVar p) (D.paramName p) tp $ \v ->
                                    kc . Let (bindAt tp v) tp (Ret w) <$> go ys rest
              (Just _,[]) -> fail ("missing field of " ++ ciType ci)
@@ -640,7 +640,7 @@ elabStructProj tname i x
               e <- unfoldLocal x tname $ \y ->
                      do let c = contentsOf y
                         (p,[fp]) <- return (storedFields ci c (== s))
-                        return (Unbox y c (p (Ret (Var fp))))
+                        return (Unbox y c (p (Ret (valAt ft fp))))
               return (id, e, ft)
          (Nothing : _, _) -> do (k,w) <- erased anyT
                                 return (k, Ret w, anyT)
@@ -672,7 +672,7 @@ elabCases res tname x alts
                                             Just (_,_,_,code) -> elabCode res code
                                             Nothing -> other
                                      return (i,y,e)) [0 .. length cs - 1]
-                return (k (wrap (CaseV v bs)))
+                return (k (wrap (CaseV (singleVal v) bs)))
            KRef ->
              do (body,shapes) <- refAlts tname
                 p0 <- fmap fst . M.lookup x <$> asks cLocals

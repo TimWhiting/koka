@@ -305,10 +305,9 @@ strLit s = let (lit,size,len) = cString s in call "lean_mk_string_unchecked" [li
 rawLit :: IntType -> Integer -> String
 rawLit t n = "((" ++ cType (LScalar (RInt t)) ++ ")" ++ show n ++ "ULL)"
 
-genLit :: Lit -> G String
+genLit :: RLit -> G String
 genLit lit
   = case lit of
-      LitSmallInt n | n >= 0 -> return (natLit n)
       LitInt t n | n >= 0 -> return (rawLit t n)
       LitChar c -> return (show (ord c) ++ "u")
       _ -> fail ("literal " ++ show lit)
@@ -334,22 +333,24 @@ genV cx val
       Var x -> do ls <- tyOfName cx x >>= leavesOfTy
                   return (leafNames x (length ls))
       UnitV -> return []
+      Small (LitSmallInt n) | n >= 0 -> return [natLit n]
+                            | otherwise -> fail "negative natural"
       Lit lit -> (:[]) <$> genLit lit
-      NoReuse _ _ -> return ["NULL"]
-      TyApp v _ -> genV cx v
-      Up v -> genV cx v
-      Some v -> genV cx v
-      Pack _ _ v -> genV cx v
+      VNoReuse _ _ -> return ["NULL"]
+      VTyApp v _ -> genV cx v
+      VUp v -> genV cx v
+      VSome v -> genV cx v
+      VPack _ _ v -> genV cx v
       Inj i t v ->
         do l <- liftQ (sumTypes t >>= sumLayout)
            es <- genV cx v
            return (("((" ++ cType (LScalar (sumTag l)) ++ ")" ++ show i ++ ")") : injLeaves l i es)
       Pair s r -> (++) <$> genV cx s <*> genV cx r
       Tuple vs -> concat <$> mapM (genV cx) vs
-      Ptr _ a -> (:[]) <$> genA cx 0 a
-      Hole -> fail "a constructor context"
-      Context _ _ -> fail "a constructor context"
-      Null _ -> fail "the dummy value of a yield"
+      VPtr _ a -> (:[]) <$> genA cx 0 a
+      VHole -> fail "a constructor context"
+      VContext _ _ -> fail "a constructor context"
+      VNull _ -> fail "the dummy value of a yield"
 
 -- A boxed value, with the tag of the alternative that it is an injection into (0 outside a sum).
 genA :: Ctx -> Int -> AVal -> G String
@@ -363,8 +364,8 @@ genA cx tag val
       Constant (ConstInt n) | n >= 0 -> return (natLit n)
       Constant (ConstString s) -> return (strLit s)
       BoxAt r v -> genBox cx tag (Just r) v
-      Scalar v -> do VRaw (RRaw r) <- tyOf cx v
-                     [e] <- genV cx v
+      Scalar v -> do VRaw (RRaw r) <- tyOf cx (rawVal v)
+                     [e] <- genV cx (rawVal v)
                      return (boxScalar r e)
       Lam ps r e -> genLam cx ps r e
       InjLazy{} -> fail "a lazy value"
@@ -597,18 +598,18 @@ genE cx dest expr
            s <- assignCall dest rls e
            return [block (map text pre ++ s)]
       Proj v i x e ->
-        do t <- tyOf cx v
+        do t <- tyOf cx (whole v)
            (start,u) <- liftQ (fieldRange t i)
            ls <- leavesOf t
            us <- leavesOf u
-           (pre,es) <- bindValue cx v ls
+           (pre,es) <- bindValue cx (whole v) ls
            ty <- liftQ (sortedTy u)
            body <- genE (bindLocal cx x ty) dest e
            return (pre ++ declare x us (take (length us) (drop start es)) ++ body)
       Deref v x e ->
-        do VScan (SPtr a) <- tyOf cx v
-           [ve] <- genV cx v
-           body <- genE (bindLocal (shareValAlias cx v x) x (A a)) dest e
+        do VScan (SPtr a) <- tyOf cx (scanVal v)
+           [ve] <- genV cx (scanVal v)
+           body <- genE (bindLocal (shareValAlias cx (scanVal v) x) x (A a)) dest e
            return (declare x [LObj] [ve] ++ body)
       -- every global is persistent
       LetGlob x g ts e ->
@@ -618,8 +619,8 @@ genE cx dest expr
            body <- genE (bindValueVars cx x t) dest e
            return (declareLeaves ls vs ++ body)
       LetCast v b x e ->
-        do [ve] <- genV cx v
-           body <- genE (bindLocal (shareValAlias cx v x) x (S (SPtr b))) dest e
+        do [ve] <- genV cx (scanVal v)
+           body <- genE (bindLocal (shareValAlias cx (scanVal v) x) x (S (SPtr b))) dest e
            return (declare x [LObj] [ve] ++ body)
       Unfold v x e ->
         do A t <- tyOfName cx v
@@ -662,9 +663,9 @@ genE cx dest expr
            s2 <- genE (bindLocal cx y th) dest e2
            return (ifElse dest test (declare x [LObj] [ve] ++ s1, e1) (declare y [LObj] [ve] ++ s2, e2))
       CaseV v alts ->
-        do t <- tyOf cx v
+        do t <- tyOf cx (whole v)
            ls <- leavesOf t
-           (pre,es) <- bindValue cx v ls
+           (pre,es) <- bindValue cx (whole v) ls
            ts <- liftQ (sumTypes t)
            l <- liftQ (sumLayout ts)
            -- the alternative's leaves are moved out of the slots; the others hold no objects

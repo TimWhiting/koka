@@ -25,7 +25,7 @@ import Data.Char( ord, isPrint )
 import Data.List( intercalate )
 import Data.Word( Word64 )
 import Numeric( showOct )
-import Lidar
+import Lidar hiding (Val)
 import Lidar.Env( Env(..), M, runM, liftE, ask, gets, modify )
 import Lidar.Query( Gamma, bindAll, inferV )
 import Lidar.Ground
@@ -166,21 +166,23 @@ genVal val
       Var x -> do v <- gets (M.lookup x . stLocals)
                   maybe (fail ("unbound " ++ show x)) return v
       UnitV -> return (leavesOnly [])
-      Lit (LitSmallInt n) | n >= 0 -> return (leavesOnly [GObj (tagged n)])
+      Small (LitSmallInt n) | n >= 0 -> return (leavesOnly [GObj (tagged n)])
       Lit (LitInt _ n) | n >= 0 -> return (leavesOnly [GScalar n])
       Lit (LitChar c) -> return (leavesOnly [GScalar (toInteger (ord c))])
       Inj i t UnitV | Right [_] <- leanLeaves t -> return (leavesOnly [GScalar (toInteger i)])
       Inj{} -> fail "a static value sum with payloads"
-      Pair s r -> genVal (Tuple [s,r])
+      Pair s r -> leavesOnly . concatMap valLeaves <$> mapM genVal [s,r]
       Tuple vs -> leavesOnly . concatMap valLeaves <$> mapM genVal vs
-      Ptr _ (Constant (ConstString s)) -> do o <- stringObject s
+      VPtr _ (Constant (ConstString s)) -> do
+                                             o <- stringObject s
                                              return (Val [GObj o] (Just s) Nothing)
-      Ptr _ a -> do o <- genObj 0 a
+      VPtr _ a -> do
+                    o <- genObj 0 a
                     return (leavesOnly [GObj o])
-      TyApp v _ -> genVal v
-      Up v -> genVal v
-      Some v -> genVal v
-      Pack _ _ v -> genVal v
+      VTyApp v _ -> genVal v
+      VUp v -> genVal v
+      VSome v -> genVal v
+      VPack _ _ v -> genVal v
       _ -> fail ("not a static value: " ++ show val)
 
 -- an object with the tag of the alternative that it is an injection into
