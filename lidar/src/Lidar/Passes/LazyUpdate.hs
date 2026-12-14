@@ -48,7 +48,7 @@ import Data.Functor.Const( Const(..) )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Build( padFields, packFields )
-import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, perDef, substE, substJump )
+import Lidar.Passes.Common( NameSupply, Replacement(Rename), freshFor, freshPathFrom, perDef, substE, substJump )
 import Lidar.Traversal( Visit(..), child, descendE, fvE, fvV, lamsV, visitV )
 import Lidar.Pretty( ppr )
 import Lidar.Env( Env(..), LazyInfo(..), envOf, dataBody, reuseSize, lazySides, M, asks, evalM, gets, liftE, local, modify, state )
@@ -143,7 +143,7 @@ cellE cs expr
          Join j tvs ps e1 e2
            | captured@(_:_) <- filter ((`S.member` fvE e1) . fst) ([(c,a) | (c,(_,a)) <- M.toList cs] ++ maybe [] pure locked)
            -> do params <- mapM (\(c,a) -> (\c' -> (c,c',a)) <$> fresh "cell") captured
-                 let rename y = lookup y [(c,scanVar c') | (c,c',_) <- params]
+                 let rename y = lookup y [(c,Rename c') | (c,c',_) <- params]
                      ps' = ps ++ [(scanBind c',Owned,scanV (SPtr a)) | (_,c',a) <- params]
                      e2' = substJump j (\ts vs -> Jump j ts (vs ++ [scanVar c | (c,_,_) <- params])) e2
                  cellE cs (Join j tvs ps' (substE rename e1) e2')
@@ -171,7 +171,7 @@ lock (x,n,a) b e
            body = case e of
                     Unbox b' _ e' | b' == b -> e'
                     _ -> e
-       body' <- cellE (M.singleton c (n,a)) (substE (\y -> if y == x then Just (scanVar c) else Nothing) body)
+       body' <- cellE (M.singleton c (n,a)) (substE (\y -> if y == x then Just (Rename c) else Nothing) body)
        return (Unbox b (contentsOf b) (Lock b body'))
 
 -- the lambdas in a value have no cells

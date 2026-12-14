@@ -679,9 +679,9 @@ bindVal :: Bind -> VType -> VVal
 bindVal (Bind x y) t@(VType _ r)
   = VVal (if rawOnly t then SUnit else SVar x) (if r == unitR then RUnit else RVar y)
 
-bindParts :: Bind -> VType -> VVal -> [(Path,VVal)]
+bindParts :: Bind -> VType -> VVal -> [(Path,Val)]
 bindParts (Bind x y) t@(VType _ rt) (VVal s r)
-  = [(x,scanVal s) | not (rawOnly t)] ++ [(y,rawVal r) | rt /= unitR]
+  = [(x,SV s) | not (rawOnly t)] ++ [(y,RV r) | rt /= unitR]
 
 -- the parts of the contents of a box z (`[unbox]`)
 contentsOf :: Path -> Bind

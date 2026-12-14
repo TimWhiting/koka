@@ -249,24 +249,40 @@ projectAll scope x fields body = foldr (\(y,i,_) e -> reuseChildren scope (Proj 
 altBodies :: [(Int,Path,VExpr)] -> [VExpr]
 altBodies alts = [e | (_,_,e) <- sortOn (\(i,_,_) -> i) alts]
 
--- the descendant of a value at steps from it, if the value shows it
-project :: VVal -> [Step] -> Maybe VVal
-project v [] = Just v
+-- A renamed path can cross a dereference and change sort. Only the occurrence
+-- tells us which variable constructor to use for the resulting path.
+data Replacement = Rename Path | Replace Val
+type Subst = Path -> Maybe Replacement
+
+tupleField :: Val -> Int -> Maybe Val
+tupleField (SV (STuple ws)) i | i < length ws = Just (SV (ws !! i))
+tupleField (RV (RTuple ws)) i | i < length ws = Just (RV (ws !! i))
+tupleField _ _ = Nothing
+
+project :: Val -> [Step] -> Maybe Replacement
+project (PartVar x) ss = Just (Rename (foldl child x ss))
+project v [] = Just (Replace v)
 project v (s:ss)
   = case (v,s) of
-      (Var x, _) -> Just (renameVar v (foldl child x (s:ss)))
-      (Tuple ws, SField i _) | i < length ws -> project (ws !! i) ss
-      (Inj i _ w, SInjV j _) | i == j -> project w ss
-      (VPack _ _ w, SPack) -> project w ss
-      (VSome w, SSome) -> project w ss
+      (_, SField i _) -> tupleField v i >>= (\w -> project w ss)
+      (SV (SInj i _ w), SInjV j _) | i == j -> project (SV w) ss
+      (RV (RInj i _ w), SInjV j _) | i == j -> project (RV w) ss
+      (SV (Pack _ _ w), SPack) -> project (SV w) ss
+      (SV (Some w), SSome) -> project (SV w) ss
       _ -> Nothing
 
 -- the known value of a variable: the descendant of the known value of the longest prefix of its path
-valueAt :: M.Map Path VVal -> Path -> Maybe VVal
-valueAt vals (Path x ss)
-  = case [w | k <- [length ss, length ss - 1 .. 0], Just v <- [M.lookup (Path x (take k ss)) vals], Just w <- [project v (drop k ss)]] of
-      (w:_) -> Just w
-      [] -> Nothing
+valueAt :: M.Map Path Val -> Subst
+valueAt = lookupPrefix project
+
+renaming :: M.Map Path Path -> Subst
+renaming = lookupPrefix (\y ss -> Just (Rename (foldl child y ss)))
+
+lookupPrefix :: (a -> [Step] -> Maybe b) -> M.Map Path a -> Path -> Maybe b
+lookupPrefix descend vals (Path x ss)
+  = listToMaybe [w | k <- [length ss, length ss - 1 .. 0],
+                     Just v <- [M.lookup (Path x (take k ss)) vals],
+                     Just w <- [descend v (drop k ss)]]
 
 -- values that are not null
 
@@ -387,34 +403,10 @@ substTypesA sub val
       OpenCon c ts vs -> OpenCon c (map (subst sub) ts) (map (substTypesV sub) vs)
       _               -> mapA id (substTypesA sub) (substTypesParts sub) val
 
-varOf :: VVal -> Path
-varOf (Var y) = y
-varOf v       = error ("Lidar.Passes.Common.varOf: not a variable: " ++ show v)
-
--- substitution of unboxed values (their free variables must not be bound in the scope).
--- A substitution at a named operand must itself be a variable; use a let for other values.
-replaceA :: M.Map Path VVal -> AVal -> AVal
-replaceA = substA . valueAt
-
-replaceV :: M.Map Path VVal -> VVal -> VVal
-replaceV = substV . valueAt
-
-replaceVType :: M.Map Path VVal -> VType -> VType
-replaceVType = substVType . valueAt
-
-replaceContents :: M.Map Path VVal -> Contents -> Contents
-replaceContents = substContents . valueAt
-
-replaceAType :: M.Map Path VVal -> AType -> AType
-replaceAType = substAType . valueAt
-
-replaceE :: M.Map Path VVal -> VExpr -> VExpr
-replaceE sub expr
-  | M.null sub = expr
-  | otherwise = substE (valueAt sub) expr
-
--- substitution by a function from variables to their values (binders shadow it)
-type Subst = Path -> Maybe VVal
+-- Substituted values must be free of variables bound in the scope.
+replaceE :: M.Map Path Val -> VExpr -> VExpr
+replaceE vals | M.null vals = id
+              | otherwise = substE (valueAt vals)
 
 -- the substitution without the binders of a scope
 hide :: [Path] -> Subst -> Subst
@@ -449,19 +441,29 @@ substAWith renameRoot recur scope sub val
 substV :: Subst -> VVal -> VVal
 substV sub val = mapV (substVWith id substEIn (scopeFor sub (fvV val)) sub) val
 
--- Paths in a substitution carry no sort. A renaming keeps the occurrence's
--- sort, while a replacement must have that sort already.
+-- Paths carry no sort, so only at a variable occurrence can we check that
+-- the pass supplied a replacement of the right sort.
 substVars :: Subst -> Visit Identity -> Visit Identity
 substVars sub rest = Visit goS goR
   where
-    goS (SVar x) = pure (replace SVar scanValue x)
+    goS (SVar x) = pure $ case sub x of
+      Nothing -> SVar x
+      Just (Rename y) -> SVar y
+      Just (Replace (SV s)) -> s
+      Just (Replace (RV r)) -> fromMaybe (mismatch x "scan" (RV r)) (scanUnits r)
     goS v = visitS rest v
-    goR (RVar x) = pure (replace RVar rawValue x)
+    goR (RVar x) = pure $ case sub x of
+      Nothing -> RVar x
+      Just (Rename y) -> RVar y
+      Just (Replace (RV r)) -> r
+      Just (Replace v) -> mismatch x "raw" v
     goR v = visitR rest v
-    replace var part x = case sub x of
-      Just (Var y) -> var y
-      Just w -> part w
-      Nothing -> var x
+    -- A raw field or payload made entirely of units has a scan binder (rawV).
+    scanUnits RUnit = Just SUnit
+    scanUnits (RTuple rs) = STuple <$> traverse scanUnits rs
+    scanUnits _ = Nothing
+    mismatch x sort v =
+      error ("Lidar.Passes.Common.substVars: expected " ++ sort ++ " at " ++ show x ++ ", got " ++ show v)
 
 substVWith :: (Path -> Path) -> SubstExpr -> Scope -> Subst -> Visit Identity
 substVWith renameRoot recur scope sub = go
@@ -496,7 +498,10 @@ substAType sub a = case substVType sub (scanV (SPtr a)) of
                      _ -> a
 
 substName :: Subst -> Path -> Path
-substName sub x = maybe x varOf (sub x)
+substName sub x = case sub x of
+  Nothing -> x
+  Just (Rename y) -> y
+  Just (Replace v) -> error ("Lidar.Passes.Common.substName: not a variable: " ++ show v)
 
 -- The variables in scope, and the witnesses that each unpacked payload among them was unpacked
 -- with. A default path includes its excluded tags. A scope built from the variables of a context
@@ -572,7 +577,11 @@ scopeFor sub xs = Scope (substFree sub xs) M.empty
 
 -- the free variables after substitution, of an expression with the given ones
 substFree :: Subst -> S.Set Path -> S.Set Path
-substFree sub = S.unions . map (\x -> maybe (S.singleton x) fvV (sub x)) . S.toList
+substFree sub = S.unions . map (\x -> maybe (S.singleton x) replacementFree (sub x)) . S.toList
+
+replacementFree :: Replacement -> S.Set Path
+replacementFree (Rename y) = S.singleton y
+replacementFree (Replace v) = fvV (whole v)
 
 -- Substitution rebuilds destructuring binders along with their scrutinee. This
 -- preserves path names while doing the substitution's existing traversal; it is
@@ -624,7 +633,7 @@ substStepWith renameRoot recur scope sub expr
 -- Extend a substitution with the (possibly renamed) binders of a scope.
 bindSub :: [(Path,Path)] -> Subst -> Subst
 bindSub bs sub p = case [(x,y) | (x,y) <- bs, p `within` x] of
-  ((x,y):_) -> project (scanVar y) (stepsFrom x p)
+  ((x,y):_) -> Just (Rename (foldl child y (stepsFrom x p)))
   [] -> sub p
 
 -- Copy an expression without duplicating its root binders. Free variables keep
@@ -635,22 +644,23 @@ cloneE fresh expr = do
   ys <- mapM (const fresh) xs
   let ren = M.fromList (zip xs ys)
       renameRoot x = M.findWithDefault x x ren
-      sub = valueAt (M.map scanVar ren)
+      sub = renaming ren
       go = substStepWith renameRoot go
   return (if null xs then expr else go (scopeFor sub (fvE expr)) sub expr)
 
 -- renaming includes boxed operands as well as unboxed variables
 renameA :: M.Map Path Path -> AVal -> AVal
-renameA = replaceA . M.map scanVar
+renameA = substA . renaming
 
 renameV :: M.Map Path Path -> Visit Identity
 renameV ren = Visit (\s -> visitS (go (scanVal s)) s) (\r -> visitR (go (rawVal r)) r)
   where
-    sub = valueAt (M.map scanVar ren)
+    sub = renaming ren
     go v = substVWith id substEIn (scopeFor sub (fvV v)) sub
 
 renameE :: M.Map Path Path -> VExpr -> VExpr
-renameE = replaceE . M.map scanVar
+renameE ren | M.null ren = id
+            | otherwise = substE (renaming ren)
 
 -- rename a variable and its descendants, also where they are bound
 renamePath :: Path -> Path -> VExpr -> VExpr

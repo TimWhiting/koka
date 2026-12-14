@@ -70,7 +70,7 @@ import Data.Maybe( fromMaybe, isJust )
 import Lidar.Name( Name )
 import Lidar.Syntax
 import Lidar.Traversal( child, descendAll, descendE, fvE, fvFrom, fvV, hasRegion, jumpArgs, lamsV, stepsFrom, subexprs, usedIn, within, visitV )
-import Lidar.Passes.Common( mapAll, NameSupply, SubstExpr, bindSub, cloneE, defGamma, defResult, defScope, descendTyped, freshFor, freshNameFrom, lamsTyped, nonNull, perBody, project, scopeOf, someVal, substEIn, substJump, substJumpM, substName, substStep, subTypes, substTypesE, valueAt, withoutNull, withSubexprs )
+import Lidar.Passes.Common( mapAll, NameSupply, SubstExpr, Replacement(..), lookupPrefix, renaming, tupleField, bindSub, cloneE, defGamma, defResult, defScope, descendTyped, freshFor, freshNameFrom, lamsTyped, nonNull, perBody, project, scopeOf, someVal, substEIn, substJump, substJumpM, substName, substStep, subTypes, substTypesE, valueAt, withoutNull, withSubexprs )
 import Lidar.Types( Types(..) )
 import Lidar.Env( Env, M, envOf, evalM )
 import Lidar.Query( Gamma )
@@ -139,20 +139,25 @@ returns expr
 
 -- The alternative of a destructuring (under dereferences, unfolds and projections) that the
 -- known values select, if it does not use its binder.
-selected :: M.Map Path VVal -> VExpr -> Maybe VExpr
+selected :: M.Map Path Val -> VExpr -> Maybe VExpr
 selected known expr
   = case expr of
       Deref v x e -> ifUsed x (Deref v x) <$> selected (shadow [x] known) e
       Unfold v x e -> ifUsed x (Unfold v x) <$> selected (shadow [x] known) e
-      Proj v i x e -> ifUsed x (Proj v i x) <$> selected (field (whole v) i x (shadow [x] known)) e
+      Proj v i x e -> ifUsed x (Proj v i x) <$> selected (field v i x (shadow [x] known)) e
       _ -> case decided known expr of
              Just (x,e) | not (used x e) -> Just e
              _ -> Nothing
   where
     -- with the known value of `x`, the field `i` of `v`
-    field v i x vals = case (case v of { Var z -> valueAt vals z; _ -> Just v }) of
-                         Just (Tuple ws) | i < length ws -> M.insert x (ws !! i) vals
-                         _ -> vals
+    field v i x vals = case knownValue vals v >>= (\w -> tupleField w i) of
+      Just w -> M.insert x w vals
+      Nothing -> vals
+
+knownValue :: M.Map Path Val -> Val -> Maybe Val
+knownValue vals (PartVar x) = do Replace v <- valueAt vals x
+                                 return v
+knownValue _ v = Just v
 
 copyE :: SubstExpr
 copyE scope sub expr
@@ -162,7 +167,7 @@ copyE scope sub expr
       _ -> inlineApply (substStep copyE scope sub expr)
   where
     copied (z,v) = case v of
-                     Var y -> Just (z,y)
+                     PartVar y -> Just (z,y)
                      _ -> Nothing
 
 -- Copy propagation exposes let-bound adapters that elaboration cannot fuse.
@@ -207,7 +212,7 @@ restsE env g expr
     inRest r tags excluded alts def
       | Just{} <- def', any (`notElem` selected) excluded = Nothing
       | otherwise = case (alts', def') of
-          ([], Just (d,e)) -> Just (retarget (valueAt (M.singleton d (scanVar r))) e)
+          ([], Just (d,e)) -> Just (retarget (renaming (M.singleton d r)) e)
           ([], Nothing)   -> Nothing
           _               -> Just (retarget (const Nothing) (CaseA r alts' def'))
       where
@@ -250,7 +255,7 @@ nonNullE = nonNull . mapAll (const nonNullE)
 -- cases of known values
 
 -- The result comes with its free variables, which `knownE` keeps as it rebuilds (`fvFrom`).
-knownE :: M.Map Path VVal -> VExpr -> (VExpr, S.Set Path)
+knownE :: M.Map Path Val -> VExpr -> (VExpr, S.Set Path)
 knownE known expr
   = case expr of
       Let x t e1 e2
@@ -289,11 +294,11 @@ keepIfUsed :: [Path] -> (VExpr -> VExpr) -> [S.Set Path] -> (VExpr, S.Set Path) 
 keepIfUsed xs wrap fvs r@(e,fv) = if any (`usedIn` fv) xs then rebuilt (fvs ++ [fv]) (wrap e) else r
 
 -- the alternative of a destructuring of a known value, with its binder
-decided :: M.Map Path VVal -> VExpr -> Maybe (Path,VExpr)
+decided :: M.Map Path Val -> VExpr -> Maybe (Path,VExpr)
 decided known expr
   = case expr of
       CaseV v alts
-        | Just (Inj i _ _) <- case whole v of { Var x -> valueAt known x; _ -> Just (whole v) }
+        | Just (Inj i _ _) <- whole <$> knownValue known v
         -> alt i alts Nothing
       CaseA v alts def
         | Just (InjA i _ _) <- knownAt known v
@@ -305,9 +310,9 @@ decided known expr
         | Just (InjLazy d _ _) <- knownAt known v
         -> Just (if d == Whnf then (x,e1) else (y,e2))
       IsNull v n (x,e)
-        -> case case scanVal v of { Var y -> valueAt known y; _ -> Just (scanVal v) } of
-             Just (VSome _) -> Just (x,e)
-             Just (VNull _) -> Just (x,n)
+        -> case knownValue known (SV v) of
+             Just (SV (Some _)) -> Just (x,e)
+             Just (SV (Null _)) -> Just (x,n)
              _ -> Nothing
       _ -> Nothing
   where
@@ -323,14 +328,11 @@ used :: Path -> VExpr -> Bool
 used x e = usedIn x (fvE e)
 
 -- the known boxed value at a path that passes through a pointer of a known value
-knownAt :: M.Map Path VVal -> Path -> Maybe AVal
-knownAt known (Path x ss)
-  = case [a | k <- [length ss, length ss - 1 .. 0], Just v <- [M.lookup (Path x (take k ss)) known], Just a <- [inside v (drop k ss)]] of
-      (a:_) -> Just a
-      [] -> Nothing
+knownAt :: M.Map Path Val -> Path -> Maybe AVal
+knownAt = lookupPrefix inside
   where
     inside v steps = case break (== SDeref) steps of
-                       (vs,SDeref:as) | Just (VPtr _ a) <- project v vs -> insideA a as
+                       (vs,SDeref:as) | Just (Replace (SV (Ptr _ a))) <- project v vs -> insideA a as
                        _ -> Nothing
     insideA a steps
       = case (a,steps) of

@@ -225,7 +225,8 @@ mutual ds
       where
         p = points !! i
         args = defArgs (ds !! i)
-        direct = concat [bindParts x t (bindVal (bindAt t z) t) | ((x,_,t),z) <- zip (filter (not . packs) args) zs]
+        direct = [(y,whole v) | ((x,_,t),z) <- zip (filter (not . packs) args) zs,
+                                (y,v) <- bindParts x t (bindVal (bindAt t z) t)]
         env = M.fromList (bindings ++ direct)
         restore x t
           | Just v <- M.lookup x env = v

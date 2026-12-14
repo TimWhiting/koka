@@ -37,14 +37,16 @@ import qualified Data.Map as M
 import qualified Data.Set as S
 import Data.Monoid( Any(..) )
 import Data.Functor.Const( Const(..) )
+import Data.Functor.Identity( runIdentity )
+import Data.Maybe( fromMaybe )
 import Lidar.Syntax
-import Lidar.Traversal( Visit(..), bindersE, descendA, descendAll, descendE, fvV, lamsV, mapV, scrutVar, subexprs, visitV, descendS, descendR )
-import Lidar.Passes.Common( mapAll, belowAny, borrowedOf, letGlobs, defGamma, descendTyped, defScope, perBody, project, substEIn, substVars, substVType, trivialTy, valueAt )
+import Lidar.Traversal( Visit(..), bindersE, descendA, descendAll, descendE, fvV, lamsV, visitVal, child, scrutVar, subexprs, visitV, descendS, descendR )
+import Lidar.Passes.Common( mapAll, belowAny, borrowedOf, letGlobs, defGamma, descendTyped, defScope, perBody, Replacement(..), Subst, replacementFree, substEIn, substVars, substVType, trivialTy, valueAt )
 import Lidar.Env( Env, envOf, M, ask, evalM, liftE, local )
 import Lidar.Query( Gamma, inferVar, lamGamma )
 
 -- the structural values bound by lets
-type Values = M.Map Path VVal
+type Values = M.Map Path Val
 
 inlineValuesProgram :: Program -> (Program,[String])
 inlineValuesProgram prog
@@ -64,13 +66,13 @@ inlineDef env def
     allVals = M.map snd (M.filter canInline (M.withoutKeys bindings tested))
     -- A join captures each owner once. Substituting a borrowed parameter for
     -- its owned copy can make a drop of the copy consume the borrowed capture.
-    canInline (t,v) = trivialTy env t || not (any (belowAny borrowed) (fvV v))
+    canInline (t,v) = trivialTy env t || not (any (belowAny borrowed) (fvV (whole v)))
     borrowed = borrowedIn (defBody def) <> case def of
                  DefFun{ defArgs = ps } -> borrowedOf ps
                  DefVal{} -> S.empty
     -- A dereference or cast of a variable binds a child of its operand path.
     -- Keep that path when substituting a literal would require a fresh root.
-    kept = S.fromList [root n | x@(Path n _) <- S.toList scruts, Just v <- [known allVals x], not (variable v)]
+    kept = S.fromList [root n | x@(Path n _) <- S.toList scruts, Just (Replace _) <- [known allVals x]]
     -- Taking a box removes its path from scope. Keep separate roots when inlining
     -- would give another binder that same path: it may still be used after the take,
     -- including as a capture of a join reached from the unique branch.
@@ -79,15 +81,15 @@ inlineDef env def
 
     separate | S.null taken || M.null allVals = S.empty
              | otherwise = S.fromList [root n | xs <- M.elems aliases, S.size xs > 1, Path n _ <- S.toList xs]
-    candidates = M.filter (not . any (belowAny globs) . fvV) (M.withoutKeys allVals (S.union kept separate))
+    candidates = M.filter (not . any (belowAny globs) . fvV . whole) (M.withoutKeys allVals (S.union kept separate))
     globs = letGlobs (defBody def)
     -- Only a let that owns references needs a distinct root for case accounting.
     counted = M.keysSet (M.filter (not . trivialTy env . fst) bindings)
     -- Retaining a structural let can leave a path named that previously resolved
     -- to a constructor. Check the remaining substitutions against those names.
-    vals = whole (protectCases candidates)
+    vals = complete (protectCases candidates)
     -- a `let` goes away only with all of its parts
-    whole vs = M.withoutKeys vs (S.fromList [y | ys <- letParts (defBody def), any (`M.notMember` vs) ys, y <- ys])
+    complete vs = M.withoutKeys vs (S.fromList [y | ys <- letParts (defBody def), any (`M.notMember` vs) ys, y <- ys])
     protectCases vs
       | S.null keep = vs
       | otherwise = protectCases (M.withoutKeys vs keep)
@@ -97,8 +99,6 @@ inlineDef env def
              | otherwise = caseOwners vs (defBody def) `S.intersection` owning
     sub = known vals
     body = substEIn (defScope def) sub (inlineE vals (defBody def))
-    variable (Var _) = True
-    variable _ = False
 
 -- The borrowed parameters of join points and closures in an expression.
 borrowedIn :: VExpr -> S.Set Path
@@ -111,15 +111,17 @@ borrowedIn expr = here <> getConst (descendE pure (lamsV lam) (\_ e -> Const (bo
              _ -> S.empty
 
 -- the value of a variable, in terms of variables that are not inlined
-known :: Values -> Path -> Maybe VVal
-known vals x = mapV resolve <$> valueAt vals x
+known :: Values -> Subst
+known vals x = resolve <$> valueAt vals x
   where
-    resolve = substVars (known vals) (Visit (descendS pure resolve) (descendR resolve))
+    resolve (Rename y) = fromMaybe (Rename y) (known vals y)
+    resolve (Replace v) = Replace (runIdentity (visitVal parts v))
+    parts = substVars (known vals) (Visit (descendS pure parts) (descendR parts))
 
 -- The path a variable will have if it stays a variable after substitution.
 resolved :: Values -> Path -> Path
 resolved vals x = case known vals x of
-                    Just (Var y) -> y
+                    Just (Rename y) -> y
                     _ -> x
 
 structural :: VVal -> Bool
@@ -134,7 +136,7 @@ structural v
       Small _ -> True
       _ -> False
 
-valuesE :: VExpr -> (M.Map Path (Ty,VVal),S.Set Path,S.Set Path,S.Set Path)
+valuesE :: VExpr -> (M.Map Path (Ty,Val),S.Set Path,S.Set Path,S.Set Path)
 valuesE expr = here <> getConst (descendAll (\_ e -> Const (valuesE e)) expr)
   where
     here = case expr of
@@ -149,7 +151,7 @@ valuesE expr = here <> getConst (descendAll (\_ e -> Const (valuesE e)) expr)
              _ -> mempty
 
 -- the parts of a `let` of a structural value, with their types and values
-structuralParts :: Bind -> VType -> VVal -> [(Path,(Ty,VVal))]
+structuralParts :: Bind -> VType -> VVal -> [(Path,(Ty,Val))]
 structuralParts x t v = [(y,(ty,u)) | (y,u) <- bindParts x t v, Just ty <- [lookup y (bindTys x t)]]
 
 -- the variables of the parts of each `let` of a structural value
@@ -171,7 +173,7 @@ caseOwners vals = snd . visit S.empty M.empty
     -- The trivial arm can also discard a use of a different copy if that
     -- copy is substituted into the scrutinee's reference count.
     copies = M.fromListWith S.union
-               [(m,S.singleton x) | x <- M.keys vals, Just v <- [known vals x], Path m _ <- S.toList (fvV v)]
+               [(m,S.singleton x) | x <- M.keys vals, Just v <- [known vals x], Path m _ <- S.toList (replacementFree v)]
 
     visit joins active expr
       | Just x@(Path n _) <- scrutVar expr, _:_:_ <- subexprs expr
@@ -198,12 +200,12 @@ inlineE :: Values -> VExpr -> VExpr
 inlineE vals expr
   = case expr of
       Let x t (Ret v) e | structural v, all ((`M.member` vals) . fst) (bindParts x t v) -> inlineE vals e
-      Proj (PartVar z) _ _ e | Just Tuple{} <- known vals z -> inlineE vals e
-      CaseV (PartVar z) alts | Just (Inj i _ _) <- known vals z, (e:_) <- [e | (j,_,e) <- alts, j == i] -> inlineE vals e
+      Proj (PartVar z) _ _ e | Just (Replace v) <- known vals z, Tuple{} <- whole v -> inlineE vals e
+      CaseV (PartVar z) alts | Just (Replace v) <- known vals z, Inj i _ _ <- whole v, (e:_) <- [e | (j,_,e) <- alts, j == i] -> inlineE vals e
       _ -> mapAll (\_ -> inlineE vals) expr
 
 -- The enum facts are local to a branch, unlike the structural lets above.
-type Reuse = M (Env,Gamma,Values) ()
+type Reuse = M (Env,Gamma,M.Map Path VVal) ()
 
 -- In an alternative of a case on an enum, the enum is known.
 reuseE :: VExpr -> Reuse VExpr
@@ -237,10 +239,12 @@ reuseA val
 
 -- Prefer the old field's variable only where the branch proves it equals the new constant.
 -- Description names may be out of scope, and must not become runtime uses.
-restore :: Gamma -> Values -> VVal -> VVal -> VVal
+restore :: Gamma -> M.Map Path VVal -> VVal -> VVal -> VVal
 restore g facts old new
   | Var x <- old, Just (R r) <- M.lookup x g, enumType r, M.lookup x facts == Just new
   = rawVar x
-  | Tuple ws <- new, Just xs <- mapM (\i -> project old [SField i (posField i)]) [0 .. length ws - 1]
+  | Tuple ws <- new, Var x <- old
+  = Tuple [restore g facts (renameVar old (child x (SField i (posField i)))) w | (i,w) <- zip [0..] ws]
+  | Tuple ws <- new, Tuple xs <- old, length xs >= length ws
   = Tuple (zipWith (restore g facts) xs ws)
   | otherwise = new

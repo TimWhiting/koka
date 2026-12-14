@@ -208,7 +208,7 @@ rewrite u expr
       CtxCopy v | uniq u (scanVal v) -> pure (Ret (scanVal v))
       -- Rewrite with the facts about x before substituting v: a dup of x may
       -- have demoted it even though v was unique at the copy.
-      Let x _ (CtxCopy v) e | uniq u (scanVal v) -> replaceE (M.singleton (bindScan x) (scanVal v)) <$> rewrite u e
+      Let x _ (CtxCopy v) e | uniq u (scanVal v) -> replaceE (M.singleton (bindScan x) (SV v)) <$> rewrite u e
       _ -> descendE pure keep (\_ e -> rewrite u e) expr
   where
     params ps = [(x,if S.member (bindScan x) u then Unique else m,t) | (x,m,t) <- ps]

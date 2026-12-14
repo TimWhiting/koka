@@ -45,7 +45,7 @@ import Lidar.Types( scanPart, Sub, Types(subst) )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Traversal( Visit(..), toBinds, child, descendA, descendB, lastCast, pathOf, scrutVar, visitV, visitS, descendS, descendR, keep )
-import Lidar.Passes.Common( mapAnnotations, replaceAType, replaceContents, replaceVType, substTypesV )
+import Lidar.Passes.Common( mapAnnotations, Subst, renaming, substAType, substContents, substVType, substTypesV )
 
 -- the new names of the variables in scope, and the new names in scope (also of variables whose
 -- name an inner binder shadows)
@@ -109,13 +109,13 @@ renDef global def
               let ren = bindRen (zip (paramPaths args) xs) noRen
                   sub = described global ren
               body' <- renE global ren body
-              return def{ defArgs = [(x',m,replaceVType sub t) | (x',(_,m,t)) <- zip (toBinds xs) args], defRes = replaceVType sub res, defBody = body' }
+              return def{ defArgs = [(x',m,substVType sub t) | (x',(_,m,t)) <- zip (toBinds xs) args], defRes = substVType sub res, defBody = body' }
       DefVal x tvs ini t body
-        -> DefVal x tvs ini (replaceVType (described global noRen) t) <$> renE global noRen body
+        -> DefVal x tvs ini (substVType (described global noRen) t) <$> renE global noRen body
 
 -- the substitution for descriptions: the variables in scope, and the others by their binders
-described :: Global -> Ren -> M.Map Path VVal
-described global ren = M.map scanVar (M.union (renNames ren) global)
+described :: Global -> Ren -> Subst
+described global ren = renaming (M.union (renNames ren) global)
 
 look :: Ren -> Path -> Path
 look ren x = M.findWithDefault x x (renNames ren)
@@ -168,10 +168,10 @@ renE global ren expr
       (ws,inner) <- bindTypes ren tvs
       xs <- mapM bindRoot (paramPaths ps)
       let inner' = bindRen (zip (paramPaths ps) xs) inner
-          qs = [(y,m,replaceVType sub (renameType inner t)) | (y,(_,m,t)) <- zip (toBinds xs) ps]
+          qs = [(y,m,substVType sub (renameType inner t)) | (y,(_,m,t)) <- zip (toBinds xs) ps]
       JoinDef j ws qs <$> renE global inner' b
-    tyV = replaceVType sub . renameType ren
-    tyA = replaceAType sub . renameType ren
+    tyV = substVType sub . renameType ren
+    tyA = substAType sub . renameType ren
     inScope = renScope ren
     -- an alternative whose binders are in scope
     known
@@ -224,16 +224,16 @@ renV global ren = go
     goS (SVar x) = pure (SVar (look ren x))
     goS v = descendS (renA global ren) go (mapAnnotations tyS tyA contents v)
     sub = described global ren
-    contents (Contents k p t) = replaceContents sub (Contents k (fmap (substTypesV (renTypes ren)) p) (renameType ren t))
-    tyS = scanPart . replaceVType sub . scanV . renameType ren
-    tyA = replaceAType sub . renameType ren
+    contents (Contents k p t) = substContents sub (Contents k (fmap (substTypesV (renTypes ren)) p) (renameType ren t))
+    tyS = scanPart . substVType sub . scanV . renameType ren
+    tyA = substAType sub . renameType ren
 
 renA :: Global -> Ren -> AVal -> R AVal
 renA global ren val
   = case val of
       Lam ps r e -> do xs <- mapM bindRoot (paramPaths ps)
                        let ren' = bindRen (zip (paramPaths ps) xs) ren
-                           tyV = replaceVType (described global ren') . renameType ren
+                           tyV = substVType (described global ren') . renameType ren
                        Lam [(x',m,tyV t) | (x',(_,m,t)) <- zip (toBinds xs) ps] (tyV r) <$> renE global ren' e
       InjA i a v -> InjA i (tyA a) <$> renA global ren v
       InjLazy d a v -> InjLazy d (tyA a) <$> renA global ren v
@@ -241,4 +241,4 @@ renA global ren val
       OpenCon c ts vs -> OpenCon c (map tyA ts) <$> mapM (visitV (renV global ren)) vs
       _ -> descendA (pure . look ren) (renA global ren) (renV global ren) val
   where
-    tyA = replaceAType (described global ren) . renameType ren
+    tyA = substAType (described global ren) . renameType ren
