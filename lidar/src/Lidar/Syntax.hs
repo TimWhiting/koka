@@ -5,6 +5,7 @@
 -- terms of the Apache License, Version 2.0. A copy of the License can be
 -- found in the LICENSE file at the root of this distribution.
 -----------------------------------------------------------------------------
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 
 {- The typed intermediate language.
@@ -220,9 +221,9 @@ data Side = Whnf | Delay
 --   types, and sums, products, existentials and named types of trivial types.
 -- - Every unboxed type is a pair ⟨S | R⟩ of a *scan type* S (pointers, linear resources, and
 --   sums and products of them) and a *raw type* R (raw values, enumerations, and sums and
---   products of them). A part that is 𝟙 is left out: `VScan S` is ⟨S | 𝟙⟩, `VRaw R` is
---   ⟨𝟙 | R⟩, and `VPair S R` has both parts (`pairV`). A tree of units is spelled as a scan
---   type (`rawV`). The pair is the only form that mixes the sorts: the fields of a product
+--   products of them). A part that is 𝟙 is the empty product of its sort. The patterns
+--   `VScan S` match ⟨S | 𝟙⟩, `VRaw R` ⟨𝟙 | R⟩, and `VPair S R` a pair of two parts that are
+--   not 𝟙 (`pairV`). A tree of units is spelled as a scan type (`rawV`). The pair is the only form that mixes the sorts: the fields of a product
 --   and the alternatives of a sum all have the sort of the product or sum. Its parts are its
 --   fields 0 (`scan`) and 1 (`raw`), and it is laid out with the scan part first.
 -- - Scan sums have a boxed tag and raw sums have a raw tag. A scan sum has at least one
@@ -246,10 +247,32 @@ data Side = Whnf | Delay
 -- - `World` is the world token (see "The world token" above), with the layout of `𝟙`. Like a
 --   cell, it is linear, but it may be a field of a product.
 -- - Existentials bind type variables of the scan part only, as raw types have none.
-data VType = VScan SType                -- ⟨S | 𝟙⟩
-           | VRaw RType                 -- ⟨𝟙 | R⟩
-           | VPair SType RType          -- ⟨S | R⟩, both parts present
+data VType = VType SType RType         -- ⟨S | R⟩
            deriving (Eq,Ord,Show)
+
+-- ⟨S | 𝟙⟩
+pattern VScan :: SType -> VType
+pattern VScan s = VType s (RProd [])
+
+-- ⟨𝟙 | R⟩, with R not 𝟙
+pattern VRaw :: RType -> VType
+pattern VRaw r <- VType (SProd []) (nonUnitR -> Just r) where
+  VRaw r = VType unitS r
+
+-- ⟨S | R⟩, with neither part 𝟙
+pattern VPair :: SType -> RType -> VType
+pattern VPair s r <- VType (nonUnitS -> Just s) (nonUnitR -> Just r) where
+  VPair s r = VType s r
+
+{-# COMPLETE VScan, VRaw, VPair #-}
+
+nonUnitS :: SType -> Maybe SType
+nonUnitS (SProd []) = Nothing
+nonUnitS s = Just s
+
+nonUnitR :: RType -> Maybe RType
+nonUnitR (RProd []) = Nothing
+nonUnitR r = Just r
 
 data SType = SPtr AType                 -- A*
            | SProd [(Field,SType)]      -- ⊗ᵢ fᵢ: Sᵢ; 𝟙 is the empty product
@@ -273,6 +296,9 @@ unitV = VScan unitS
 
 unitS :: SType
 unitS = SProd []
+
+unitR :: RType
+unitR = RProd []
 
 -- ⟨𝟙 | R⟩, spelled as a scan type if R is a tree of units
 rawV :: RType -> VType

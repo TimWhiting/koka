@@ -27,17 +27,15 @@ checkProgram :: Program -> [String]
 checkProgram prog
   = checkParts prog ++ [show (defName d) ++ ": " ++ err | d <- progDefs prog, Left err <- [checkPaths d >> checkTypeVars d >> checkDef (envOf prog) d]]
 
--- Types are in their canonical form (see `VType`): only mixed pairs have part projections, so
--- a unit part is omitted, a tree of units is a scan type, and a sum of units is a raw
--- enumeration. This holds in signatures without a definition as well.
+-- Types are in their canonical form (see `VType`): the raw part has a raw leaf or is 𝟙, as a
+-- tree of units is a scan type, and a sum of units is a raw enumeration. This holds in
+-- signatures without a definition as well.
 checkParts :: Program -> [String]
 checkParts prog = S.toList (S.fromList (concatMap check (concatMap subtypes (programTypes prog))))
   where
-    check t = case t of
-      VPair s r | s == SProd [] || r == RProd [] -> ["pair with an empty part: " ++ ppr t]
-      VRaw r | rawV r /= t -> ["raw type without raw leaves: " ++ ppr t]
-      VScan (SSum ts) | all ((== Unit) . sortOf . VScan . snd) ts -> ["scan sum of units: " ++ ppr t]
-      _ -> []
+    check t@(VType s r)
+      = ["raw part without raw leaves: " ++ ppr t | r /= unitR, rawV r /= VRaw r]
+     ++ ["scan sum of units: " ++ ppr t | SSum ts <- [s], all ((== Unit) . sortOf . VScan . snd) ts]
 
 -- a type and the types in it, also under pointers and in function types
 subtypes :: VType -> [VType]
