@@ -276,13 +276,22 @@ prettyAVal pp val
 
 prettyVal :: PP ann -> VVal -> Doc ann
 prettyVal pp val
+  -- With only unit operands the parser defaults to scan. Put the value
+  -- explicitly on the raw side of a pair so enclosing values see its sort.
+  | VVal SUnit (RInj _ _ RUnit) <- val = raw
+  | VVal SUnit (RTuple vs) <- val, all (== RUnit) vs = raw
+  | otherwise = prettyPart pp val
+  where raw = prettyPair "()" (prettyPart pp val)
+
+prettyPart :: PP ann -> VVal -> Doc ann
+prettyPart pp val
   = case val of
       Var x      -> pp x
       UnitV      -> "()"
       Small (LitSmallInt i) -> viaShow i
       Lit l      -> prettyLit l
       Inj i _ v  -> "inj" <> pretty i <+> atomVal pp v
-      Pair s r   -> prettyPair (prettyVal pp s) (prettyVal pp r)
+      Pair s r   -> prettyPair (prettyPart pp s) (prettyPart pp r)
       Tuple [v]  -> parens (prettyVal pp v <> comma)   -- not a value in parentheses
       Tuple vs   -> parens (commaSep (map (prettyVal pp) vs))
       VPtr _ (Constant c) -> prettyConstant c   -- the bare literal (`Parse.litValP`)
