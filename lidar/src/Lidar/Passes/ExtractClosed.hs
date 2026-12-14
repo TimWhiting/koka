@@ -175,7 +175,7 @@ callThenDrops e
     drops r rest = case rest of
                      Ret (Var r') | r' == r -> Just []
                      Drop z e' -> (z:) <$> drops r e'
-                     Deref (Var z) y (Drop y' e') | y == y' -> (z:) <$> drops r e'
+                     Deref (SVar z) y (Drop y' e') | y == y' -> (z:) <$> drops r e'
                      _ -> Nothing
 
 -- the globals that closed values may read: the extractable ones outside the recursive group
@@ -192,10 +192,10 @@ closedV bound v = cv v && null (tvarsV S.empty v)
                Var x -> S.member x bound
                Lit (LitFloat _) -> False
                Lit (LitFloat32 _) -> False
-               Hole -> False
-               Context _ _ -> False
-               NoReuse _ _ -> False
-               Null _ -> False
+               VHole -> False
+               VContext _ _ -> False
+               VNoReuse _ _ -> False
+               VNull _ -> False
                _ -> getAll (getConst (descendV (Const . All . ca) (Const . All . cv) val))
     ca a = case a of
              Lam{} -> fvA a `S.isSubsetOf` bound
@@ -211,7 +211,7 @@ depsOf gs x = let (_,b,_) = gs M.! x in S.toList (S.unions (map fvV (bindVals b)
 -- A closed let is a candidate for extraction if it allocates and has a pointer type without
 -- type variables, as have the lets it is built from.
 candidate :: Grounds -> Path -> Bool
-candidate gs x = isPtr (fst3 (gs M.! x)) && closedTypes gs [x] && allocates gs (Var x)
+candidate gs x = isPtr (fst3 (gs M.! x)) && closedTypes gs [x] && allocates gs (scanVar x)
 
 closedTypes :: Grounds -> [Path] -> Bool
 closedTypes gs xs = all (\y -> null (ftv (fst3 (gs M.! y)))) (S.toList (reach gs xs))
@@ -234,7 +234,7 @@ allocates gs val
                  Just (_,GCall{},_) -> True
                  Just (_,GGlob{},_) -> False
                  Nothing -> False
-      Ptr _ a -> allocatesA a
+      VPtr _ a -> allocatesA a
       _ -> getAny (getConst (descendV (Const . Any . allocatesA) (Const . Any . allocates gs) val))
   where
     allocatesA a = case a of
@@ -252,7 +252,7 @@ expand :: Grounds -> M.Map Path Name -> VVal -> Maybe VVal
 expand gs names = go
   where
     go val = case val of
-               Var x | Just g <- M.lookup x names -> Just (Var (root g))
+               Var x | Just g <- M.lookup x names -> Just (renameVar val (root g))
                      | Just (_,GValue v,_) <- M.lookup x gs -> go v
                      | otherwise -> Nothing
                _ -> descendV goA go val
@@ -263,7 +263,7 @@ expand gs names = go
     capture e x = let t = fst3 (gs M.! x)
                   in case M.lookup x names of
                        Just g -> Just (LetGlob (bindAt t x) g [] (persist x e))
-                       Nothing -> do v <- go (Var x)
+                       Nothing -> do v <- go (valAt t x)
                                      Just (Let (bindAt t x) t (Ret v) e)
 
 -- the types of the globals that closed lets stand for
@@ -283,7 +283,7 @@ letBody env gs names x
   where
     arg m v = case (m,v) of
                 (Owned,_) -> expand gs names v
-                (Borrowed,Var y) | Just g <- M.lookup y names -> Just (Var (root g))
+                (Borrowed,Var y) | Just g <- M.lookup y names -> Just (renameVar v (root g))
                 (Borrowed,_) | not (allocates gs v), Just v' <- expand gs names v, noPtr v' -> Just v'
                 (Unique,_) | not (allocates gs v), Just v' <- expand gs names v, S.null (fvV v') -> Just v'
                 _ -> Nothing
@@ -292,7 +292,7 @@ letBody env gs names x
 noPtr :: VVal -> Bool
 noPtr val
   = case val of
-      Ptr _ _ -> False
+      VPtr _ _ -> False
       _ -> getAll (getConst (descendV (const (Const (All True))) (Const . All . noPtr) val))
 
 -- The global of an extracted value with a body (from `expand`) and a type: an existing one with
@@ -345,7 +345,7 @@ extractOperands gs names body = (body',reverse ops)
               Just t | closedV (M.keysSet gs) v
                        && allocates gs v && closed v t
                      , Just v' <- expand gs names v
-                -> state (\os -> (Var (root (placeholder (length os))), (v,v',t) : os))
+                -> state (\os -> (scanVar (root (placeholder (length os))), (v,v',t) : os))
               _ -> descendV goA goV v
     goA :: AVal -> State [(VVal,VVal,VType)] AVal
     goA a = case a of
@@ -355,7 +355,7 @@ extractOperands gs names body = (body',reverse ops)
 
 operandType :: VVal -> Maybe VType
 operandType v = case v of
-                  Ptr t _ -> Just (VScan (SPtr t))
+                  VPtr t _ -> Just (VScan (SPtr t))
                   _ -> Nothing
 
 -- The closed lets that stay: those that non-closed code still uses after the extraction of its
@@ -450,7 +450,7 @@ rewrite env gs dropped kept letNames ops = go
     consumedBy x b = case b of
                        GValue v -> [v]
                        GCall g _ vs -> [v | (m,v) <- zip (paramModes env g (length vs)) vs, owning m]
-                                       ++ map Var (M.findWithDefault [] x dropped)
+                                       ++ map scanVar (M.findWithDefault [] x dropped)
                        GGlob{} -> []
     -- drop the kept lets that the removed values consumed, except the extracted ones, which
     -- are persistent
@@ -462,6 +462,6 @@ rewrite env gs dropped kept letNames ops = go
            if trivialTy env ty then return e
            else do (_,g) <- ask
                    y <- fresh
-                   Let (bindAt t y) t (Ret (Var z)) <$> dropValue (trivialTy env) fresh (scopeOf (M.keys g)) y ty e
+                   Let (bindAt t y) t (Ret (scanVar z)) <$> dropValue (trivialTy env) fresh (scopeOf (M.keys g)) y ty e
       where t = fst3 (gs M.! z)
     fresh = state (freshPathFrom "cd")

@@ -97,7 +97,7 @@ groundBody constEval sigs globals body
                 -- a cast binds its scrutinee at the target type
                 LetCast v b x e' -> do (b2,r2) <- chain e'
                                        let t = VScan (SPtr b)
-                                       Just ((bindAt t x,t,GValue v) : b2, r2)
+                                       Just ((bindAt t x,t,GValue (scanVal v)) : b2, r2)
                 Dup _ _ e' -> chain e'
                 _ -> Nothing
     -- each binding uses only the variables bound before it
@@ -114,19 +114,20 @@ groundV bound = gv
     gv val = case val of
                Var x -> S.member x bound
                UnitV -> True
+               Small _ -> True
                Lit lit -> groundLit lit
                Inj _ _ v -> gv v
                Pair s r -> gv s && gv r
                Tuple vs -> all gv vs
-               Ptr _ a -> ga a
-               Pack _ _ v -> gv v
-               TyApp v _ -> gv v
-               Up v -> gv v
-               Some v -> gv v
-               Hole -> False
-               Context _ _ -> False
-               NoReuse _ _ -> False
-               Null _ -> False
+               VPtr _ a -> ga a
+               VPack _ _ v -> gv v
+               VTyApp v _ -> gv v
+               VUp v -> gv v
+               VSome v -> gv v
+               VHole -> False
+               VContext _ _ -> False
+               VNoReuse _ _ -> False
+               VNull _ -> False
     ga a = case a of
              Fun _ -> True
              UnitA -> True
@@ -140,7 +141,6 @@ groundV bound = gv
              Lam{} -> S.null (fvA a)
              BoxAt{} -> False
     groundLit lit = case lit of
-                      LitSmallInt _ -> True
                       LitInt _ _ -> True
                       LitChar _ -> True
                       LitFloat _ -> False

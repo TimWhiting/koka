@@ -129,7 +129,7 @@ facts env js expr
                       | JoinDef j _ ps body <- ds]
               <> facts env js' e
       Let x t e1 _ -> bound (bindScan x) t e1 <> sub
-      Dup _ x _ -> demote [Var x] <> sub
+      Dup _ x _ -> demote [scanVar x] <> sub
       Call f _ vs -> demote (borrowed (paramModes env f (length vs)) vs)
       Jump j _ vs -> demote (borrowed (M.findWithDefault [] j js) vs)
       _ -> sub
@@ -169,11 +169,11 @@ uniq u val
       Inj _ _ w -> uniq u w
       Pair s _ -> uniq u s
       Tuple vs -> all (uniq u) vs
-      Pack _ _ w -> uniq u w
-      Context _ _ -> True
-      Some w -> uniq u w
-      Null _ -> True
-      Up w -> uniq u w
+      VPack _ _ w -> uniq u w
+      VContext _ _ -> True
+      VSome w -> uniq u w
+      VNull _ -> True
+      VUp w -> uniq u w
       _ -> False
 
 -- a unique result given the unique binders
@@ -203,12 +203,12 @@ rewrite u expr
           arg tvs tys (x,m,t) v
             | m == Owned, S.member (bindScan x) u, not (uniq u v)
             = do c <- state (freshPathFrom "copy")
-                 return (Let (scanBind c) (inst tvs tys t) (CtxCopy v), Var c)
+                 return (Let (scanBind c) (inst tvs tys t) (CtxCopy (scanValue v)), scanVar c)
             | otherwise = return (id,v)
-      CtxCopy v | uniq u v -> pure (Ret v)
+      CtxCopy v | uniq u (scanVal v) -> pure (Ret (scanVal v))
       -- Rewrite with the facts about x before substituting v: a dup of x may
       -- have demoted it even though v was unique at the copy.
-      Let x _ (CtxCopy v) e | uniq u v -> replaceE (M.singleton (bindScan x) v) <$> rewrite u e
+      Let x _ (CtxCopy v) e | uniq u (scanVal v) -> replaceE (M.singleton (bindScan x) (scanVal v)) <$> rewrite u e
       _ -> descendE pure pure (\_ e -> rewrite u e) expr
   where
     params ps = [(x,if S.member (bindScan x) u then Unique else m,t) | (x,m,t) <- ps]

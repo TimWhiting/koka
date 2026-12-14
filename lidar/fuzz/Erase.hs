@@ -75,7 +75,7 @@ eraseA val
       InjLazy d _ v -> InjLazy d unknownA (eraseA v)
       Box v -> Box (eraseV v)
       Constant _ -> val
-      Scalar v -> Scalar (eraseV v)
+      Scalar v -> Scalar (rawValue (eraseV (rawVal v)))
       OpenCon c ts vs -> OpenCon c (map at ts) (map eraseV vs)
       Lam ps r e -> Lam (params ps) (vt r) (eraseE e)
       BoxAt r v -> BoxAt r (eraseV v)
@@ -85,22 +85,23 @@ eraseV val
   = case val of
       Var _ -> val
       UnitV -> val
+      Small _ -> val
       Lit _ -> val
-      Inj i _ v -> Inj i unknownV (eraseV v)
+      Inj i _ v -> Inj i (if hasRaw val then VRaw (RSum []) else unknownV) (eraseV v)
       Pair s r -> Pair (eraseV s) (eraseV r)
       Tuple vs -> Tuple (map eraseV vs)
-      Ptr (APrim p) v@(Constant _) -> Ptr (APrim p) v
-      Ptr _ v -> Ptr unknownA (eraseA v)
-      Pack _ ts v -> Pack unknownV (map at ts) (eraseV v)
-      TyApp v ts -> TyApp (eraseV v) (map at ts)
-      Up v -> Up (eraseV v)
-      NoReuse n p -> case vt (VScan (SReuse MaybeEmpty n p)) of
-                       VScan (SReuse _ _ p') -> NoReuse n p'
+      VPtr (APrim p) v@(Constant _) -> VPtr (APrim p) v
+      VPtr _ v -> VPtr unknownA (eraseA v)
+      VPack _ ts v -> VPack unknownV (map at ts) (eraseV v)
+      VTyApp v ts -> VTyApp (eraseV v) (map at ts)
+      VUp v -> VUp (eraseV v)
+      VNoReuse n p -> case vt (VScan (SReuse MaybeEmpty n p)) of
+                       VScan (SReuse _ _ p') -> VNoReuse n p'
                        _ -> val
-      Hole -> val
-      Context _ v -> Context unknownA (eraseV v)
-      Some v -> Some (eraseV v)
-      Null _ -> Null unknownV
+      VHole -> val
+      VContext _ v -> VContext unknownA (eraseV v)
+      VSome v -> VSome (eraseV v)
+      VNull _ -> VNull unknownV
 
 eraseE :: VExpr -> VExpr
 eraseE expr
@@ -113,19 +114,19 @@ eraseE expr
       Total k e -> Total k (eraseE e)
       Call f ts vs -> Call f (map at ts) (map eraseV vs)
       App f vs -> App f (map eraseV vs)
-      Proj v i x e -> Proj (eraseV v) i x (eraseE e)
-      CaseV v alts -> CaseV (eraseV v) [(i,x,eraseE e) | (i,x,e) <- alts]
+      Proj v i x e -> Proj (singleVal (eraseV (whole v))) i x (eraseE e)
+      CaseV v alts -> CaseV (singleVal (eraseV (whole v))) [(i,x,eraseE e) | (i,x,e) <- alts]
       CaseA z alts def -> CaseA z [(i,x,eraseE e) | (i,x,e) <- alts] (fmap eraseE <$> def)
       SplitA z k (x,e1) (y,e2) -> SplitA z k (x,eraseE e1) (y,eraseE e2)
       IfWhnf z (x,e1) (y,e2) -> IfWhnf z (x,eraseE e1) (y,eraseE e2)
-      Deref v x e -> Deref (eraseV v) x (eraseE e)
-      LetCast v b x e -> LetCast (eraseV v) (at b) x (eraseE e)
+      Deref v x e -> Deref (scanValue (eraseV (scanVal v))) x (eraseE e)
+      LetCast v b x e -> LetCast (scanValue (eraseV (scanVal v))) (at b) x (eraseE e)
       Unfold z x e -> Unfold z x (eraseE e)
       Unbox z x e -> Unbox z x (eraseE e)
       Unscalar z x e -> Unscalar z x (eraseE e)
-      Unpack v tvs x e -> Unpack (eraseV v) tvs x (eraseE e)
-      IsNull v e1 (x,e2) -> IsNull (eraseV v) (eraseE e1) (x,eraseE e2)
-      CaseLit v alts def -> CaseLit (eraseV v) [(l,eraseE e) | (l,e) <- alts] (eraseE def)
+      Unpack v tvs x e -> Unpack (scanValue (eraseV (scanVal v))) tvs x (eraseE e)
+      IsNull v e1 (x,e2) -> IsNull (scanValue (eraseV (scanVal v))) (eraseE e1) (x,eraseE e2)
+      CaseLit v alts def -> CaseLit (rawValue (eraseV (rawVal v))) [(l,eraseE e) | (l,e) <- alts] (eraseE def)
       CaseOpen z alts def -> CaseOpen z [(c,xs,eraseE e) | (c,xs,e) <- alts] (eraseE def)
       Gen tvs e -> Gen tvs (eraseE e)
       Exceptional e -> Exceptional (eraseE e)
@@ -141,8 +142,8 @@ eraseE expr
       Lock z e -> Lock z (eraseE e)
       Join j tvs ps e1 e2 -> Join j tvs (params ps) (eraseE e1) (eraseE e2)
       JoinRec t ds e -> JoinRec (vt t) [JoinDef j tvs (params ps) (eraseE b) | JoinDef j tvs ps b <- ds] (eraseE e)
-      Append c d -> Append (eraseV c) (eraseV d)
-      Plug c v -> Plug (eraseV c) (eraseV v)
-      CtxCopy c -> CtxCopy (eraseV c)
-      Memoize c d k v -> Memoize (eraseV c) d k (eraseV v)
+      Append c d -> Append (scanValue (eraseV (scanVal c))) (scanValue (eraseV (scanVal d)))
+      Plug c v -> Plug (scanValue (eraseV (scanVal c))) (scanValue (eraseV (scanVal v)))
+      CtxCopy c -> CtxCopy (scanValue (eraseV (scanVal c)))
+      Memoize c d k v -> Memoize (scanValue (eraseV (scanVal c))) d k (eraseV v)
       Jump j ts vs -> Jump j (map at ts) (map eraseV vs)

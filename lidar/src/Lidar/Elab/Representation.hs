@@ -110,7 +110,7 @@ shapeLeaves t
 
 tapp :: VVal -> [AType] -> VVal
 tapp v []  = v
-tapp v tys = TyApp v tys
+tapp v tys = VTyApp v tys
 
 injA :: [AType] -> Int -> AVal -> AVal
 injA [_] 0 v = v
@@ -134,12 +134,12 @@ caseSum cons shapes a branch
 withField :: VType -> VVal -> VVal
 withField t w
   | Just fs <- viewProd t = Tuple [if j == leafField fs then withField s w else unitOf s | (j,(_,s)) <- zip [0..] fs]
-  | Just (tvs,b) <- viewExists t = Pack t (map (const atAny) tvs) (withField b w)
+  | Just (tvs,b) <- viewExists t = VPack t (map (const atAny) tvs) (withField b w)
   | otherwise = w
   where
     unitOf s
       | Just fs <- viewProd s = Tuple (map (unitOf . snd) fs)
-      | Just (tvs,b) <- viewExists s = Pack s (map (const atAny) tvs) (unitOf b)
+      | Just (tvs,b) <- viewExists s = VPack s (map (const atAny) tvs) (unitOf b)
       | otherwise = UnitV
 
 -- the field of a product that holds its only leaf (`scalarField`)
@@ -204,9 +204,9 @@ funPair a b
 knownFun :: VVal -> [AType] -> Maybe (Name,[AType])
 knownFun v tys
   = case v of
-      TyApp w tys'                                           -> knownFun w (tys' ++ tys)
-      Ptr (AForall tvs _) (Fun f) | length tvs == length tys -> Just (f,tys)
-      Ptr (AFun _ _) (Fun f)      | null tys                 -> Just (f,tys)
+      VTyApp w tys'                                           -> knownFun w (tys' ++ tys)
+      VPtr (AForall tvs _) (Fun f) | length tvs == length tys -> Just (f,tys)
+      VPtr (AFun _ _) (Fun f)      | null tys                 -> Just (f,tys)
       _                                                      -> Nothing
 
 -- The value of the constructor with index i of the datatype `T⟨B̄⟩`, given its fields `v` (a
@@ -220,26 +220,19 @@ conValue tdefs tname args i exSub v
         -> case tdefBody d of
              BodyValue b -> case inst tvs args b of
                               t | length (tdefLabels d) > 1, Just ts <- viewMixedSum t
-                                , (_,s,r):_ <- drop i ts
-                                -> case (s,r,v) of
-                                     (VScan (SProd []),_,_) -> return (mixedInj ts i UnitV (pack r))
-                                     (_,VScan (SProd []),_) -> return (mixedInj ts i (pack s) UnitV)
-                                     (_,_,Pair x y) -> return (mixedInj ts i (packWith s x) y)
-                                     _ -> fail "expected a scan and a raw payload"
-                              VPair s _ | Pair x y <- v -> return (Pair (packWith (VScan s) x) y)
+                                , (_,s,_):_ <- drop i ts -> return (mixedInj ts i (pack s))
                               t -> return (pack t)
              BodyRef b -> do let t = ACon tname args
                              w <- inj (inst tvs args b)
-                             return (Ptr t (Fold t w))
+                             return (VPtr t (Fold t w))
              _ -> fail ("constructing a value of the datatype " ++ show tname ++ ", which has no constructors")
       _ -> fail ("unknown datatype " ++ show tname)
   where
-    pack t = packWith t v
-    packWith t w = case viewExists t of
-                     Just (tvs,_) -> Pack t [M.findWithDefault atAny tv exSub | tv <- tvs] w
-                     Nothing -> w
+    pack (VType (SExists tvs s) _) =
+      let VVal x y = v
+      in VVal (Pack (SExists tvs s) [M.findWithDefault atAny tv exSub | tv <- tvs] x) y
+    pack _ = v
     shapeVal a = case a of
-                   ABox (VPair s _) | Pair x y <- v -> return (Box (Pair (packWith (VScan s) x) y))
                    ABox t -> return (Box (pack t))
                    AUnit -> return UnitA
                    _ -> fail ("the alternative " ++ show i ++ " of " ++ show tname ++ " is not a shape")

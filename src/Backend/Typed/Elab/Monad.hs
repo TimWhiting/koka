@@ -139,7 +139,7 @@ takeToken
   = do mk <- currentToken
        case mk of
          Just k -> do setToken Nothing
-                      return (id, Var k)
+                      return (id, scanVar k)
          Nothing -> failE "a token is needed in code without one"
 
 -- the token argument of a call, if the callee takes one (`takeToken`)

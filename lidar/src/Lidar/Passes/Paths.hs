@@ -113,7 +113,7 @@ renDef global def
 
 -- the substitution for descriptions: the variables in scope, and the others by their binders
 described :: Global -> Ren -> M.Map Path VVal
-described global ren = M.map Var (M.union (renNames ren) global)
+described global ren = M.map scanVar (M.union (renNames ren) global)
 
 look :: Ren -> Path -> Path
 look ren x = M.findWithDefault x x (renNames ren)
@@ -141,7 +141,7 @@ renE :: Global -> Ren -> VExpr -> R VExpr
 renE global ren expr
   = case (expr, known) of
       (Unpack v tvs x e, _) ->
-        do v' <- renV global ren v
+        do v' <- scanValue <$> renV global ren (scanVal v)
            x' <- bind (x,[SPack])
            let inner = bindRen [(x,x')] ren
            case M.lookup x' (renPacks ren) of
@@ -153,9 +153,10 @@ renE global ren expr
       (Join j tvs ps b e, _) -> do JoinDef _ ws qs b' <- renJoin (JoinDef j tvs ps b)
                                    Join j ws qs b' <$> renE global ren e
       (JoinRec t ds e, _) -> JoinRec (tyV t) <$> mapM renJoin ds <*> renE global ren e
-      (LetCast (Var z) b x e, _) -> do let v = lastCast inScope (look ren z)
+      (LetCast (SVar z) b x e, _) -> do
+                                       let v = lastCast inScope (look ren z)
                                        x' <- record x (child v SCast)
-                                       LetCast (Var v) (tyA b) x'
+                                       LetCast (SVar v) (tyA b) x'
                                          <$> renE global (bindRen [(x,x')] ren) e
       (_, Just (bs,e)) -> do mapM_ (uncurry record) bs
                              renE global (bindRen bs ren) e
@@ -202,14 +203,14 @@ renE global ren expr
 renV :: Global -> Ren -> VVal -> R VVal
 renV global ren val
   = case val of
-      Var x -> pure (Var (look ren x))
+      Var x -> pure (renameVar val (look ren x))
       Inj i t v -> Inj i (tyV t) <$> renV global ren v
-      Ptr a v -> Ptr (tyA a) <$> renA global ren v
-      Pack t ts v -> Pack (tyV t) (map tyA ts) <$> renV global ren v
-      TyApp v ts -> (`TyApp` map tyA ts) <$> renV global ren v
-      Context b v -> Context (tyA b) <$> renV global ren v
-      Null t -> pure (Null (tyV t))
-      NoReuse n p -> pure (NoReuse n (fmap contents p))
+      VPtr a v -> VPtr (tyA a) <$> renA global ren v
+      VPack t ts v -> VPack (tyV t) (map tyA ts) <$> renV global ren v
+      VTyApp v ts -> (`VTyApp` map tyA ts) <$> renV global ren v
+      VContext b v -> VContext (tyA b) <$> renV global ren v
+      VNull t -> pure (VNull (tyV t))
+      VNoReuse n p -> pure (VNoReuse n (fmap contents p))
       _ -> descendV (renA global ren) (renV global ren) val
   where
     sub = described global ren

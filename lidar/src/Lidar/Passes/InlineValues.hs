@@ -134,6 +134,7 @@ structural v
       Inj _ _ w -> structural w
       UnitV -> True
       Lit _ -> True
+      Small _ -> True
       _ -> False
 
 valuesE :: VExpr -> (M.Map Path (Ty,VVal),S.Set Path,S.Set Path,S.Set Path)
@@ -141,8 +142,8 @@ valuesE expr = here <> getConst (descendAll (\_ e -> Const (valuesE e)) expr)
   where
     here = case expr of
              Let x t (Ret v) _ | structural v -> (M.fromList (structuralParts x t v),mempty,mempty,mempty)
-             Deref (Var x) _ _ -> (mempty,S.singleton x,mempty,mempty)
-             LetCast (Var x) _ _ _ -> (mempty,S.singleton x,mempty,mempty)
+             Deref (SVar x) _ _ -> (mempty,S.singleton x,mempty,mempty)
+             LetCast (SVar x) _ _ _ -> (mempty,S.singleton x,mempty,mempty)
              Dup _ x _ -> (mempty,S.singleton x,mempty,mempty)
              Destruct x _ -> (mempty,mempty,S.singleton x,mempty)
              ReuseBox x _ _ -> (mempty,mempty,S.singleton x,mempty)
@@ -200,8 +201,8 @@ inlineE :: Values -> VExpr -> VExpr
 inlineE vals expr
   = case expr of
       Let x t (Ret v) e | structural v, all ((`M.member` vals) . fst) (bindParts x t v) -> inlineE vals e
-      Proj (Var z) _ _ e | Just Tuple{} <- known vals z -> inlineE vals e
-      CaseV (Var z) alts | Just (Inj i _ _) <- known vals z, (e:_) <- [e | (j,_,e) <- alts, j == i] -> inlineE vals e
+      Proj (PartVar z) _ _ e | Just Tuple{} <- known vals z -> inlineE vals e
+      CaseV (PartVar z) alts | Just (Inj i _ _) <- known vals z, (e:_) <- [e | (j,_,e) <- alts, j == i] -> inlineE vals e
       _ -> mapAll (\_ -> inlineE vals) expr
 
 -- The enum facts are local to a branch, unlike the structural lets above.
@@ -213,8 +214,8 @@ reuseE expr
   = do (env,g,facts) <- ask
        let under g' = local (const (env,g',facts)) . reuseE
        case expr of
-         CaseV (Var z) alts | Right (R r) <- inferVar g z, enumType r
-           -> CaseV (Var z) <$> sequence [(,,) i x <$> local (const (env,M.insert x (S unitS) g,M.insert z (Inj i (rawV r) UnitV) facts)) (reuseE e)
+         CaseV (PartVar z) alts | Right (R r) <- inferVar g z, enumType r
+           -> CaseV (RV (RVar z)) <$> sequence [(,,) i x <$> local (const (env,M.insert x (S unitS) g,M.insert z (Inj i (rawV r) UnitV) facts)) (reuseE e)
                                            | (i,x,e) <- alts]
          _ -> descendTyped env g reuseV under expr
 
@@ -242,7 +243,7 @@ reuseA val
 restore :: Gamma -> Values -> VVal -> VVal -> VVal
 restore g facts old new
   | Var x <- old, Just (R r) <- M.lookup x g, enumType r, M.lookup x facts == Just new
-  = Var x
+  = rawVar x
   | Tuple ws <- new, Just xs <- mapM (\i -> project old [SField i (posField i)]) [0 .. length ws - 1]
   = Tuple (zipWith (restore g facts) xs ws)
   | otherwise = new

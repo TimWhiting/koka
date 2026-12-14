@@ -84,22 +84,22 @@ liftDef sigs used def
                                  return (if usedIn (bindScan x) (fvE e2') then Let x t e1' e2' else e2')
                     Nothing -> Let x t e1' <$> liftE e2
           LetCast v b x e
-            -> do v' <- liftV v
+            -> do v' <- liftV (scanVal v)
                   case funVal v' of
                     Just (h,tys,u) -> do e' <- liftE =<< directCalls x (Known h tys (Just (u,VScan (SPtr b)))) e
-                                         return (if usedIn x (fvE e') then LetCast v' b x e' else e')
-                    Nothing -> LetCast v' b x <$> liftE e
+                                         return (if usedIn x (fvE e') then LetCast (scanValue v') b x e' else e')
+                    Nothing -> LetCast (scanValue v') b x <$> liftE e
           _ -> descendE pure liftV (const liftE) expr
 
     liftV val
       = do val' <- descendV liftA liftV val
            case val' of
-             Ptr _ (Lam ps _ e) | Just (h,ty,tys) <- eta ps e
-               -> return (TyApp (Ptr ty (Fun h)) tys)
-             Ptr _ lam@(Lam ps r e) | closed lam
+             VPtr _ (Lam ps _ e) | Just (h,ty,tys) <- eta ps e
+               -> return (VTyApp (VPtr ty (Fun h)) tys)
+             VPtr _ lam@(Lam ps r e) | closed lam
                -> do let tvs = nub (tvarsA S.empty lam)
                      g <- define tvs ps r e
-                     return (TyApp (Ptr (forallA tvs (AFun [(m,t) | (_,m,t) <- ps] r)) (Fun g)) (map AVar tvs))
+                     return (VTyApp (VPtr (forallA tvs (AFun [(m,t) | (_,m,t) <- ps] r)) (Fun g)) (map AVar tvs))
              _ -> return val'
 
     liftA val
@@ -137,7 +137,7 @@ liftDef sigs used def
     directCalls x h = go
       where
         go expr = case expr of
-                    Deref (Var y) d (App d' vs) | y == x, d == d'
+                    Deref (SVar y) d (App d' vs) | y == x, d == d'
                       -> fromMaybe expr . callAt h vs <$> fresh
                     _ -> descendAll (const go) expr
 
@@ -157,9 +157,9 @@ knownFun e
 funVal :: VVal -> Maybe (Name,[AType],VType)
 funVal v
   = case v of
-      Ptr a (Fun h) -> Just (h,[],VScan (SPtr a))
-      TyApp (Ptr (AForall tvs a) (Fun h)) tys -> Just (h,tys,VScan (SPtr (inst tvs tys a)))
-      TyApp (Ptr a (Fun h)) [] -> Just (h,[],VScan (SPtr a))
+      VPtr a (Fun h) -> Just (h,[],VScan (SPtr a))
+      VTyApp (VPtr (AForall tvs a) (Fun h)) tys -> Just (h,tys,VScan (SPtr (inst tvs tys a)))
+      VTyApp (VPtr a (Fun h)) [] -> Just (h,[],VScan (SPtr a))
       _ -> Nothing
 
 -- The direct call of a known function with the arguments of a call of its closure, with `res`

@@ -157,7 +157,7 @@ type RawPath = (String,[String])
 
 -- the constructors by how they print, those of the module first, and the binders of the
 -- current definition by how they print (`Nothing` if several print the same)
-data PState = PState{ psCons :: M.Map String [Cons], psBinders :: M.Map RawPath (Maybe Path) }
+data PState = PState{ psCons :: M.Map String [Cons], psRaw :: M.Map Path (), psBinders :: M.Map RawPath (Maybe Path) }
 
 -- a constructor, whether it is of a datatype of the module, and how its fields print
 data Cons = Cons{ consName :: Name, consLocal :: Bool, consFields :: [String] }
@@ -234,9 +234,8 @@ dupCountP = tokenP (\t -> case t of
                             _ -> Nothing) <?> "positive dup count"
 
 -- an immediate
-litP :: P Lit
+litP :: P RLit
 litP = tokenP (\t -> case t of
-                       TInt i | isSmallInt i -> Just (LitSmallInt i)
                        TRawInt i r | Just (RInt t) <- lookup r rawNames -> Just (LitInt t i)
                        TFloat d -> Just (LitFloat d)
                        TFloat32 d -> Just (LitFloat32 d)
@@ -254,7 +253,7 @@ constantP = tokenP (\t -> case t of
 -- a literal value: an immediate, or a pointer to a constant, printed as the bare constant
 -- (`Pretty.prettyVal`)
 litValP :: P VVal
-litValP = try (Lit <$> litP) <|> (constVal <$> constantP)
+litValP = (intLit <$> tokenP (\t -> case t of { TInt i -> Just i; _ -> Nothing })) <|> try (Lit <$> litP) <|> (constVal <$> constantP)
 
 modeP :: P Mode
 modeP = option Owned ((Unique <$ sym "!") <|> (Borrowed <$ sym "^"))
@@ -300,6 +299,37 @@ bind raw x = do modifyState (\st -> st{ psBinders = M.insertWith same raw (Just 
   where
     same new old = if new == old then old else Nothing
 
+rawBinder :: P Path -> P Path
+rawBinder p = do
+  x <- p
+  modifyState (\st -> st{ psRaw = M.insert x () (psRaw st) })
+  return x
+
+whenRaw :: VVal -> Path -> P ()
+whenRaw v x | hasRaw v = () <$ rawBinder (return x)
+            | otherwise = return ()
+
+localValue :: Path -> P VVal
+localValue x = do
+  raw <- psRaw <$> getState
+  return (if M.member x raw then rawVar x else scanVar x)
+
+-- Injections of units carry no sort until their enclosing value is known.
+parsedRaw :: VVal -> P RVal
+parsedRaw (VVal SUnit r) = return r
+parsedRaw (Inj i _ v) = RInj i (RSum []) <$> parsedRaw v
+parsedRaw (Tuple vs) = RTuple <$> mapM parsedRaw vs
+parsedRaw _ = fail "expected a raw value"
+
+parsedScan :: VVal -> P SVal
+parsedScan (VVal s RUnit) = return s
+parsedScan _ = fail "expected a scan value"
+
+parsedPart :: VVal -> P Val
+parsedPart (VVal s RUnit) = return (SV s)
+parsedPart (VVal SUnit r) = return (RV r)
+parsedPart _ = fail "expected a single sort"
+
 rootBinder :: RawPath -> P Path
 rootBinder raw@(r,ps)
   | null ps = bind raw (root (localName r))
@@ -335,7 +365,7 @@ localP = do raw <- pathP
 valueOf :: RawPath -> P VVal
 valueOf raw = do u <- useP raw
                  case u of
-                   Local x -> return (Var x)
+                   Local x -> localValue x
                    Global n -> globalValue n
 
 -- a global is read by `let glob`, not used as a value
@@ -460,36 +490,42 @@ parenTyP
 valP :: P VVal
 valP
   = choice
-      [ do i <- numbered "inj"; Inj i unknownV <$> atomValP
-      , kw "ptr" >> (Ptr unknownA <$> atomAValP)
-      , kw "pack" >> (do ts <- tyArgsP; Pack unknownV ts <$> atomValP)
-      , kw "up" >> (Up <$> atomValP)
-      , kw "ctx" >> (Context unknownA <$> atomValP)
-      , kw "some" >> (Some <$> atomValP)
+      [ do i <- numbered "inj"; v <- atomValP
+           if hasRaw v then rawVal . RInj i (RSum []) <$> parsedRaw v
+                       else scanVal . SInj i (onlyScan unknownV) <$> parsedScan v
+      , kw "ptr" >> (VPtr unknownA <$> atomAValP)
+      , kw "pack" >> (do ts <- tyArgsP; scanVal . Pack (onlyScan unknownV) ts <$> (atomValP >>= parsedScan))
+      , kw "up" >> (scanVal . Up <$> (atomValP >>= parsedScan))
+      , kw "ctx" >> (scanVal . Context unknownA <$> (atomValP >>= parsedScan))
+      , kw "some" >> (scanVal . Some <$> (atomValP >>= parsedScan))
       , atomValP ]
 
 atomValP :: P VVal
 atomValP = baseValP >>= tyApps
   where
-    tyApps v = (do ts <- try tyArgsP; tyApps (TyApp v ts)) <|> return v
+    tyApps v = (do ts <- try tyArgsP; s <- parsedScan v; tyApps (scanVal (TyApp s ts))) <|> return v
 
 -- a value without type applications after it
 baseValP :: P VVal
 baseValP
   = choice
       [ litValP
-      , uncurry Pair <$> pairP valP
-      , Hole <$ kw "hole"
-      , Null unknownV <$ kw "null"
-      , do n <- numbered "no-reuse"; NoReuse n <$> optionMaybe contentsP
+      , do (s,r) <- pairP valP; VVal <$> parsedScan s <*> parsedRaw r
+      , VHole <$ kw "hole"
+      , VNull unknownV <$ kw "null"
+      , do n <- numbered "no-reuse"; VNoReuse n <$> optionMaybe contentsP
       , do raw <- pathP
            u <- useP raw
            case u of
-             Local x -> return (Var x)
+             Local x -> localValue x
              Global n -> globalValue n
       , sym "(" >> ((UnitV <$ sym ")")
                     <|> (do v <- valP
-                            (v <$ sym ")") <|> (do sym ","; vs <- commaSep valP; sym ")"; return (Tuple (v:vs))))) ]
+                            (v <$ sym ")") <|> (do sym ","; vs <- commaSep valP; sym ")"; tuple (v:vs)))) ]
+
+  where
+    tuple vs | any hasRaw vs = rawVal . RTuple <$> mapM parsedRaw vs
+             | otherwise = scanVal . STuple <$> mapM parsedScan vs
 
 argsP :: P [VVal]
 argsP = parensP (commaSep valP)
@@ -506,7 +542,7 @@ aValP
       , kw "delay" >> (InjLazy Delay unknownA <$> atomAValP)
       , kw "box" >> (Box <$> atomValP)
       , kw "const" >> (Constant <$> constantP)
-      , kw "scalar" >> (Scalar <$> atomValP)
+      , kw "scalar" >> (Scalar <$> (atomValP >>= parsedRaw))
       , kw "fn" >> (do ps <- paramsP; sym ":"; r <- vP; sym "->"; Lam ps r <$> exprP)
       , sym "box@" >> (do r <- localP; BoxAt r <$> atomValP)
       , do c <- globalName <$> nameP
@@ -519,7 +555,7 @@ paramsP = parensP (commaSep (do m <- modeP; raws <- pairP pathP; sym ":"; t <- v
 
 -- the binder of a V, `⟨x | y⟩`, of two roots
 rootBinds :: (RawPath,RawPath) -> P Bind
-rootBinds (x,y) = Bind <$> rootBinder x <*> rootBinder y
+rootBinds (x,y) = Bind <$> rootBinder x <*> rawBinder (rootBinder y)
 
 --------------------------------------------------------------------------
 -- Expressions
@@ -542,7 +578,7 @@ exprP
       , kw "join" >> joinP
       , kw "jump" >> (Jump <$> (localName <$> nameP) <*> option [] tyArgsP <*> argsP)
       , kw "unreachable" >> (Unreachable <$> optionMaybe stringP <*> pure unknownV)
-      , kw "ctx-copy" >> (CtxCopy <$> atomValP)
+      , kw "ctx-copy" >> (CtxCopy <$> (atomValP >>= parsedScan))
       , kw "cast-ev" >> (do (u,t) <- bracketsP ((,) <$> vP <* sym "," <*> vP); CastEv u t <$> exprP)
       , kw "memoize" >> memoizeP
       , kw "gen" >> (do vs <- many1 tvarP; sym "."; Gen vs <$> exprP)
@@ -564,24 +600,27 @@ headP
                , valueOf raw >>= contextOp ])
     <|> (baseValP >>= contextOp)
   where
-    contextOp c = (Plug c <$> bracketsP valP) <|> (sym "++" >> (Append c <$> atomValP))
+    contextOp v = do
+      c <- parsedScan v
+      (Plug c <$> (bracketsP valP >>= parsedScan)) <|> (sym "++" >> (Append c <$> (atomValP >>= parsedScan)))
 
 letP :: P VExpr
 letP
   = choice
       [ kw "scalar" >> unscalar
-      , kw "ptr" >> (do raw <- pathP; sym "="; v <- valP; kw "in"; x <- childBinder v (const SDeref) raw; Deref v x <$> exprP)
-      , kw "cast" >> (do b <- bracketsP aP; raw <- pathP; sym "="; v <- valP; kw "in"; x <- childBinder v (const SCast) raw; LetCast v b x <$> exprP)
+      , kw "ptr" >> (do raw <- pathP; sym "="; v <- valP; kw "in"; x <- childBinder v (const SDeref) raw; s <- parsedScan v; Deref s x <$> exprP)
+      , kw "cast" >> (do b <- bracketsP aP; raw <- pathP; sym "="; v <- valP; kw "in"; x <- childBinder v (const SCast) raw; s <- parsedScan v; LetCast s b x <$> exprP)
       , kw "glob" >> (do raws <- pairP pathP; sym "="; g <- globalName <$> nameP; ts <- option [] tyArgsP; kw "in"
                          x <- rootBinds raws
                          LetGlob x g ts <$> exprP)
       , kw "fold" >> destruct Unfold SFold
       , kw "box" >> (do (rs,rr) <- pairP pathP; sym "="; z <- localP; kw "in"
-                        x <- Bind <$> childBinder (Var z) (const SScan) rs <*> childBinder (Var z) (const SRaw) rr
+                        x <- Bind <$> childBinder (scanVar z) (const SScan) rs <*> rawBinder (childBinder (scanVar z) (const SRaw) rr)
                         Unbox z x <$> exprP)
       , kw "pack" >> (do vs <- bracketsP (commaSep tvarP); raw <- pathP; sym "="; v <- valP; kw "in"
                          x <- childBinder v (const SPack) raw
-                         Unpack v vs x <$> exprP)
+                         s <- parsedScan v
+                         Unpack s vs x <$> exprP)
       , kw "@" >> (do (raw,z) <- takeBlock; _ <- bind raw (child z SCredit); Destruct z <$> exprP)
       , kw "@copy" >> (do (raw,z) <- takeBlock; r <- rootBinder raw; CopyCredit z r <$> exprP)
       , kw "@alloc" >> (do (raw,z) <- takeBlock; r <- rootBinder raw; AllocCredit z r <$> exprP)
@@ -591,8 +630,8 @@ letP
            sym "="
            reuseBox raw <|> proj raw ]
   where
-    unscalar = do raw <- pathP; sym "="; z <- localP; kw "in"; x <- rootBinder raw; Unscalar z x <$> exprP
-    destruct form step = do raw <- pathP; sym "="; z <- localP; kw "in"; x <- childBinder (Var z) (const step) raw; form z x <$> exprP
+    unscalar = do raw <- pathP; sym "="; z <- localP; kw "in"; x <- rawBinder (rootBinder raw); Unscalar z x <$> exprP
+    destruct form step = do raw <- pathP; sym "="; z <- localP; kw "in"; x <- childBinder (scanVar z) (const step) raw; form z x <$> exprP
     takeBlock = do raw <- pathP; sym "="; z <- localP; kw "in"; return (raw,z)
     typed raws = do t <- vP
                     sym "="
@@ -604,7 +643,9 @@ letP
     proj raw = do (v,i) <- projected
                   kw "in"
                   x <- childBinder v (\f -> SField i (Field (labelName f))) raw
-                  Proj v i x <$> exprP
+                  whenRaw v x
+                  w <- parsedPart v
+                  Proj w i x <$> exprP
     -- a path with the index of a field as its last part, or a value with an index after it
     projected = (do (r,ps) <- try indexed; v <- valueOf (r, init ps); return (v, read (last ps)))
                 <|> (do v <- atomValP; sym "."; i <- intP; return (v,i))
@@ -615,7 +656,7 @@ letP
 data Alt = AltV Int Path VExpr
          | AltA Int Path VExpr
          | AltRest (Maybe Path) VExpr
-         | AltLit Lit VExpr
+         | AltLit RLit VExpr
          | AltOpen Name [Bind] VExpr
 
 caseP :: P VExpr
@@ -639,6 +680,7 @@ altP cons v tags
            AltA i x <$> exprP
       , do i <- numbered "inj"; raw <- pathP; sym "->"
            x <- childBinder v (\c -> SInjV i (Con (labelName c))) raw
+           whenRaw v x
            AltV i x <$> exprP
       , do kw "_"
            (sym "->" >> (AltRest Nothing <$> exprP))
@@ -648,7 +690,7 @@ altP cons v tags
            raws <- parensP (commaSep (pairP pathP))
            sym "->"
            xs <- openBinders c (map fst raws)
-           ys <- mapM (rootBinder . snd) raws
+           ys <- mapM (rawBinder . rootBinder . snd) raws
            AltOpen c (zipWith Bind xs ys) <$> exprP ]
   where
     -- the scan parts of the fields of the product `v.C`, or `v.C` itself if there is one
@@ -663,10 +705,10 @@ altP cons v tags
 
 caseOf :: VVal -> [Alt] -> P VExpr
 caseOf v as
-  | Just alts <- mapM altV as = return (CaseV v alts)
+  | Just alts <- mapM altV as = flip CaseV alts <$> parsedPart v
   | Just alts <- mapM altA as = scrut >>= \z -> return (CaseA z alts Nothing)
   | Just alts <- mapM altA (init as), AltRest (Just x) e <- last as = scrut >>= \z -> return (CaseA z alts (Just (x,e)))
-  | Just alts <- mapM altLit (init as), AltRest Nothing e <- last as = return (CaseLit v alts e)
+  | Just alts <- mapM altLit (init as), AltRest Nothing e <- last as = do r <- parsedRaw v; return (CaseLit r alts e)
   | Just alts <- mapM altOpen (init as), AltRest Nothing e <- last as = scrut >>= \z -> return (CaseOpen z alts e)
   | otherwise = fail "inconsistent alternatives"
   where
@@ -680,7 +722,7 @@ caseOf v as
 
 -- a side of `split` or `if-whnf`
 sideP :: Path -> Step -> P (Path,VExpr)
-sideP z step = do raw <- pathP; sym "->"; x <- childBinder (Var z) (const step) raw; (,) x <$> exprP
+sideP z step = do raw <- pathP; sym "->"; x <- childBinder (scanVar z) (const step) raw; (,) x <$> exprP
 
 splitP :: P VExpr
 splitP = do z <- localP; kw "at"; k <- intP; kw "of"
@@ -690,7 +732,8 @@ isNullP :: P VExpr
 isNullP = do v <- valP; kw "of"
              kw "null"; sym "->"; n <- exprP
              raw <- pathP; sym "->"; x <- childBinder v (const SSome) raw
-             IsNull v n . (,) x <$> exprP
+             s <- parsedScan v
+             IsNull s n . (,) x <$> exprP
 
 ifWhnfP :: P VExpr
 ifWhnfP = do z <- localP; kw "of"
@@ -714,7 +757,7 @@ joinP = do r <- option False (True <$ kw "rec")
     defP j tvs ps = sym "=" >> JoinDef j tvs ps <$> exprP
 
 memoizeP :: P VExpr
-memoizeP = do c <- atomValP
+memoizeP = do c <- atomValP >>= parsedScan
               sym "("
               d <- (Whnf <$ kw "whnf") <|> (Delay <$ kw "delay")
               sym "("
@@ -745,7 +788,7 @@ parseProgram types sigs externs src
                      , progForeign = Foreign (code "header") (code "end") (code "source")
                      , progDefs = defs }
   where
-    st0 = PState (M.unionsWith (++) (map (consOf False) (M.elems types))) M.empty
+    st0 = PState (M.unionsWith (++) (map (consOf False) (M.elems types))) M.empty M.empty
 
 sigOf :: Fip -> Def -> Sig
 sigOf fip def
@@ -761,7 +804,7 @@ programP = do kw "module"
               return (m,items)
 
 itemP :: P Item
-itemP = do modifyState (\st -> st{ psBinders = M.empty })
+itemP = do modifyState (\st -> st{ psRaw = M.empty, psBinders = M.empty })
            choice [dataP, funP, valDefP, conP, externP, foreignP]
 
 funP :: P Item

@@ -13,7 +13,7 @@ import qualified Data.Map as M
 import Data.List( sortOn )
 import Data.Maybe( isJust )
 import Lidar.Syntax
-import Lidar.Build( K, compose, someValue, nullValue, fieldsOf, mixedInj, prodVal, castTo, retToken, bindToken )
+import Lidar.Build( K, compose, someValue, nullValue, fieldsOf, mixedInj, castTo, retToken, bindToken )
 import Lidar.Traversal( child, hasRegion )
 import Lidar.Types
 import Lidar.Elab.TypeMatch( match )
@@ -27,8 +27,8 @@ import Backend.Typed.LidarName( toLidar )
 
 -- a pointer to a value `w : A`, generalized at `(∀ā. A)*`
 genVal :: VType -> AVal -> E (K,VVal)
-genVal t@(VScan (SPtr (AForall _ a))) w = genPtr t (Ptr a w)
-genVal t@(VScan (SPtr a)) w = genPtr t (Ptr a w)
+genVal t@(VScan (SPtr (AForall _ a))) w = genPtr t (VPtr a w)
+genVal t@(VScan (SPtr a)) w = genPtr t (VPtr a w)
 genVal t _ = failE ("not a pointer type: " ++ ppr t)
 
 -- a pointer `v : A*`, generalized at `(∀ā. A)*`
@@ -47,7 +47,7 @@ coerce from to v
   | alphaEq from to = return (id,v)
   | Nullable w <- to, not (isNull from)
   = do (k,v') <- coerce from w v
-       return (k, someValue w v')
+       return (k, someValue v')
   | Nullable f <- from, not (isNull to)
   = do (k1,w) <- extractNull f v
        (k2,u) <- coerce f to w
@@ -68,13 +68,13 @@ coerce from to v
 boxV :: VType -> VVal -> E (K,VVal)
 boxV t v
   | isMultiSum t = do (r,w) <- freshAt "b" (VScan (SPtr (boxA t)))
-                      body <- leafAV (VScan (SPtr (boxA t))) t v (\i a -> return (Ret (Ptr (boxA t) (injA (shapeLeaves t) i a))))
+                      body <- leafAV (VScan (SPtr (boxA t))) t v (\i a -> return (Ret (VPtr (boxA t) (injA (shapeLeaves t) i a))))
                       return (Let r (VScan (SPtr (boxA t))) body, w)
-  | VRaw (RRaw r) <- t  = return (id, Ptr (AScalar r) (Scalar v))
+  | VRaw (RRaw r) <- t  = return (id, VPtr (AScalar r) (Scalar (rawValue v)))
   | Just s <- scalarField t = do (k1,w) <- fieldOf t v
                                  (k2,b) <- boxV s w
                                  return (k1 . k2, b)
-  | otherwise    = return (id, Ptr (boxA t) (boxLeaf t v))
+  | otherwise    = return (id, VPtr (boxA t) (boxLeaf t v))
 
 -- the only field `w` of `v : t` (`scalarField`)
 fieldOf :: VType -> VVal -> E (K,VVal)
@@ -82,12 +82,12 @@ fieldOf t v
   | Just fs <- viewProd t
   = do x <- fresh "f"
        let i = leafField fs
-       (k,w) <- fieldOf (snd (fs !! i)) (Var x)
-       return (Proj v i x . k, w)
+       (k,w) <- fieldOf (snd (fs !! i)) (valAt (snd (fs !! i)) x)
+       return (Proj (singleVal v) i x . k, w)
   | VScan (SExists tvs b) <- t
   = do x <- fresh "f"
-       (k,w) <- fieldOf (VScan b) (Var x)
-       return (Unpack v tvs x . k, w)
+       (k,w) <- fieldOf (VScan b) (scanVar x)
+       return (Unpack (scanValue v) tvs x . k, w)
   | otherwise = return (id,v)
 
 -- the boxed leaf of `v : t` and its position in `shapeLeaves(t)`, given to the continuation in
@@ -106,28 +106,28 @@ caseValue res t v order branch
       VScan (SSum ts) -> cases v ts order branch
       VRaw (RSum ts) -> cases v ts order branch
       VPair (SSum ss) (RSum rs) | Just ts <- viewMixedSum t ->
-        do let (s,r) = valParts t v
-           cases s ss order $ \i x ->
-             cases r rs id $ \j y ->
+        do let VVal s r = v
+           cases (scanVal s) ss order $ \i x ->
+             cases (rawVal r) rs id $ \j y ->
                if i /= j then return (Unreachable Nothing res)
                else let (_,a,b) = ts !! i
                     in branch i (if a == VScan (SProd []) then y else if b == VScan (SProd []) then x else Pair x y)
       _ -> failE "expected a value sum"
   where
     -- Elaborate in constructor order to keep fresh names stable, then order the tests.
-    cases w ts priority body = CaseV w . sortOn (\(i,_,_) -> priority i) <$> mapM alt (zip [0..] ts)
+    cases w ts priority body = CaseV (singleVal w) . sortOn (\(i,_,_) -> priority i) <$> mapM alt (zip [0..] ts)
       where
         alt (i,(c,_)) = do y <- case w of
                                   Var z -> return (child z (SInjV i c))
                                   _     -> fresh "y"
-                           b <- body i (Var y)
+                           b <- body i (renameVar w y)
                            return (i,y,b)
 
 unboxV :: VType -> VVal -> E (K,VVal)
 unboxV t v
   = do a <- fresh "u"
        (k,w) <- unboxAV t a
-       return (Deref v a . k, w)
+       return (Deref (scanValue v) a . k, w)
 
 unboxAV :: VType -> Path -> E (K,VVal)
 unboxAV t a
@@ -142,7 +142,7 @@ unboxAV t a
            body <- caseSum (leafCons ts) (shapeLeaves t) a (\j y -> (\(k,w) -> k (Ret w)) <$> unboxLeaf t j y)
            return (Let r t body, v)
       VRaw (RRaw _) -> do x <- fresh "x"
-                          return (Unscalar a x, Var x)
+                          return (Unscalar a x, rawVar x)
       _ -> do (x,v) <- freshAt "x" t
               return (Unbox a x, v)
 
@@ -152,11 +152,7 @@ unboxLeaf t j y
   | Just ts <- valueAlts t, isMultiSum t, Just parts <- viewMixedSum t
   = do let (i,start) = last [(i,s) | (i,s) <- zip [0..] (leafStarts ts), s <= j]
        (k,w) <- unboxLeaf (snd (ts !! i)) (j - start) y
-       case parts !! i of
-         (_,VScan (SProd []),_) -> return (k, mixedInj parts i UnitV w)
-         (_,_,VScan (SProd [])) -> return (k, mixedInj parts i w UnitV)
-         _ -> let (s,r) = valParts (snd (ts !! i)) w
-              in return (k, mixedInj parts i s r)
+       return (k, mixedInj parts i w)
   -- Non-unit leaves are always boxed by boxLeaf, even raw scalars.
   | VScan (SProd []) <- t = return (id, UnitV)
   | otherwise = do (x,v) <- freshAt "x" t
@@ -164,11 +160,11 @@ unboxLeaf t j y
 
 unpackK :: VVal -> [TVar] -> E (K,VVal)
 unpackK v ids = do u <- fresh "e"
-                   return (Unpack v ids u, Var u)
+                   return (Unpack (scanValue v) ids u, scanVar u)
 
 -- The fields `fs` of a constructor from the scan part `s` and the raw part `r` of its payload,
 -- in source order, before binding a constructor pattern: their product if they have one sort.
-joinFields :: [(Field,VType)] -> VVal -> VVal -> E (K,VVal)
+joinFields :: [(Field,VType)] -> VVal -> VVal -> E (K,Either VVal [VVal])
 joinFields fs s r
   | length fs > 1, sortOf t == Mixed
   = do let ts = zip [0::Int ..] (map snd fs)
@@ -178,9 +174,9 @@ joinFields fs s r
                             return (k, M.fromList (zip indices vs))
        (p,ss) <- part Scan s
        (q,rs) <- part Raw r
-       (ks,vs) <- unzip <$> sequence [joinFields [f] (M.findWithDefault UnitV i ss) (M.findWithDefault UnitV i rs) | (i,f) <- zip [0..] fs]
-       return (p . q . compose ks, prodVal vs)
-  | otherwise = return (id, case sortOf t of { Raw -> r; Mixed -> Pair s r; _ -> s })
+       let value i = Pair (M.findWithDefault UnitV i ss) (M.findWithDefault UnitV i rs)
+       return (p . q, Right (map (value . fst) ts))
+  | otherwise = return (id, Left (Pair s r))
   where t = prodFields fs
 
 -- whether two types differ only in their `?`s and tokens, but not in a token at the top, so
@@ -225,20 +221,17 @@ mapNull f t v
   = do (x,xv) <- freshAt "x" (orNull t)
        (test,y) <- testNull f v (Ret (nullValue t))
        (k,w) <- coerce f t y
-       return (Let x (orNull t) (test (k (Ret (someValue t w)))), xv)
+       return (Let x (orNull t) (test (k (Ret (someValue w)))), xv)
 
 -- The test of `v : t?` for null, with the value `t` in the other branch. A pair is tested
 -- by its scan part, and its value is rebuilt with the untouched raw part. A raw type is not
 -- tested: its scan part `𝟙?` is full.
 testNull :: VType -> VVal -> VExpr -> E (K,VVal)
-testNull t v n
+testNull t (VVal s r) n
   = case t of
-      VScan _ -> do y <- fresh "y"
-                    return (IsNull v n . (,) y, Var y)
-      VRaw _ -> return (id, snd (valParts (orNull t) v))
-      VPair{} -> do let (s,r) = valParts (orNull t) v
-                    z <- fresh "some"
-                    return (IsNull s n . (,) z, Pair (Var z) r)
+      VRaw _ -> return (id, rawVal r)
+      _ -> do y <- fresh "some"
+              return (IsNull s n . (,) y, VVal (SVar y) r)
 
 -- `v : from` at the type `to`, which differs from `from` in the types under pointers and in
 -- `?`s that it adds or keeps (`Build.castTo`): a pointer by `[let-cast]`
@@ -248,7 +241,7 @@ castV from to v
   = do y <- case v of
               Var z -> return (child z SCast)
               _ -> fresh "c"
-       return (LetCast v b y, Var y)
+       return (LetCast (scanValue v) b y, scanVar y)
   | otherwise
   = do (x,xv) <- freshAt "c" to
        e <- castE from to (Ret v)
@@ -320,7 +313,7 @@ coerceYielded = coerceResult True
 coerceResult :: Bool -> VType -> VType -> VExpr -> E VExpr
 coerceResult always from to e
   | Just (from0,to0) <- testedAt from to
-  = if always && yields from0 then yielded from0 e (return . yieldedWith to . Var) else tested from0 to0 to e
+  = if always && yields from0 then yielded from0 e (return . yieldedWith to . scanVar) else tested from0 to0 to e
   | alphaEq from to = return e
   | Just to0 <- unToken to, Nothing <- unToken from
   = do (kt,k) <- takeToken
@@ -374,7 +367,7 @@ testOn u e test value
   = do r <- fresh "r"
        r0 <- fresh "r"
        k <- fresh "k"
-       bindToken u r r0 k e <$> yieldingCase (Var k) (testYielding test) (value (valAt u r0))
+       bindToken u r r0 k e <$> yieldingCase (scanVar k) (testYielding test) (value (valAt u r0))
 
 -- `e : u ⊗ World`, which always yields, continued by the yielding branch `m` of a test for a
 -- yield (`exceptional`, as in `yieldingCase`), given its token; its value, the dummy, is unused
@@ -416,7 +409,7 @@ yieldingCase k m3 m2
        e2 <- m2 k'
        let alt i c e = (i, child b (SInjV i (Con (toLidar c))), e)
        return (bindToken tbool p b k' (Call (toLidar nameYielding) [] [k])
-                 (CaseV (Var b) [alt 0 nameFalse e2, alt 1 nameTrue (Exceptional e3)]))
+                 (CaseV (RV (RVar b)) [alt 0 nameFalse e2, alt 1 nameTrue (Exceptional e3)]))
 
 -- `e : U?` or `U? ⊗ World`, which Koka does not test, at `to`: its U is extracted by a test for
 -- null, which fails only if Koka's typing is wrong. Where Koka passes on a dummy as a value
@@ -440,7 +433,7 @@ checkedNull from to e
                  Just u -> do r0 <- fresh "r"
                               k <- fresh "k"
                               (test,y) <- testNull (unNull u) (valAt u r0) (Unreachable Nothing from')
-                              return (bindToken u r r0 k e (test (retToken (unNull u) y (Var k))))
+                              return (bindToken u r r0 k e (test (retToken (unNull u) y (scanVar k))))
                  Nothing -> do (test,y) <- testNull from' (valAt from r) (Unreachable Nothing from')
                                return (Let (bindAt from r) from e (test (Ret y)))
        coerceExpr from' to body
@@ -460,9 +453,9 @@ tested from0 to0 to e
        k <- fresh "k"
        (k1,w) <- extract from0 (valAt from0 r0) to
        (k2,v) <- coerce (unNull from0) to0 w
-       let value t = return (k1 . k2 $ retToken to0 v (Var t))
+       let value t = return (k1 . k2 $ retToken to0 v (scanVar t))
        test <- if yields from0
-                 then yieldingCase (Var k) (return . yieldedWith to . Var) value
+                 then yieldingCase (scanVar k) (return . yieldedWith to . scanVar) value
                  else value k
        return (bindToken from0 r r0 k e test)
 
@@ -476,7 +469,7 @@ extract u r full
 
 instPoly :: [TVar] -> AType -> Sub -> VVal -> VType -> E (K,VVal)
 instPoly tvs a sub v to
-  = coerce (VScan (SPtr (subst sub a))) to (TyApp v [M.findWithDefault atAny tv sub | tv <- tvs])
+  = coerce (VScan (SPtr (subst sub a))) to (VTyApp v [M.findWithDefault atAny tv sub | tv <- tvs])
 
 -- A function `v` with the parameters `ps` as one with the parameters `qs`. The token of the
 -- wrapper is that of `v`; without one, the result of `v` gets the token of the wrapper, or
@@ -503,7 +496,7 @@ wrapFun tvs itvs ps r qs s v
 -- other function value of type `a` is bound first, so that the closure that `[app]`
 -- consumes is a child of a variable, which can be duplicated (`[dup]` is on pointers).
 applyFun :: AType -> VVal -> [VVal] -> E VExpr
-applyFun a f@(Ptr _ (Lam ps _ body)) args
+applyFun a f@(VPtr _ (Lam ps _ body)) args
   = do free <- regionAllowed
        if not free && hasRegion body then applyClosure a f args else inlineFun ps body args
 applyFun a fv args
@@ -523,4 +516,4 @@ applyClosure :: AType -> VVal -> [VVal] -> E VExpr
 applyClosure a fv args
   = do s <- fresh "f"
        let g = child s SDeref
-       return (Let (scanBind s) (VScan (SPtr a)) (Ret fv) (Deref (Var s) g (App g args)))
+       return (Let (scanBind s) (VScan (SPtr a)) (Ret fv) (Deref (SVar s) g (App g args)))

@@ -270,7 +270,7 @@ prettyAVal pp val
       InjLazy d _ v -> side d <+> atomAVal pp v
       Box v      -> "box" <+> atomVal pp v
       Constant c -> "const" <+> prettyConstant c
-      Scalar v   -> "scalar" <+> atomVal pp v
+      Scalar v   -> "scalar" <+> atomVal pp (rawVal v)
       OpenCon c ts vs -> nm c <> tyArgs pp ts <> args pp vs
       Lam ps r e -> "fn" <> params pp ps <+> colon <+> prettyV pp r <+> "->" <> line <> indent 2 (prettyExpr pp e)
       BoxAt r v  -> "box@" <> pp r <+> atomVal pp v
@@ -280,21 +280,22 @@ prettyVal pp val
   = case val of
       Var x      -> pp x
       UnitV      -> "()"
+      Small (LitSmallInt i) -> viaShow i
       Lit l      -> prettyLit l
       Inj i _ v  -> "inj" <> pretty i <+> atomVal pp v
       Pair s r   -> prettyPair (prettyVal pp s) (prettyVal pp r)
       Tuple [v]  -> parens (prettyVal pp v <> comma)   -- not a value in parentheses
       Tuple vs   -> parens (commaSep (map (prettyVal pp) vs))
-      Ptr _ (Constant c) -> prettyConstant c   -- the bare literal (`Parse.litValP`)
-      Ptr _ v    -> "ptr" <+> atomAVal pp v
-      Pack _ ts v -> "pack" <> tyArgs pp ts <+> atomVal pp v
-      TyApp v ts  -> atomVal pp v <> tyArgs pp ts
-      Up v        -> "up" <+> atomVal pp v
-      NoReuse n p -> "no-reuse" <> pretty n <> prettyContents pp p
-      Hole        -> "hole"
-      Context _ v -> "ctx" <+> atomVal pp v
-      Some v      -> "some" <+> atomVal pp v
-      Null _      -> "null"
+      VPtr _ (Constant c) -> prettyConstant c   -- the bare literal (`Parse.litValP`)
+      VPtr _ v    -> "ptr" <+> atomAVal pp v
+      VPack _ ts v -> "pack" <> tyArgs pp ts <+> atomVal pp v
+      VTyApp v ts  -> atomVal pp v <> tyArgs pp ts
+      VUp v        -> "up" <+> atomVal pp v
+      VNoReuse n p -> "no-reuse" <> pretty n <> prettyContents pp p
+      VHole        -> "hole"
+      VContext _ v -> "ctx" <+> atomVal pp v
+      VSome v      -> "some" <+> atomVal pp v
+      VNull _      -> "null"
 
 args :: PP ann -> [VVal] -> Doc ann
 args pp vs = parens (commaSep (map (prettyVal pp) vs))
@@ -310,18 +311,17 @@ atomVal :: PP ann -> VVal -> Doc ann
 atomVal pp v
   = case v of
       Inj _ _ _   -> parens (prettyVal pp v)
-      Ptr _ (Constant _) -> prettyVal pp v
-      Ptr _ _     -> parens (prettyVal pp v)
-      Pack _ _ _  -> parens (prettyVal pp v)
-      Context _ _ -> parens (prettyVal pp v)
-      Some _      -> parens (prettyVal pp v)
-      Up _        -> parens (prettyVal pp v)
+      VPtr _ (Constant _) -> prettyVal pp v
+      VPtr _ _     -> parens (prettyVal pp v)
+      VPack _ _ _  -> parens (prettyVal pp v)
+      VContext _ _ -> parens (prettyVal pp v)
+      VSome _      -> parens (prettyVal pp v)
+      VUp _        -> parens (prettyVal pp v)
       _           -> prettyVal pp v
 
-prettyLit :: Lit -> Doc ann
+prettyLit :: RLit -> Doc ann
 prettyLit lit
   = case lit of
-      LitSmallInt i -> viaShow i
       LitInt t i  -> viaShow i <> "_" <> prettyRaw (RInt t)
       LitFloat d  -> viaShow d
       LitFloat32 d -> viaShow d <> "_float32"
@@ -347,20 +347,20 @@ prettyExpr pp expr
       Call f [] vs -> nm f <> args pp vs
       Call f ts vs -> nm f <> tyArgs pp ts <> args pp vs
       App f vs -> pp f <> args pp vs
-      Proj v i x e -> letIn emptyDoc (pp x) (atomVal pp v <> "." <> pretty i) e
-      CaseV v alts -> caseOf "case" (prettyVal pp v) [("inj" <> pretty i <+> pp x, e) | (i,x,e) <- alts]
+      Proj v i x e -> letIn emptyDoc (pp x) (atomVal pp (whole v) <> "." <> pretty i) e
+      CaseV v alts -> caseOf "case" (prettyVal pp (whole v)) [("inj" <> pretty i <+> pp x, e) | (i,x,e) <- alts]
       SplitA v k (x,e1) (y,e2) -> caseOf "split" (pp v <+> "at" <+> pretty k) [(pp x, e1), (pp y, e2)]
       IfWhnf v (x,e1) (y,e2) -> caseOf "if-whnf" (pp v) [(side Whnf <+> pp x, e1), (side Delay <+> pp y, e2)]
       CaseA v alts def -> caseOf "case" (pp v)
                               ([("inj-a" <> pretty i <+> pp x, e) | (i,x,e) <- alts] ++ [("_" <+> pp x, e) | Just (x,e) <- [def]])
-      Deref v x e -> letIn emptyDoc ("ptr" <+> pp x) (prettyVal pp v) e
-      LetCast v b x e -> letIn emptyDoc ("cast" <> tyArgs pp [b] <+> pp x) (prettyVal pp v) e
+      Deref v x e -> letIn emptyDoc ("ptr" <+> pp x) (prettyVal pp (scanVal v)) e
+      LetCast v b x e -> letIn emptyDoc ("cast" <> tyArgs pp [b] <+> pp x) (prettyVal pp (scanVal v)) e
       Unfold v x e -> letIn emptyDoc ("fold" <+> pp x) (pp v) e
       Unbox v x e -> letIn emptyDoc ("box" <+> prettyBind pp x) (pp v) e
       Unscalar v x e -> letIn emptyDoc ("scalar" <+> pp x) (pp v) e
-      IsNull v n (x,e) -> caseOf "is-null" (prettyVal pp v) [("null", n), (pp x, e)]
-      Unpack v vs x e -> letIn emptyDoc ("pack" <> brackets (commaSep (map tv vs)) <+> pp x) (prettyVal pp v) e
-      CaseLit v alts def -> caseOf "case" (prettyVal pp v) ([(prettyLit l, e) | (l,e) <- alts] ++ [("_", def)])
+      IsNull v n (x,e) -> caseOf "is-null" (prettyVal pp (scanVal v)) [("null", n), (pp x, e)]
+      Unpack v vs x e -> letIn emptyDoc ("pack" <> brackets (commaSep (map tv vs)) <+> pp x) (prettyVal pp (scanVal v)) e
+      CaseLit v alts def -> caseOf "case" (prettyVal pp (rawVal v)) ([(prettyLit l, e) | (l,e) <- alts] ++ [("_", def)])
       Dup n x e -> stmt (("dup" <> (if n == 1 then emptyDoc else brackets (pretty n))) <+> pp x) e
       Drop x e -> stmt ("drop" <+> pp x) e
       Free r e -> stmt ("free" <+> pp r) e
@@ -379,11 +379,11 @@ prettyExpr pp expr
                               ++ ["in" <+> align (prettyExpr pp e)])
       Jump j [] vs -> "jump" <+> nm j <> args pp vs
       Jump j ts vs -> "jump" <+> nm j <> tyArgs pp ts <> args pp vs
-      Plug c v -> atomVal pp c <> brackets (prettyVal pp v)
-      Append c d -> atomVal pp c <+> "++" <+> atomVal pp d
-      CtxCopy c -> "ctx-copy" <+> atomVal pp c
+      Plug c v -> atomVal pp (scanVal c) <> brackets (prettyVal pp (scanVal v))
+      Append c d -> atomVal pp (scanVal c) <+> "++" <+> atomVal pp (scanVal d)
+      CtxCopy c -> "ctx-copy" <+> atomVal pp (scanVal c)
       CastEv u t e -> "cast-ev" <> brackets (prettyV pp u <> comma <+> prettyV pp t) <+> align (prettyExpr pp e)
-      Memoize c d k v -> "memoize" <+> atomVal pp c <+> parens (side d <+> parens ("inj" <> pretty k <+> atomVal pp v))
+      Memoize c d k v -> "memoize" <+> atomVal pp (scanVal c) <+> parens (side d <+> parens ("inj" <> pretty k <+> atomVal pp v))
       Gen vs e -> "gen" <+> hsep (map tv vs) <> "." <+> align (prettyExpr pp e)
       Total k e -> "total" <+> pp k <> "." <+> align (prettyExpr pp e)
       Exceptional e -> "exceptional" <+> align (prettyExpr pp e)

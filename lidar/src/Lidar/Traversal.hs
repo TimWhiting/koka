@@ -43,7 +43,7 @@ descendA fn fa fv val
       Fold a v       -> Fold a <$> fa v
       InjLazy d a v  -> InjLazy d a <$> fa v
       Box v          -> Box <$> fv v
-      Scalar v       -> Scalar <$> fv v
+      Scalar v       -> Scalar <$> visitRaw fv v
       OpenCon c ts vs -> OpenCon c ts <$> traverse fv vs
       BoxAt r v      -> BoxAt <$> fn r <*> fv v
       Fun _          -> pure val
@@ -51,24 +51,44 @@ descendA fn fa fv val
       Constant _     -> pure val
       Lam _ _ _      -> pure val
 
+visitScan :: Functor f => (VVal -> f VVal) -> SVal -> f SVal
+visitScan f s = scanValue <$> f (scanVal s)
+
+visitRaw :: Functor f => (VVal -> f VVal) -> RVal -> f RVal
+visitRaw f r = rawValue <$> f (rawVal r)
+
+visitVal :: Functor f => (VVal -> f VVal) -> Val -> f Val
+visitVal f (SV s) = SV <$> visitScan f s
+visitVal f (RV r) = RV <$> visitRaw f r
+
 descendV :: Applicative f => (AVal -> f AVal) -> (VVal -> f VVal) -> VVal -> f VVal
-descendV fa fv val
-  = case val of
-      Inj i t v      -> Inj i t <$> fv v
-      Pair s r       -> Pair <$> fv s <*> fv r
-      Tuple vs       -> Tuple <$> traverse fv vs
-      Ptr a v        -> Ptr a <$> fa v
-      Pack t ts v    -> Pack t ts <$> fv v
-      TyApp v ts     -> (`TyApp` ts) <$> fv v
-      Up v           -> Up <$> fv v
-      Context b v    -> Context b <$> fv v
-      Some v         -> Some <$> fv v
-      Null _         -> pure val
-      Hole           -> pure val
-      Var _          -> pure val
-      UnitV          -> pure val
-      Lit _          -> pure val
-      NoReuse _ _    -> pure val   -- a description is not an operand
+descendV fa fv (VVal s r) =
+  case (s,r) of
+    (SUnit,_) -> rawVal <$> descendR r
+    (_,RUnit) -> scanVal <$> descendS s
+    _ -> VVal <$> visitScan fv s <*> visitRaw fv r
+  where
+    descendR v = case v of
+      RInj i t w -> RInj i t <$> visitRaw fv w
+      RTuple vs -> RTuple <$> traverse (visitRaw fv) vs
+      RVar _ -> pure v
+      RUnit -> pure v
+      RLit _ -> pure v
+    descendS v = case v of
+      SInj i t w -> SInj i t <$> visitScan fv w
+      STuple vs -> STuple <$> traverse (visitScan fv) vs
+      Ptr a w -> Ptr a <$> fa w
+      Pack t ts w -> Pack t ts <$> visitScan fv w
+      TyApp w ts -> flip TyApp ts <$> visitScan fv w
+      Up w -> Up <$> visitScan fv w
+      Context b w -> Context b <$> visitScan fv w
+      Some w -> Some <$> visitScan fv w
+      Null _ -> pure v
+      Hole -> pure v
+      SVar _ -> pure v
+      SUnit -> pure v
+      SLit _ -> pure v
+      NoReuse _ _ -> pure v   -- a description is not an operand
 
 mapA :: (Path -> Path) -> (AVal -> AVal) -> (VVal -> VVal) -> AVal -> AVal
 mapA fn fa fv = runIdentity . descendA (Identity . fn) (Identity . fa) (Identity . fv)
@@ -120,20 +140,20 @@ descendB fn fv fb expr
       Unreachable _ _       -> pure expr
       Call f ts vs          -> Call f ts <$> traverse fv vs
       App f vs              -> App <$> fn f <*> traverse fv vs
-      Proj v i x e          -> (\v' (x',e') -> Proj v' i x' e') <$> fv v <*> one x [projStep i x] e
-      CaseV v alts          -> CaseV <$> fv v <*> traverse (\(i,x,e) -> (\(x',e') -> (i,x',e')) <$> one x [injVStep i x] e) alts
+      Proj v i x e          -> (\v' (x',e') -> Proj v' i x' e') <$> visitVal fv v <*> one x [projStep i x] e
+      CaseV v alts          -> CaseV <$> visitVal fv v <*> traverse (\(i,x,e) -> (\(x',e') -> (i,x',e')) <$> one x [injVStep i x] e) alts
       CaseA v alts def      -> CaseA <$> fn v <*> traverse (\(i,x,e) -> (\(x',e') -> (i,x',e')) <$> one x [injAStep i x] e) alts
                                        <*> traverse (\(x,e) -> one x [restStep [i | (i,_,_) <- alts]] e) def
       SplitA v k (x,e1) (y,e2) -> SplitA <$> fn v <*> pure k <*> one x [SLo k] e1 <*> one y [SHi k] e2
       IfWhnf v (x,e1) (y,e2) -> IfWhnf <$> fn v <*> one x [SWhnf] e1 <*> one y [SDelay] e2
-      Deref v x e           -> (\v' (x',e') -> Deref v' x' e') <$> fv v <*> one x [SDeref] e
-      LetCast v b x e       -> (\v' (x',e') -> LetCast v' b x' e') <$> fv v <*> one x [SCast] e
+      Deref v x e           -> (\v' (x',e') -> Deref v' x' e') <$> visitScan fv v <*> one x [SDeref] e
+      LetCast v b x e       -> (\v' (x',e') -> LetCast v' b x' e') <$> visitScan fv v <*> one x [SCast] e
       Unfold v x e          -> (\v' (x',e') -> Unfold v' x' e') <$> fn v <*> one x [SFold] e
       Unbox v x e           -> (\v' (x',e') -> Unbox v' x' e') <$> fn v <*> bind x [SScan] [SRaw] e
       Unscalar v x e        -> (\v' (x',e') -> Unscalar v' x' e') <$> fn v <*> one x [] e
-      Unpack v tvs x e      -> (\v' (x',e') -> Unpack v' tvs x' e') <$> fv v <*> one x [SPack] e
-      IsNull v n (x,e)      -> (\v' n' (x',e') -> IsNull v' n' (x',e')) <$> fv v <*> plain n <*> one x [SSome] e
-      CaseLit v alts def    -> CaseLit <$> fv v <*> traverse (\(l,e) -> (,) l <$> plain e) alts <*> plain def
+      Unpack v tvs x e      -> (\v' (x',e') -> Unpack v' tvs x' e') <$> visitScan fv v <*> one x [SPack] e
+      IsNull v n (x,e)      -> (\v' n' (x',e') -> IsNull v' n' (x',e')) <$> visitScan fv v <*> plain n <*> one x [SSome] e
+      CaseLit v alts def    -> CaseLit <$> visitRaw fv v <*> traverse (\(l,e) -> (,) l <$> plain e) alts <*> plain def
       CaseOpen v alts def -> CaseOpen <$> fn v <*> traverse (\(c,xs,e) -> (\(xs',e') -> (c,toBinds xs',e')) <$> fb (openSteps c xs) e) alts
                                           <*> plain def
       Gen tvs e             -> Gen tvs <$> plain e
@@ -150,13 +170,13 @@ descendB fn fv fb expr
       Join j tvs ps e1 e2   -> (\(ps',e1') e2' -> Join j tvs ps' e1' e2') <$> params ps e1 <*> plain e2
       JoinRec t ds e        -> JoinRec t <$> traverse (\(JoinDef j tvs ps e1) -> uncurry (JoinDef j tvs) <$> params ps e1) ds <*> plain e
       Jump j ts vs          -> Jump j ts <$> traverse fv vs
-      Append c d            -> Append <$> fv c <*> fv d
-      Plug c v              -> Plug <$> fv c <*> fv v
-      CtxCopy c             -> CtxCopy <$> fv c
+      Append c d            -> Append <$> visitScan fv c <*> visitScan fv d
+      Plug c v              -> Plug <$> visitScan fv c <*> visitScan fv v
+      CtxCopy c             -> CtxCopy <$> visitScan fv c
       CastEv u t e          -> CastEv u t <$> plain e
       Total k e             -> uncurry Total <$> one k [] e
       Exceptional e         -> Exceptional <$> plain e
-      Memoize c d k v       -> Memoize <$> fv c <*> pure d <*> pure k <*> fv v
+      Memoize c d k v       -> Memoize <$> visitScan fv c <*> pure d <*> pure k <*> fv v
   where
     plain e = snd <$> fb [] e
     params ps e = (\(xs,e') -> ([(x',m,t) | (x',(_,m,t)) <- zip (toBinds xs) ps],e')) <$> fb [(x,[]) | x <- paramPaths ps] e
@@ -374,8 +394,8 @@ holes :: VVal -> Int
 holes = getSum . holesV
   where
     holesV v = case v of
-                 Hole -> Sum 1
-                 Context _ _ -> Sum 0
+                 VHole -> Sum 1
+                 VContext _ _ -> Sum 0
                  _ -> getConst (descendV (Const . holesA) (Const . holesV) v)
     holesA a = case a of
                  Lam{} -> Sum 0
@@ -452,12 +472,12 @@ destructVOf :: VExpr -> Maybe (Destructuring VVal)
 destructVOf expr
   = case expr of
       SplitA{} -> Nothing
-      Proj v i x e          -> Just (Destructuring v [([x],e)] (\v' es -> Proj v' i x (head es)))
-      CaseV v alts          -> Just (Destructuring v [([x],e) | (_,x,e) <- alts] (\v' es -> CaseV v' [(i,x,e) | ((i,x,_),e) <- zip alts es]))
-      Deref v x e           -> Just (Destructuring v [([x],e)] (\v' es -> Deref v' x (head es)))
-      LetCast v b x e       -> Just (Destructuring v [([x],e)] (\v' es -> LetCast v' b x (head es)))
-      Unpack v tvs x e      -> Just (Destructuring v [([x],e)] (\v' es -> Unpack v' tvs x (head es)))
-      IsNull v n (x,e)      -> Just (Destructuring v [([],n),([x],e)] (\v' es -> IsNull v' (head es) (x,last es)))
+      Proj v i x e          -> Just (Destructuring (whole v) [([x],e)] (\v' es -> Proj (singleVal v') i x (head es)))
+      CaseV v alts          -> Just (Destructuring (whole v) [([x],e) | (_,x,e) <- alts] (\v' es -> CaseV (singleVal v') [(i,x,e) | ((i,x,_),e) <- zip alts es]))
+      Deref v x e           -> Just (Destructuring (scanVal v) [([x],e)] (\v' es -> Deref (scanValue v') x (head es)))
+      LetCast v b x e       -> Just (Destructuring (scanVal v) [([x],e)] (\v' es -> LetCast (scanValue v') b x (head es)))
+      Unpack v tvs x e      -> Just (Destructuring (scanVal v) [([x],e)] (\v' es -> Unpack (scanValue v') tvs x (head es)))
+      IsNull v n (x,e)      -> Just (Destructuring (scanVal v) [([],n),([x],e)] (\v' es -> IsNull (scanValue v') (head es) (x,last es)))
       CaseA{} -> Nothing
       Unfold{} -> Nothing
       Unbox{} -> Nothing

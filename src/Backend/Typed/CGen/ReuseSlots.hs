@@ -40,7 +40,7 @@ leafValues :: VType -> VVal -> [(VVal,Int)]
 leafValues t v
   = case (t,v) of
       (_, Tuple ws) | Just fs <- viewProd t -> concat (zipWith leafValues (map snd fs) ws)
-      (_, Var x) | Just _ <- viewProd t -> concat [leafValues s (Var y) | (y,_,s) <- fieldsAt x t]
-      (VScan (SExists _ s), Pack _ _ w) -> leafValues (VScan s) w
-      (VScan (SExists _ s), Var x) -> leafValues (VScan s) (Var (child x SPack))
+      (_, Var x) | Just _ <- viewProd t -> concat [leafValues s (valAt s y) | (y,_,s) <- fieldsAt x t]
+      (VScan (SExists _ s), VPack _ _ w) -> leafValues (VScan s) w
+      (VScan (SExists _ s), Var x) -> leafValues (VScan s) (scanVar (child x SPack))
       _ -> [(collapse v,i) | i <- [0 .. length (leaves t) - 1]]

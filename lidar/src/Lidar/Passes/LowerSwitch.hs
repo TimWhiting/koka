@@ -154,8 +154,8 @@ op isTest build xs = Op isTest build xs (fvE (build (Unreachable Nothing unitV))
 readStep :: VExpr -> Maybe ([Path],VExpr -> VExpr,VExpr)
 readStep expr
   = case expr of
-      Proj v@(Var _) i x b -> Just ([x],Proj v i x,b)
-      Deref v@(Var _) x b -> Just ([x],Deref v x,b)
+      Proj v@(PartVar _) i x b -> Just ([x],Proj v i x,b)
+      Deref v@(SVar _) x b -> Just ([x],Deref v x,b)
       Unfold v x b -> Just ([x],Unfold v x,b)
       Unbox v x b -> Just (bindPaths x,Unbox v x,b)
       CaseA v [(i,x,b)] Nothing -> Just ([x],\b' -> CaseA v [(i,x,b')] Nothing,b)

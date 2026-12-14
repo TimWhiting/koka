@@ -34,7 +34,7 @@ contifyProgram prog = perBody (\d -> evalM (contifyE (envOf prog) (defGamma d) (
 contifyE :: Env -> Gamma -> VExpr -> P VExpr
 contifyE env g expr
   = case expr of
-      Let f0 _ (Ret (Ptr _ lam@(Lam ps _ body))) rest
+      Let f0 _ (Ret (VPtr _ lam@(Lam ps _ body))) rest
         | let f = bindScan f0
         , tailOnly f rest
         , not (hasRegion body && any tokenTy (M.elems g))   -- no `[total]` region in token-threaded code
@@ -48,7 +48,7 @@ contifyE env g expr
                                   params = ps ++ zipWith (\q v -> (bindAt v q,Owned,v)) qs vs
                                   closed = renameE sub body
                               body' <- contifyE env (bindParams params M.empty) closed
-                              rest' <- contifyE env g (redirect f j (map Var captures) rest)
+                              rest' <- contifyE env g (redirect f j (zipWith valAt vs captures) rest)
                               return (Join j [] params body' rest')
                 Nothing -> descend
       _ -> descend
@@ -57,7 +57,7 @@ contifyE env g expr
 
 -- Elaboration applies a closure by dereferencing it into a boxed operand.
 callOf :: Path -> VExpr -> Maybe [VVal]
-callOf f (Deref (Var x) g (App h vs)) | x == f, g == h = Just vs
+callOf f (Deref (SVar x) g (App h vs)) | x == f, g == h = Just vs
 callOf _ _ = Nothing
 
 -- Ordinary uses, including captures and non-tail calls, prevent contification.

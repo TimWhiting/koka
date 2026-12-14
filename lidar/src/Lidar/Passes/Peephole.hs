@@ -34,7 +34,7 @@ expr captures g e
       e' <- descendTyped env g (lamsV lam) (expr captures) e
       return $ case e' of
         -- Removing the last use of a capture changes what closure creation consumes.
-        Proj (Var y) _ x b | let free = fvE b, not (usedIn x free)
+        Proj (PartVar y) _ x b | let free = fvE b, not (usedIn x free)
                            , S.notMember y captures || S.member y free -> b
         _ -> e'
   where
@@ -58,7 +58,7 @@ hoistDeep expr
     deep :: Int -> VVal -> Maybe (VVal, VVal -> VVal)
     -- only whole values of named types, whose tags have no offset in an enclosing sum
     deep d v
-      | d >= 24 && depth v > 8, Ptr _ _ <- v = Just (v,id)
+      | d >= 24 && depth v > 8, VPtr _ _ <- v = Just (v,id)
       | otherwise = case [(replace,r) | (w,replace) <- childrenV v, Just r <- [deep (d+1) w]] of
                       ((replace,(u,mk)):_) -> Just (u, replace . mk)
                       [] -> Nothing
@@ -76,10 +76,10 @@ childrenV v = case v of
   Inj i t w -> [(w,Inj i t)]
   Pair s r -> [(s,(`Pair` r)),(r,Pair s)]
   Tuple ws -> [(w,\x -> Tuple (before ++ x : after)) | (before,w:after) <- [splitAt i ws | i <- [0 .. length ws - 1]]]
-  Ptr a w -> [(u,Ptr a . rebuild) | (u,rebuild) <- childrenA w]
-  Pack t ts w -> [(w,Pack t ts)]
-  TyApp w ts -> [(w,\x -> TyApp x ts)]
-  Up w -> [(w,Up)]
+  VPtr a w -> [(u,VPtr a . rebuild) | (u,rebuild) <- childrenA w]
+  VPack t ts w -> [(w,VPack t ts)]
+  VTyApp w ts -> [(w,\x -> VTyApp x ts)]
+  VUp w -> [(w,VUp)]
   _ -> []
 
 childrenA :: AVal -> [(VVal, VVal -> AVal)]

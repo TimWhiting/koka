@@ -139,7 +139,7 @@ prepare pe expr
         -> do t <- maybe (fail ("unknown variable " ++ show x)) return (M.lookup x g)
               let inClosures f = runIdentity (descendE pure (pure . mapLams f) (const pure) expr)
                   rebind vt = do c <- lift (fresh "c")
-                                 prepare pe (Let (bindAt vt c) vt (Ret (Var x)) (inClosures (\_ _ -> renamePath x c)))
+                                 prepare pe (Let (bindAt vt c) vt (Ret (valAt vt x)) (inClosures (\_ _ -> renamePath x c)))
               case t of
                 S s -> rebind (VScan s)
                 R r -> rebind (rawV r)
@@ -148,7 +148,7 @@ prepare pe expr
                 A _ | Path n ss <- x, step : rest <- reverse ss
                     , let p = Path n (reverse rest), M.member p g
                     , Just bindAlias <- case step of
-                                          SDeref -> Just (Deref (Var p) x)
+                                          SDeref -> Just (Deref (SVar p) x)
                                           SFold -> Just (Unfold p x)
                                           _ -> Nothing
                     -> let rebind ps r e | S.member x (fvA (Lam ps r e)) = bindAlias e
@@ -449,10 +449,10 @@ readOf expr
 leadingRead :: VExpr -> Bool
 leadingRead expr
   = case expr of
-      Proj (Var _) _ _ _ -> True
+      Proj (PartVar _) _ _ _ -> True
       Unbox{} -> True
       Unscalar{} -> True
-      Deref (Var _) x (Unscalar z _ _) -> x == z
+      Deref (SVar _) x (Unscalar z _ _) -> x == z
       _ -> False
 
 percExpr :: PEnv -> Live -> VExpr -> P (VarSet,VExpr)
@@ -484,12 +484,12 @@ percExpr pe live expr
                         (,) u . k . Let r t call <$> enter pe live ending (Done (Ret (bindVal r t)))
       Jump j ts vs
         -> do (ms,cs) <- maybe (fail ("unknown join point " ++ show j)) return (M.lookup j (peJoins pe))
-              operation pe live (zip ms vs ++ [(captureMode pe c,Var c) | c <- cs]) (Jump j ts . take (length vs))
-      App f vs -> operation pe live ((Owned,Var f) : [(Owned,v) | v <- vs]) (App f . drop 1)
-      Append c d -> operation pe live [(Unique,c),(Unique,d)] (\[c',d'] -> Append c' d')
-      Plug c v -> operation pe live [(Unique,c),(Owned,v)] (\[c',v'] -> Plug c' v')
-      CtxCopy c -> operation pe live [(Owned,c)] (\[c'] -> CtxCopy c')
-      Memoize c d i v -> operation pe live [(Owned,c),(Owned,v)] (\[c',v'] -> Memoize c' d i v')
+              operation pe live (zip ms vs ++ [(captureMode pe c,scanVar c) | c <- cs]) (Jump j ts . take (length vs))
+      App f vs -> operation pe live ((Owned,scanVar f) : [(Owned,v) | v <- vs]) (App f . drop 1)
+      Append c d -> operation pe live [(Unique,scanVal c),(Unique,scanVal d)] (\[c',d'] -> Append (scanValue c') (scanValue d'))
+      Plug c v -> operation pe live [(Unique,scanVal c),(Owned,scanVal v)] (\[c',v'] -> Plug (scanValue c') (scanValue v'))
+      CtxCopy c -> operation pe live [(Owned,scanVal c)] (\[c'] -> CtxCopy (scanValue c'))
+      Memoize c d i v -> operation pe live [(Owned,scanVal c),(Owned,v)] (\[c',v'] -> Memoize (scanValue c') d i v')
       -- a body that holds references to its captures, which every jump passes. A join point
       -- that no jump reaches (`Simplify` can leave one, or this pass, by removing another) is
       -- removed: its captures are dropped before it, by aliases in scope in its body.
@@ -512,7 +512,7 @@ percExpr pe live expr
               (u,e') <- percB pe' live e
               (,) (removeWithin k u) . Total k <$> enter pe' (S.union live u) [k] e'
       CaseLit v alts def
-        -> do (u,es) <- branches pe live (usesOf pe (S.toList (fvV v))) [Branch pe [] [] e | e <- map snd alts ++ [def]] []
+        -> do (u,es) <- branches pe live (usesOf pe (S.toList (fvV (rawVal v)))) [Branch pe [] [] e | e <- map snd alts ++ [def]] []
               return (u,CaseLit v (zip (map fst alts) es) (last es))
       -- `LazyUpdate` frees a unique cell: the cell becomes a credit, which `free` consumes
       IfUnique x e1 e2
@@ -563,10 +563,10 @@ percRead pe live x expr
               (u,k) <- branchesB pe live (usesOf pe [x]) [Branch (bind pe (zip xs ts)) xs [] e | ((xs,e),ts) <- zip (dsAlts ds) tss]
               return (u,Read x (leadingRead expr) (fmap (dsBuild ds x) . k))
         | Just ds <- destructVOf expr
-        -> do t <- typeOfV pe (Var x)
+        -> do t <- typeOfV pe (dsScrut ds)
               tss <- liftE (altTypesV (peEnv pe) t expr)
               (u,k) <- branchesB pe live (usesOf pe [x]) [Branch (bind pe (zip xs ts)) xs [] e | ((xs,e),ts) <- zip (dsAlts ds) tss]
-              return (u,Read x (leadingRead expr) (fmap (dsBuild ds (Var x)) . k))
+              return (u,Read x (leadingRead expr) (fmap (dsBuild ds (dsScrut ds)) . k))
       _ -> fail ("not a read: " ++ show expr)
 
 -- the duplications at the start of an expression, before the rest of it
@@ -681,7 +681,7 @@ useVal pe moving Unique i v
        case w of
          Var x | Just (S t@SContext{}) <- M.lookup x (peGamma pe)
            -> do c <- fresh "ctx"
-                 return (k . Let (scanBind c) (VScan t) (CtxCopy w),j,Var c)
+                 return (k . Let (scanBind c) (VScan t) (CtxCopy (scanValue w)),j,scanVar c)
          _ -> return (k,j,w)
 useVal pe moving Owned i val
   = case val of
@@ -734,9 +734,10 @@ stepA pe occ v
 -- Lean's `isExclusiveUnsafe` would see the extra reference
 borrowable :: VVal -> Bool
 borrowable (Var _) = True
+borrowable (Small _) = True
 borrowable (Lit _) = True
 borrowable UnitV = True
-borrowable (Up v) = borrowable v
+borrowable (VUp v) = borrowable v
 borrowable _ = False
 
 resultOfCall :: PEnv -> Name -> [AType] -> P VType

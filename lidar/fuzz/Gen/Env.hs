@@ -11,7 +11,7 @@
   Datatypes and signatures are generated before the definitions, so that definitions can call
   each other (also mutually recursively) and datatypes can refer to each other. Types contain no
   credits, cells, tokens or lazy sums (see `Plan/FUZZ-PLAN.md`), and no `?` inside a heap
-  block. Context types `ctx⟨A,B⟩` come from a pool of closed types, in which B is mostly the
+  block. VContext types `ctx⟨A,B⟩` come from a pool of closed types, in which B is mostly the
   type of a field that a context of A can have its hole in (`holeTypes`).
 
   The IR has no kinds: the generator keeps them apart by number. The type parameters of

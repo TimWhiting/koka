@@ -153,7 +153,7 @@ allocate full stmt
       Just (u,m,t)
         -> do j <- fresh "reusejp"
               x <- root <$> fresh "alloc"
-              e <- allocate full (replace u (Var x) stmt)
+              e <- allocate full (replace u (scanVar x) stmt)
               (u',bs) <- hoist u
               body <- test full (Jump j [] [u'])
               return (lets bs (Join j [] [(scanBind x,m,t)] e body))
@@ -164,7 +164,7 @@ merge :: Full -> VExpr -> (Path,Mode,VType,VVal -> VExpr,[VVal]) -> X VExpr
 merge full expr (r,m,t,stmt,us)
   = do j <- fresh "reusejp"
        x <- root <$> fresh "alloc"
-       e <- allocate full (stmt (Var x))
+       e <- allocate full (stmt (scanVar x))
        hs <- mapM hoist us
        let jumps f = withArms expr [lets bs (f (Jump j [] [u'])) | (u',bs) <- hs]
        when (length (nub (map tagOf us)) > 1) (modify (\(n,u) -> (n,S.insert r u)))
@@ -174,8 +174,8 @@ merge full expr (r,m,t,stmt,us)
                  return (Join j [] [(scanBind x,m,t)] e (IfFull r (jumps id) slow))
   where
     tagOf v = case v of
-                Context _ k -> tagOf k
-                Ptr _ a -> tagA a
+                VContext _ k -> tagOf k
+                VPtr _ a -> tagA a
                 _ -> Nothing
     tagA a = case a of
                Fold _ b -> tagA b
@@ -197,8 +197,8 @@ shared full alts
            r <- case nub [filter may (nub (credits u)) | u <- us] of
                   [[r]] -> Just r
                   _ -> Nothing
-           case (nub [(m,t) | (_,m,t) <- ps], nub [replace u (Var hole) e | (u,e) <- zip us alts]) of
-             ([(m,t)],[stmt]) -> Just (r,m,t,\v -> replace (Var hole) v stmt,us)
+           case (nub [(m,t) | (_,m,t) <- ps], nub [replace u (scanVar hole) e | (u,e) <- zip us alts]) of
+             ([(m,t)],[stmt]) -> Just (r,m,t,\v -> replace (scanVar hole) v stmt,us)
              _ -> Nothing
 
 -- the alternatives of a case
@@ -217,10 +217,10 @@ hoist :: VVal -> X (VVal,[(Path,VType,VVal)])
 hoist u = runStateT (descendV hoistA hoistV u) []
   where
     hoistV v = case v of
-                 Ptr a c | holes v == 0 && allocates c
+                 VPtr a c | holes v == 0 && allocates c
                    -> do y <- lift (root <$> fresh "alloc")
                          modify (++ [(y,VScan (SPtr a),v)])
-                         return (Var y)
+                         return (scanVar y)
                  _ -> descendV hoistA hoistV v
     hoistA = descendA pure hoistA hoistV
 
@@ -258,8 +258,8 @@ pick :: (Path -> Bool) -> VExpr -> Maybe (VVal,Mode,VType)
 pick may stmt = getFirst (foldMap (First . pickV) (values stmt))
   where
     pickV v = case v of
-                Context b k@(Ptr a _) -> pickV k <|> self Unique (VScan (SContext Full a b))
-                Ptr a c | holes v == 0, Just r <- boxCredit c, may r
+                VContext b k@(VPtr a _) -> pickV k <|> self Unique (VScan (SContext Full a b))
+                VPtr a c | holes v == 0, Just r <- boxCredit c, may r
                   -> inner <|> self Owned (VScan (SPtr a))
                 _ -> inner
       where

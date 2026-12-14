@@ -96,9 +96,9 @@ reuseBox t r = reads False []
     reads plain ds expr
       = case expr of
           Free r' e | r' == r, not plain -> reads True ds e
-          Deref (Var x) _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
-          Proj (Var x) _ _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
-          LetCast (Var x) _ _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
+          Deref (SVar x) _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
+          Proj (PartVar x) _ _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
+          LetCast (SVar x) _ _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
           Unfold x _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
           Drop y e | Just f <- fieldOf y -> reads plain (ds ++ [(Drop y,f)]) e
           -- a dropped sum
@@ -117,7 +117,7 @@ reuseBox t r = reads False []
            else do j <- state (freshNameFrom "dsj")
                    let (ps,give,giveNone)
                          | plain = ([],Free (child t SCredit) (Jump j [] []),Jump j [] [])
-                         | otherwise = ([(scanBind r,Owned,t')],Jump j [] [Var (child t SCredit)],Jump j [] [NoReuse n desc])
+                         | otherwise = ([(scanBind r,Owned,t')],Jump j [] [scanVar (child t SCredit)],Jump j [] [VNoReuse n desc])
                    return (Join j [] ps body (IfUnique t (Destruct t (dropped give)) (passed (Drop t giveNone))))
 
 -- Duplicate `v : t` except for its fields `xs`, which the unique branch drops.

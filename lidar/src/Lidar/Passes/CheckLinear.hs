@@ -539,18 +539,19 @@ ownedV env g val
       Var x -> consume env g x
       UnitV -> return noUse
       Lit _ -> return noUse
-      NoReuse _ _ -> return noUse
+      Small _ -> return noUse
+      VNoReuse _ _ -> return noUse
       Inj _ _ _ -> children
       Pair _ _ -> children
       Tuple _ -> children
-      Ptr _ _ -> children
-      Pack _ _ _ -> children
-      TyApp _ _ -> children
-      Up _ -> children
-      Hole -> return noUse
-      Context _ k -> ownedV env g k
-      Some v -> ownedV env g v
-      Null _ -> return noUse
+      VPtr _ _ -> children
+      VPack _ _ _ -> children
+      VTyApp _ _ -> children
+      VUp _ -> children
+      VHole -> return noUse
+      VContext _ k -> ownedV env g k
+      VSome v -> ownedV env g v
+      VNull _ -> return noUse
   where
     children = uses (getConst (descendV (\a -> Const [ownedA env g a]) (\v -> Const [ownedV env g v]) val))
 
@@ -571,7 +572,7 @@ ownedA env g val
       InjLazy _ _ v -> ownedA env g v
       Box v -> ownedV env g v
       Constant _ -> return noUse
-      Scalar v -> ownedV env g v
+      Scalar v -> ownedV env g (rawVal v)
       OpenCon _ _ vs -> uses (map (ownedV env g) vs)
       -- the value is evaluated before the block is written
       BoxAt r v -> uses [ownedV env g v, consume env g r]
@@ -583,14 +584,15 @@ uniqueV env g val
       Var x -> uniqueName env g x
       UnitV -> return noUse
       Lit _ -> return noUse
+      Small _ -> return noUse
       Inj _ _ w -> uniqueV env g w
       Pair s r -> uses [uniqueV env g s, ownedV env g r]
       Tuple vs -> uses (map (uniqueV env g) vs)
-      Pack _ _ w -> uniqueV env g w
-      Context _ k -> ownedV env g k
-      Some w -> uniqueV env g w
-      Null _ -> return noUse
-      Up w -> uniqueV env g w
+      VPack _ _ w -> uniqueV env g w
+      VContext _ k -> ownedV env g k
+      VSome w -> uniqueV env g w
+      VNull _ -> return noUse
+      VUp w -> uniqueV env g w
       _ -> fail ("unique use of a value that is not unique: " ++ show val)
 
 borrowedV :: Env -> Gamma -> VVal -> L Use
@@ -615,7 +617,7 @@ checkE env g js q expr@(Unscalar z x e)
        [[tx]] <- liftE (altTypes env t expr)
        before (readVar env g z) (checkE env (bindAll [(x,tx)] g) js q e)
 checkE env g js q expr
-  | Just ds <- destructAOf expr = destructE (liftE (inferVar g (dsScrut ds))) (Var (dsScrut ds)) (dsAlts ds)
+  | Just ds <- destructAOf expr = destructE (liftE (inferVar g (dsScrut ds))) (scanVar (dsScrut ds)) (dsAlts ds)
   | Just ds <- destructVOf expr = destructE (liftE (inferV env g (dsScrut ds) >>= sortedTy)) (dsScrut ds) (dsAlts ds)
   where
     destructE infer v alts
@@ -732,20 +734,20 @@ checkE env g js q expr
               u <- consume env g z
               before (return u{ uNet = M.empty }) (checkE env g' js q e)
       -- appending and copying give a unique context, plugging and memoizing an owned value
-      Append c d -> uses [uniqueV env g c, uniqueV env g d]
-      CtxCopy c -> ownedV env g c
+      Append c d -> uses [uniqueV env g (scanVal c), uniqueV env g (scanVal d)]
+      CtxCopy c -> ownedV env g (scanVal c)
       CastEv _ _ e -> ownedResult expr >> checkE env g M.empty Owned e
       -- the region makes its token, which its body consumes
       Exceptional e -> checkE env g M.empty q e
       Total k e -> do ownedResult expr
                       leave [(k,Owned)] =<< withOwners [(k,Owned)] (checkE env (M.insert k (S SWorld) g) M.empty Owned e)
-      Plug c v -> ownedResult expr >> uses [uniqueV env g c, ownedV env g v]
+      Plug c v -> ownedResult expr >> uses [uniqueV env g (scanVal c), ownedV env g (scanVal v)]
       -- after `Passes.LazyUpdate`, only a cell is memoized (not `[memoize-ptr]`)
-      Memoize c _ _ v -> do tc <- liftE (inferV env g c)
+      Memoize c _ _ v -> do tc <- liftE (inferV env g (scanVal c))
                             case tc of
-                              VScan SCell{} -> ownedResult expr >> uses [ownedV env g v, ownedV env g c]
+                              VScan SCell{} -> ownedResult expr >> uses [ownedV env g v, ownedV env g (scanVal c)]
                               _ -> fail ("memoizing into a non-cell: " ++ show c)
-      CaseLit v alts def -> before (borrowedV env g v) (branches =<< mapM (checkE env g js q) (def : map snd alts))
+      CaseLit v alts def -> before (borrowedV env g (rawVal v)) (branches =<< mapM (checkE env g js q) (def : map snd alts))
       _ -> fail "unexpected destructuring form"
   where
     ownedResult e = when (q == Unique) (fail ("unique result of an expression without one: " ++ show e))

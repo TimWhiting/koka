@@ -122,9 +122,9 @@ jaE decl joins outer borrowed scope expr
                e0' = jaE decl (M.insert j caps joins) outer borrowed scope e0
                args0 = transpose (jumpArgs j e0') ++ repeat []
                -- the reads of fields that every jump passes to an owned parameter
-               hoisted = [(y,p,i) | ((_,Owned,_),Var y : vs) <- zip ps args0, all (== Var y) vs, not (inScope y scope)
-                                  , y `notElem` bindersE e1', rs@((p,i):_) <- [readsOf y e0'], all (== (p,i)) rs
-                                  , length rs == length (filter (== y) (bindersE e0')), inScope p scope]
+               hoisted = [(y,p,i) | ((_,Owned,_),arg@(Var y) : vs) <- zip ps args0, all (== arg) vs, not (inScope y scope)
+                                  , y `notElem` bindersE e1', rs@((p@(PartVar z),i):_) <- [readsOf y e0'], all (== (p,i)) rs
+                                  , length rs == length (filter (== y) (bindersE e0')), inScope z scope]
                e2' = unread (S.fromList [y | (y,_,_) <- hoisted]) e0'
                scope' = bindScope [y | (y,_,_) <- hoisted] scope
                bound = S.fromList (bindersE e1' ++ bindersE e2')
@@ -145,12 +145,12 @@ jaE decl joins outer borrowed scope expr
                             Var y -> M.findWithDefault Nothing y (dCredits decl)
                             _ -> Nothing
                isNoReuse v = case v of
-                               NoReuse _ _ -> True
+                               VNoReuse _ _ -> True
                                _ -> False
                described (Contents _ v _) = all (`inScope` scope') (foldMap fvV v)
                (ps',body) = capture scope' (zipWith describe ps args) ys e1'
                join = Join j tvs ps' body (substJump j (\ts -> Jump j ts . kept ys) e2')
-           in foldr (\(y,p,i) -> Proj (Var p) i y) join hoisted
+           in foldr (\(y,p,i) -> Proj p i y) join hoisted
       -- the captures of a lambda are owned
       _ -> runIdentity (descendE pure (lamsV (\ps _ e -> Identity (jaE decl M.empty (scopePaths scope) (borrowedOf ps) (lamScope ps e) e)))
                                  (\xs e -> Identity (jaE decl joins outer borrowed (bindAlt expr xs scope) e)) expr)
@@ -195,11 +195,11 @@ kept :: [Maybe VVal] -> [a] -> [a]
 kept ys vs = [v | (v,Nothing) <- zip vs ys]
 
 -- the variable and field of each borrowed `[proj]` that binds `y`
-readsOf :: Path -> VExpr -> [(Path,Int)]
+readsOf :: Path -> VExpr -> [(Val,Int)]
 readsOf y expr = here ++ getConst (descendAll (\_ e -> Const (readsOf y e)) expr)
   where
     here = case expr of
-             Proj (Var p) i x _ | x == y -> [(p,i)]
+             Proj p@(PartVar _) i x _ | x == y -> [(p,i)]
              _ -> []
 
 -- remove the `[proj]`s that bind the variables `ys`

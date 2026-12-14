@@ -484,8 +484,9 @@ type TypeDefs = M.Map Name TypeDef
 -- Immediates: the literals of raw types, and the small integers of `int*` (`isSmallInt`). The
 -- type of a literal, `type(l)` (`Query.litType`), is `int*` (a builtin abstract type, `APrim`)
 -- or a raw type. A raw integer literal is in the range of its type (`intRange`).
-data Lit = LitSmallInt Integer
-         | LitInt IntType Integer
+newtype SLit = LitSmallInt Integer deriving (Eq,Ord,Show)
+
+data RLit = LitInt IntType Integer
          | LitChar Char
          | LitFloat Double
          | LitFloat32 Float
@@ -493,13 +494,10 @@ data Lit = LitSmallInt Integer
 
 -- IR comparisons are structural: a NaN must equal itself, and the two signed
 -- zeros must remain distinct when a pass compares expressions for substitution.
-instance Eq Lit where
+instance Eq RLit where
   x == y = compare x y == EQ
 
-instance Ord Lit where
-  compare (LitSmallInt x) (LitSmallInt y) = compare x y
-  compare LitSmallInt{} _ = LT
-  compare _ LitSmallInt{} = GT
+instance Ord RLit where
   compare (LitInt t x) (LitInt u y) = compare (t,x) (u,y)
   compare LitInt{} _ = LT
   compare _ LitInt{} = GT
@@ -524,7 +522,7 @@ isSmallInt n = -(2^(29::Int)) <= n && n < 2^(29::Int)
 
 -- an `int*` literal: an immediate if it is small, otherwise a constant
 intLit :: Integer -> VVal
-intLit n = if isSmallInt n then Lit (LitSmallInt n) else constVal (ConstInt n)
+intLit n = if isSmallInt n then VVal (SLit (LitSmallInt n)) RUnit else constVal (ConstInt n)
 
 -- a `string*` literal
 stringLit :: String -> VVal
@@ -532,7 +530,7 @@ stringLit s = constVal (ConstString s)
 
 -- a pointer to a constant
 constVal :: Constant -> VVal
-constVal c = Ptr (APrim (constPrim c)) (Constant c)
+constVal c = VVal (Ptr (APrim (constPrim c)) (Constant c)) RUnit
 
 constPrim :: Constant -> Prim
 constPrim c
@@ -544,9 +542,9 @@ constPrim c
 intValue :: VVal -> Maybe Integer
 intValue val
   = case val of
-      Lit (LitSmallInt n) -> Just n
-      Lit (LitInt _ n) -> Just n
-      Ptr _ (Constant (ConstInt n)) -> Just n
+      VVal (SLit (LitSmallInt n)) RUnit -> Just n
+      VVal SUnit (RLit (LitInt _ n)) -> Just n
+      VVal (Ptr _ (Constant (ConstInt n))) RUnit -> Just n
       _ -> Nothing
 
 -- Variables are paths, as in the paper: a root followed by the steps of the destructurings
@@ -669,10 +667,10 @@ scanBind x = Bind x (partner x)
 
 -- the variable of a binder at a type of one sort (`bindVal`), Nothing at a pair type
 bindVar :: Bind -> VType -> Maybe Path
-bindVar x t
-  = case bindVal x t of
-      Var y -> Just y
-      _ -> Nothing
+bindVar (Bind x y) t = case t of
+  VScan _ -> Just x
+  VRaw _ -> Just y
+  VPair _ _ -> Nothing
 
 -- Koka names may end in primes but contain no @ (only hidden names do, never before a prime),
 -- so x@' is not also the name of another variable
@@ -687,37 +685,17 @@ bindTys (Bind x y) (VType s r) = [(x,S s),(y,R r)]
 paramTys :: [(Bind,Mode,VType)] -> [(Path,Ty)]
 paramTys ps = concat [bindTys x t | (x,_,t) <- ps]
 
--- The value of a binder at type t: the pair of its parts, or just the part that is not 𝟙
--- (the scan part if both are). This is how a V value refers to variables.
 bindVal :: Bind -> VType -> VVal
-bindVal (Bind x y) t = pairVal t (Var x) (Var y)
+bindVal (Bind x y) t = case t of
+  VScan _ -> VVal (SVar x) RUnit
+  VRaw _ -> VVal SUnit (RVar y)
+  VPair _ _ -> VVal (SVar x) (RVar y)
 
--- the value of type t with the parts s and r: `⟨s | r⟩`, or just the part that is not 𝟙
-pairVal :: VType -> VVal -> VVal -> VVal
-pairVal t s r
-  = case t of
-      VScan _ -> s
-      VRaw _ -> r
-      VPair _ _ -> Pair s r
-
--- the parts of a value of type t, the inverse of `pairVal`: a pair is always a `[pair]`
-valParts :: VType -> VVal -> (VVal,VVal)
-valParts t v
-  = case (t,v) of
-      (_, Pair s r) -> (s,r)
-      (VScan _, _) -> (v,UnitV)
-      (VRaw _, _) -> (UnitV,v)
-      (VPair _ _, _) -> error ("Lidar.Syntax.valParts: a value of a pair type that is not a pair: " ++ show v)
-
--- the variables of a binder x at type t that `bindVal` mentions, with the parts of the
--- value v of type t that they get
 bindParts :: Bind -> VType -> VVal -> [(Path,VVal)]
-bindParts (Bind x y) t v
-  = case (t,v) of
-      (VScan _, _) -> [(x,v)]
-      (VRaw _, _) -> [(y,v)]
-      (VPair _ _, Pair s r) -> [(x,s),(y,r)]
-      (VPair _ _, _) -> error ("Lidar.Syntax.bindParts: a value of a pair type that is not a pair: " ++ show v)
+bindParts (Bind x y) t (VVal s r) = case t of
+  VScan _ -> [(x,scanVal s)]
+  VRaw _ -> [(y,rawVal r)]
+  VPair _ _ -> [(x,scanVal s),(y,rawVal r)]
 
 -- the parts of the contents of a box z (`[unbox]`)
 contentsOf :: Path -> Bind
@@ -789,7 +767,7 @@ data AVal
   --   Γ ⊢ scalar v : Scalar raw
   --
   -- Allocates only if the value is not immediate.
-  | Scalar VVal
+  | Scalar RVal
 
   --   C : ∀ā. V̄ -> T⟨ā⟩ ∈ Σ    Γᵢ ⊢ vᵢ : Vᵢ[B̄/ā]
   --  ───────────────────────────────────────────── [open-con]
@@ -819,7 +797,12 @@ data AVal
   deriving (Eq,Ord,Show)
 
 -- Unboxed values `Γ ⊢ v :q V`.
-data VVal
+data VVal = VVal SVal RVal deriving (Eq,Ord,Show)
+data Val = SV SVal | RV RVal deriving (Eq,Ord,Show)
+data RVal = RVar Path | RUnit | RLit RLit | RInj Int RType RVal | RTuple [RVal]
+  deriving (Eq,Ord,Show)
+
+data SVal
   --  ───────────────── [var]
   --   x :q S ⊢ x :q ⟨S | 𝟙⟩        x : R ⊢ x :q ⟨𝟙 | R⟩
   --
@@ -827,22 +810,22 @@ data VVal
   -- `[pair]` of its variables (`bindVal`). A boxed variable (bound by
   -- `[case-a]`, `[deref]` or `[unfold]`) is only an operand: of a destructuring, `[unscalar]`,
   -- `[drop]`, `[dup]`, `[if-unique]` or `[app]`. It cannot be stored again as a boxed value.
-  = Var Path
+  = SVar Path
 
   --  ─────────────── [unit]
   --   ∅ ⊢ () :q 𝟙
-  | UnitV
+  | SUnit
 
   --  ───────────────────── [lit]
   --   ∅ ⊢ l :q type(l)
   --
   -- An immediate, at any mode.
-  | Lit Lit
+  | SLit SLit
 
   --   Γ ⊢ v :q Vᵢ
   --  ──────────────────────── [inj]
   --   Γ ⊢ injᵢ v :q ⊕ⱼ Vⱼ
-  | Inj Int VType VVal
+  | SInj Int SType SVal
 
   --   Γᵢ ⊢ vᵢ :q Vᵢ   (for each i)
   --  ──────────────────────────────────────────────── [tuple]
@@ -850,15 +833,7 @@ data VVal
   --
   -- The fields are named by their position (`posField`). The Vᵢ all have the same sort, so
   -- the product is a scan type or a raw type (`sortedProd`); a pair builds a mixed value.
-  | Tuple [VVal]
-
-  --   Γ₁ ⊢ s :q S    Γ₂ ⊢ r : R
-  --  ───────────────────────────── [pair]
-  --   Γ₁, Γ₂ ⊢ ⟨s | r⟩ :q ⟨S | R⟩
-  --
-  -- Only the scan part carries the mode. The raw part is copied freely. A pair occurs only at
-  -- the top of a value: no other value form takes one.
-  | Pair VVal VVal
+  | STuple [SVal]
 
   --   Γ ⊢ v : A
   --  ───────────────── [ptr]
@@ -870,14 +845,14 @@ data VVal
   --   Γ ⊢ v :q V[B̄/ā]
   --  ──────────────────────────── [pack]
   --   Γ ⊢ pack[B̄] v :q ∃ā. V
-  | Pack VType [AType] VVal
+  | Pack SType [AType] SVal
 
   --   Γ ⊢ v :q (∀ā. A)*
   --  ──────────────────────────── [tyapp]
   --   Γ ⊢ v[B̄] :q (A[B̄/ā])*
   --
   -- The paper's `[inst]`, on pointers so that it keeps the memory layout.
-  | TyApp VVal [AType]
+  | TyApp SVal [AType]
 
   --   Γ ⊢ v :q A*
   --  ──────────────────── [up]
@@ -886,7 +861,7 @@ data VVal
   -- A cast to Koka's top type `any`, for front ends whose typing the IR cannot express (such
   -- as erased dependent types). A no-op at run time that keeps the mode. The cast back is
   -- `[let-cast]`.
-  | Up VVal
+  | Up SVal
 
   --  ────────────────────── [no-reuse]
   --   ∅ ⊢ no-reuse n : ◇n
@@ -920,7 +895,7 @@ data VVal
   --
   -- A fresh context is unique. The annotation is B. Code generation records the context path
   -- in the headers of the blocks on the way to `□`.
-  | Context AType VVal
+  | Context AType SVal
 
   --   Γ ⊢ v :q S
   --  ──────────────────── [some]
@@ -928,7 +903,7 @@ data VVal
   --
   -- A value that is not null. A no-op at run time. The `some` of a pair is
   -- `⟨some s | r⟩` (`Build.someVal`).
-  | Some VVal
+  | Some SVal
 
   --   S contains no credits or cells
   --  ─────────────────────────── [null]
@@ -937,8 +912,136 @@ data VVal
   -- The dummy value of a yield. It has every mode, as `:! S?` promises nothing about the null.
   -- Code generation fills its niche (`CGen.yieldedValue`). The null of a pair is
   -- `⟨null[S] | d⟩` with the raw dummy d (`Build.nullVal`).
-  | Null VType
+  | Null SType
   deriving (Eq,Ord,Show)
+
+-- Embeddings of single-sort values. Passes that visit an operand of
+-- either sort use these to share their recursion.
+scanVal :: SVal -> VVal
+scanVal s = VVal s RUnit
+
+rawVal :: RVal -> VVal
+rawVal r = VVal SUnit r
+
+whole :: Val -> VVal
+whole (SV s) = scanVal s
+whole (RV r) = rawVal r
+
+scanValue :: VVal -> SVal
+scanValue (VVal s RUnit) = s
+scanValue v = error ("expected a scan value: " ++ show v)
+
+rawValue :: VVal -> RVal
+rawValue (VVal SUnit r) = r
+rawValue v = error ("expected a raw value: " ++ show v)
+
+singleVal :: VVal -> Val
+singleVal (VVal s RUnit) = SV s
+singleVal (VVal SUnit r) = RV r
+singleVal v = error ("expected a single sort: " ++ show v)
+
+varPathOf :: VVal -> Maybe Path
+varPathOf (VVal (SVar x) RUnit) = Just x
+varPathOf (VVal SUnit (RVar x)) = Just x
+varPathOf _ = Nothing
+
+pattern Var :: Path -> VVal
+pattern Var x <- (varPathOf -> Just x)
+
+pattern PartVar :: Path -> Val
+pattern PartVar x <- (whole -> Var x)
+
+-- A path renaming carries no sort. Keep the sort at its occurrence.
+renameVar :: VVal -> Path -> VVal
+renameVar v = if hasRaw v then rawVar else scanVar
+
+scanVar :: Path -> VVal
+scanVar = scanVal . SVar
+
+rawVar :: Path -> VVal
+rawVar = rawVal . RVar
+
+pattern UnitV :: VVal
+pattern UnitV = VVal SUnit RUnit
+
+pattern Lit :: RLit -> VVal
+pattern Lit l = VVal SUnit (RLit l)
+
+pattern Small :: SLit -> VVal
+pattern Small l = VVal (SLit l) RUnit
+
+pattern VPtr :: AType -> AVal -> VVal
+pattern VPtr a v = VVal (Ptr a v) RUnit
+
+pattern VHole :: VVal
+pattern VHole = VVal Hole RUnit
+
+pattern VNoReuse :: Int -> Maybe Contents -> VVal
+pattern VNoReuse n p = VVal (NoReuse n p) RUnit
+
+pattern VNull :: VType -> VVal
+pattern VNull t <- VVal (Null (VScan -> t)) RUnit where
+  VNull t = scanVal (Null (onlyScan t))
+
+onlyScan :: VType -> SType
+onlyScan (VScan s) = s
+onlyScan t = error ("expected scan type: " ++ show t)
+
+pattern VPack :: VType -> [AType] -> VVal -> VVal
+pattern VPack t ts v <- VVal (Pack (VScan -> t) ts (scanVal -> v)) RUnit where
+  VPack t ts v = scanVal (Pack (onlyScan t) ts (scanValue v))
+
+pattern VTyApp :: VVal -> [AType] -> VVal
+pattern VTyApp v ts <- VVal (TyApp (scanVal -> v) ts) RUnit where
+  VTyApp v ts = scanVal (TyApp (scanValue v) ts)
+
+pattern VUp :: VVal -> VVal
+pattern VUp v <- VVal (Up (scanVal -> v)) RUnit where
+  VUp v = scanVal (Up (scanValue v))
+
+pattern VContext :: AType -> VVal -> VVal
+pattern VContext t v <- VVal (Context t (scanVal -> v)) RUnit where
+  VContext t v = scanVal (Context t (scanValue v))
+
+pattern VSome :: VVal -> VVal
+pattern VSome v <- VVal (Some (scanVal -> v)) RUnit where
+  VSome v = scanVal (Some (scanValue v))
+
+tupleValues :: VVal -> Maybe [VVal]
+tupleValues (VVal (STuple vs) RUnit) = Just (map scanVal vs)
+tupleValues (VVal SUnit (RTuple vs)) = Just (map rawVal vs)
+tupleValues _ = Nothing
+
+pattern Tuple :: [VVal] -> VVal
+pattern Tuple vs <- (tupleValues -> Just vs) where
+  Tuple vs | any hasRaw vs = rawVal (RTuple (map rawValue vs))
+           | otherwise = scanVal (STuple (map scanValue vs))
+
+hasRaw :: VVal -> Bool
+hasRaw (VVal _ RUnit) = False
+hasRaw _ = True
+
+injection :: VVal -> Maybe (Int,VType,VVal)
+injection (VVal (SInj i t v) RUnit) = Just (i,VScan t,scanVal v)
+injection (VVal SUnit (RInj i t v)) = Just (i,VRaw t,rawVal v)
+injection _ = Nothing
+
+pattern Inj :: Int -> VType -> VVal -> VVal
+pattern Inj i t v <- (injection -> Just (i,t,v)) where
+  Inj i (VScan s) v = scanVal (SInj i s (scanValue v))
+  Inj i (VRaw r) v = rawVal (RInj i r (rawValue v))
+  Inj _ t _ = error ("injection into " ++ show t)
+
+mixedValue :: VVal -> Maybe (VVal,VVal)
+mixedValue (VVal SUnit _) = Nothing
+mixedValue (VVal _ RUnit) = Nothing
+mixedValue (VVal s r) = Just (scanVal s,rawVal r)
+
+pattern Pair :: VVal -> VVal -> VVal
+pattern Pair s r <- (mixedValue -> Just (s,r)) where
+  Pair s r = VVal (scanValue s) (rawValue r)
+
+{-# COMPLETE Var, UnitV, Lit, Small, Inj, Tuple, Pair, VPtr, VHole, VNoReuse, VNull, VPack, VTyApp, VUp, VContext, VSome #-}
 
 -- A recursive join point `j⟨ā⟩(x̄ :q̄ V̄) = e` of a group (`[join-rec]`).
 data JoinDef = JoinDef{ joinName :: Name, joinTVars :: [TVar], joinParams :: [(Bind,Mode,VType)], joinBody :: VExpr }
@@ -1033,7 +1136,7 @@ data VExpr
   -- Binds field i of a product; the other fields stay available. Products are logical: their
   -- fields are in source order and may be products themselves, and code generation lays out
   -- their leaves in memory order (`Layout.layout`). A pair is not a product.
-  | Proj VVal Int Path VExpr
+  | Proj Val Int Path VExpr
 
   --   Γ₁ ⊢ v :^ ⊕ᵢ Vᵢ    Γ₂, xᵢ :^ Vᵢ ⊢ eᵢ : W   (for each i)
   --  ────────────────────────────────────────────────────────── [case]
@@ -1042,7 +1145,7 @@ data VExpr
   -- Every alternative occurs once, in the order in which to test them. Each Vᵢ has the
   -- sort of the sum or is unit. For a variable scrutinee z, branch i substitutes injᵢ xᵢ
   -- for z in credit descriptions.
-  | CaseV VVal [(Int,Path,VExpr)]
+  | CaseV Val [(Int,Path,VExpr)]
 
   --   Γ₁ ⊢ v :^ ⊕ⱼ∈J Aⱼ    Γ₂, xᵢ :^ Aᵢ ⊢ eᵢ : W (i ∈ I)    Γ₂, d :^ ⊕ⱼ∈J\I Aⱼ ⊢ e : W
   --  ──────────────────────────────────────────────────────────────────────────── [case-a]
@@ -1071,7 +1174,7 @@ data VExpr
   --   Γ₁ ⊢ v :^ A*    Γ₂, x :^ A ⊢ e : W
   --  ───────────────────────────────────── [deref]
   --   Γ₁, Γ₂ ⊢ let ptr x = v in e : W
-  | Deref VVal Path VExpr
+  | Deref SVal Path VExpr
 
   --   Γ₁ ⊢ v :^ A*    Γ₂, x :^ B* ⊢ e : W
   --  ───────────────────────────────────── [let-cast]
@@ -1086,7 +1189,7 @@ data VExpr
   -- pointer at another type), which is owned and unique where z is. Unlike the binders of
   -- other destructurings, it has a pointer type, so it is a value. A cast of z while z.cast is
   -- in scope casts z.cast (`Paths`).
-  | LetCast VVal AType Path VExpr
+  | LetCast SVal AType Path VExpr
 
   --   data T⟨ā⟩ := A ∈ Σ    Γ₁ ⊢ v :^ T⟨B̄⟩    Γ₂, x :^ A[B̄/ā] ⊢ e : W
   --  ──────────────────────────────────────────────────────────────── [unfold]
@@ -1115,7 +1218,7 @@ data VExpr
   --   Γ₁, Γ₂ ⊢ let pack[b̄] x = v in e : W
   --
   -- For a variable scrutinee z, credit descriptions substitute pack[b̄] x for z.
-  | Unpack VVal [TVar] Path VExpr
+  | Unpack SVal [TVar] Path VExpr
 
   --   Γ₁ ⊢ v :^ V?    Γ₂, x :^ V ⊢ e₂ : W    Γ₂ ⊢ e₃ : W
   --  ───────────────────────────────────────────────── [is-null]
@@ -1126,14 +1229,14 @@ data VExpr
   -- For a variable scrutinee z, the binder is z.some, which stands for z itself, and z is
   -- trivial in the null branch: the null holds no references (its pointers, to a shared
   -- block, are never dropped).
-  | IsNull VVal VExpr (Path,VExpr)
+  | IsNull SVal VExpr (Path,VExpr)
 
   --   Γ₁ ⊢ v :^ raw    type(lᵢ) = raw    Γ₂ ⊢ eᵢ : W    Γ₂ ⊢ e : W
   --  ──────────────────────────────────────────────────────────────── [case-lit]
   --   Γ₁, Γ₂ ⊢ case v of { lᵢ -> eᵢ; _ -> e } : W
   --
   -- Only on raw types: a front end compares `int*` and `string*` values by calls.
-  | CaseLit VVal [(Lit,VExpr)] VExpr
+  | CaseLit RVal [(RLit,VExpr)] VExpr
 
   --   Γ₁ ⊢ v :^ T⟨B̄⟩    Cᵢ : ∀ā. V̄ᵢ -> T⟨ā⟩ ∈ Σ    Γ₂, x̄ᵢ :^ V̄ᵢ[B̄/ā] ⊢ eᵢ : W    Γ₂ ⊢ e : W
   --  ──────────────────────────────────────────────────────────────────────────────── [case-open]
@@ -1306,7 +1409,7 @@ data VExpr
   --
   -- Plugs the `res` of c₂ into the hole of c₁ in place, and keeps the hole of c₂. An empty c₂
   -- gives c₁. If c₂ is nonempty, this is TRMC's step and needs no test.
-  | Append VVal VVal
+  | Append SVal SVal
 
   --   Γ₁ ⊢ c :! ctx⟨A,B⟩    Γ₂ ⊢ v : B*
   --  ─────────────────────────────────── [plug]
@@ -1314,7 +1417,7 @@ data VExpr
   --
   -- Fills the hole in place, without a test. The empty context gives v itself, which may be
   -- shared, so the result is owned.
-  | Plug VVal VVal
+  | Plug SVal SVal
 
   --   Γ ⊢ c : ctx^f⟨A,B⟩
   --  ───────────────────────────────── [ctx-copy]
@@ -1323,7 +1426,7 @@ data VExpr
   -- Copies the path if `res` is shared. Elaboration uses it before plugging or appending a
   -- context that may be shared, and where a closure passes a captured context to a unique
   -- parameter.
-  | CtxCopy VVal
+  | CtxCopy SVal
 
   --   data T⟨ā⟩ := L ~> S ∈ Σ    Sₖ[B̄/ā] = Box V    Γ ⊢ v : V    |V| ≤ n
   --  ──────────────────────────────────────────────────────────────────── [memoize]
@@ -1344,7 +1447,7 @@ data VExpr
   -- Only in input programs, before `Passes.LazyUpdate`: Koka's `memoize(x, v)` is the indirection
   -- to v written over the lazy value x under evaluation. `Passes.LazyUpdate` makes x a cell, and
   -- `CheckLinear` (after it) rejects this rule.
-  | Memoize VVal Side Int VVal
+  | Memoize SVal Side Int VVal
 
   --   j : Γ_c; ∀ā. (q̄ V̄) -> W ∈ J    Γᵢ ⊢ vᵢ :qᵢ Vᵢ[B̄/ā]
   --  ──────────────────────────────────────────────────────── [jump]

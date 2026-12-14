@@ -209,19 +209,19 @@ mutual ds
     arm x i k = let y = child x (SInjV i (tagCon i)) in (i,y,k y)
     sb = bindAt sumType s
     entry = case sumType of
-              VPair _ _ -> CaseV (Var (bindScan sb)) [arm (bindScan sb) i (second i sc raw (bindRaw sb)) | (i,(sc,raw)) <- zip [0..] parts]
+              VPair _ _ -> CaseV (SV (SVar (bindScan sb))) [arm (bindScan sb) i (second i sc raw (bindRaw sb)) | (i,(sc,raw)) <- zip [0..] parts]
               VRaw _ -> single (bindRaw sb)
               VScan _ -> single (bindScan sb)
-    single x = CaseV (Var x) [arm x i (\y -> unpack y (sc ++ raw) (enter i)) | (i,(sc,raw)) <- zip [0..] parts]
-    second i sc raw b y = CaseV (Var b) [arm b k (match k) | k <- [0 .. length ds - 1]]
+    single x = CaseV (singleVal (valAt sumType x)) [arm x i (\y -> unpack y (sc ++ raw) (enter i)) | (i,(sc,raw)) <- zip [0..] parts]
+    second i sc raw b y = CaseV (RV (RVar b)) [arm b k (match k) | k <- [0 .. length ds - 1]]
       where
         match k z | k == i = unpack y sc (\vs -> unpack z raw (enter i . (vs ++)))
                   | otherwise = Unreachable Nothing res
     unpack _ [] k = k []
-    unpack y [(x,_)] k = k [(x,Var y)]
+    unpack y [(x,t)] k = k [(x,valAt t y)]
     unpack y ts k = let fs = fieldsAt y (payload ts)
-                    in compose [Proj (Var y) ix x | (x,ix,_) <- fs] (k [(x,Var z) | ((x,_),(z,_,_)) <- zip ts fs])
-    enter i bindings = Jump (joinName p) (map AVar (joinTVars p)) [pairVal t (restore (bindScan x) (VScan (scanPart t))) (restore (bindRaw x) (rawV (rawPart t))) | (x,_,t) <- args]
+                    in compose [Proj (singleVal (valAt (payload ts) y)) ix x | (x,ix,_) <- fs] (k [(x,valAt t z) | ((x,t),(z,_,_)) <- zip ts fs])
+    enter i bindings = Jump (joinName p) (map AVar (joinTVars p)) [Pair (restore (bindScan x) (VScan (scanPart t))) (restore (bindRaw x) (rawV (rawPart t))) | (x,_,t) <- args]
       where
         p = points !! i
         args = defArgs (ds !! i)
@@ -236,8 +236,8 @@ mutual ds
             tys = [AVar (M.findWithDefault b b inverse) | b <- wtvs]
                   ++ concat [map (if k == i then AVar else const atAny) (others e) | (k,e) <- zip [0 :: Int ..] ds]
             (sc,raw) = parts !! i
-            values = prodVal . map (Var . fst)
-            packed = substTypesV (M.fromList (zip tvs tys)) (mixedInj alts i (values sc) (values raw))
+            values = prodVal . map (\(x,t) -> valAt t x)
+            packed = substTypesV (M.fromList (zip tvs tys)) (mixedInj alts i (Pair (values sc) (values raw)))
         in d{ defBody = Call w tys (packed : [bindVal x t | p@(x,_,t) <- defArgs d, not (packs p)])
             , defInline = InlineAlways }
 

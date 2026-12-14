@@ -302,9 +302,9 @@ substContents sub (Contents k p t) = Contents k (fmap go p) (substV sub t)
       Inj i s x -> Inj i (substV sub s) (go x)
       Pair s r -> Pair (go s) (go r)
       Tuple xs -> Tuple (map go xs)
-      Pack s ts x -> Pack (substV sub s) (map (substA sub) ts) (go x)
-      TyApp x ts -> TyApp (go x) (map (substA sub) ts)
-      Up x -> Up (go x)
+      VPack s ts x -> VPack (substV sub s) (map (substA sub) ts) (go x)
+      VTyApp x ts -> VTyApp (go x) (map (substA sub) ts)
+      VUp x -> VUp (go x)
       _ -> v
 
 tvarsContents :: ([TVar] -> [TVar] -> [TVar]) -> Contents -> [TVar]
@@ -316,9 +316,9 @@ tvarsContents bind (Contents _ p t) = foldMap go p ++ varsV t
       Inj _ s x -> varsV s ++ go x
       Pair s r -> go s ++ go r
       Tuple xs -> concatMap go xs
-      Pack s ts x -> varsV s ++ concatMap varsA ts ++ go x
-      TyApp x ts -> go x ++ concatMap varsA ts
-      Up x -> go x
+      VPack s ts x -> varsV s ++ concatMap varsA ts ++ go x
+      VTyApp x ts -> go x ++ concatMap varsA ts
+      VUp x -> go x
       _ -> []
 
 eqContentsMaybe :: Maybe Contents -> Maybe Contents -> Bool
@@ -335,9 +335,9 @@ eqContents p0 q0 = go (collapse p0) (collapse q0)
       (Inj i t x, Inj j u y) -> i == j && eqV t u && go x y
       (Pair s r, Pair t u) -> go s t && go r u
       (Tuple as, Tuple bs) -> length as == length bs && and (zipWith go as bs)
-      (Pack t ts x, Pack u us y) -> eqV t u && eqAs ts us && go x y
-      (TyApp x ts, TyApp y us) -> go x y && eqAs ts us
-      (Up x, Up y) -> go x y
+      (VPack t ts x, VPack u us y) -> eqV t u && eqAs ts us && go x y
+      (VTyApp x ts, VTyApp y us) -> go x y && eqAs ts us
+      (VUp x, VUp y) -> go x y
       _ -> p == q
 
 -- The normal form of a description: a value built from the children of a variable is that
@@ -348,12 +348,12 @@ collapse v
       Pair s r -> Pair (collapse s) (collapse r)
       Tuple ws -> let ws' = map collapse ws
                   in case sequence [parentAt (SField i (posField i)) w | (i,w) <- zip [0..] ws'] of
-                       Just (x:xs) | all (== x) xs -> Var x
+                       Just (x:xs) | all (== x) xs -> renameVar v x
                        _ -> Tuple ws'
-      Inj i t w -> let w' = collapse w in maybe (Inj i t w') Var (parentAt (SInjV i (tagCon i)) w')
-      Pack t ts w -> let w' = collapse w in maybe (Pack t ts w') Var (parentAt SPack w')
-      TyApp w ts -> TyApp (collapse w) ts
-      Up w -> Up (collapse w)
+      Inj i t w -> let w' = collapse w in maybe (Inj i t w') (renameVar v) (parentAt (SInjV i (tagCon i)) w')
+      VPack t ts w -> let w' = collapse w in maybe (VPack t ts w') scanVar (parentAt SPack w')
+      VTyApp w ts -> VTyApp (collapse w) ts
+      VUp w -> VUp (collapse w)
       _ -> v
   where
     parentAt s (Var (Path x ss@(_:_))) | last ss == s = Just (Path x (init ss))

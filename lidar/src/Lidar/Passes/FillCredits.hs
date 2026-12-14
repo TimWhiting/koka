@@ -74,15 +74,15 @@ fillE expr
         -> do c <- state (freshPathFrom "fc")
               let (t,fill) = filled z (bindScan r) n p e c
                   ps' = [if k == i then (r,m,t) else b | (k,b) <- zip [0..] ps]
-                  s' = substJump j (\ts vs -> Jump j ts [if k == i then Var c else v | (k,v) <- zip [0..] vs]) s
+                  s' = substJump j (\ts vs -> Jump j ts [if k == i then scanVar c else v | (k,v) <- zip [0..] vs]) s
               Join j tvs ps' <$> fillE e <*> (IfUnique z <$> fillE u <*> (fill <$> fillE s'))
       -- the definition of `reuse` (`reuseDef`)
-      Let r (VScan (SReuse MaybeEmpty n p)) (IfUnique z u (Dup 1 y (Drop z' (Ret NoReuse{})))) e
+      Let r (VScan (SReuse MaybeEmpty n p)) (IfUnique z u (Dup 1 y (Drop z' (Ret VNoReuse{})))) e
         | y == child z SScan, z' == z, describes z p, consumed (bindScan r) e
         -> do c <- state (freshPathFrom "fc")
               u' <- fillE u
               let (t,fill) = filled z (bindScan r) n p e c
-              Let r t (IfUnique z u' (fill (Dup 1 y (Drop z (Ret (Var c)))))) <$> fillE e
+              Let r t (IfUnique z u' (fill (Dup 1 y (Drop z (Ret (scanVar c)))))) <$> fillE e
       _ -> descendAll (\_ -> fillE) expr
 
 -- the description of a credit for the block of `z`

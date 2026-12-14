@@ -91,7 +91,7 @@ variables :: [Path] -> VExpr -> [VExpr]
 variables xs e
   =  [plug y | (x, plug) <- holesOf (\f -> descendE f pure (\_ -> pure)) e, y <- xs, y /= x]
   ++ [plug v' | (v, plug) <- holesOf (\f -> descendE pure f (\_ -> pure)) e
-              , (Var x, plugV) <- valueSites v, y <- xs, y /= x, let v' = plugV (Var y)]
+              , (w@(Var x), plugV) <- valueSites v, y <- xs, y /= x, let v' = plugV (renameVar w y)]
 
 -- change an index in the expression or its values
 indices :: VExpr -> [VExpr]
@@ -112,7 +112,7 @@ indexV :: VVal -> [VVal]
 indexV v
   = case v of
       Inj i t w -> [Inj j t w | j <- [i-1, i+1], j >= 0]
-      Ptr a w -> map (Ptr a) (indexA w)
+      VPtr a w -> map (VPtr a) (indexA w)
       _ -> []
   where
     indexA a = case a of

@@ -27,7 +27,7 @@ coalesceRCProgram prog = prog{ progDefs = [d{ defBody = block (defBody d) } | d 
         where old = M.findWithDefault 0 x counts
       Let x t rhs e | straight rhs -> next (Let x t (nested rhs)) e
       LetGlob x g ts e -> next (LetGlob x g ts) e
-      Proj v i x e   -> next (Proj (value v) i x) e
+      Proj v i x e   -> next (Proj (singleVal (mapLams (\_ _ -> block) (whole v))) i x) e
       Deref v x e    -> next (Deref (value v) x) e
       LetCast v t x e -> next (LetCast (value v) t x) e
       Unpack v ts x e -> next (Unpack (value v) ts x) e
@@ -41,7 +41,7 @@ coalesceRCProgram prog = prog{ progDefs = [d{ defBody = block (defBody d) } | d 
         next wrap e = let (totals,body) = scan counts e in (totals,wrap body)
 
     nested = mapAll (const block)
-    value = mapLams (\_ _ -> block)
+    value = scanValue . mapLams (\_ _ -> block) . scanVal
 
     -- A later dup keeps a reference alive across a call. If the callee
     -- receives another owned reference to that object, it already sees it

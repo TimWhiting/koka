@@ -168,12 +168,12 @@ mentionedV v = annotations ++ getConst (descendV (Const . mentionedA) (Const . m
   where annotations = case v of
           Var x -> [x]
           Inj _ t _ -> mentionedT t
-          Ptr a _ -> mentionedT (VScan (SPtr a))
-          Pack t ts _ -> mentionedT t ++ concatMap (mentionedT . VScan . SPtr) ts
-          TyApp _ ts -> concatMap (mentionedT . VScan . SPtr) ts
-          Context a _ -> mentionedT (VScan (SPtr a))
-          Null t -> mentionedT t
-          NoReuse _ p -> case p of Nothing -> []; Just (Contents _ w t) -> foldMap mentionedV w ++ mentionedT t
+          VPtr a _ -> mentionedT (VScan (SPtr a))
+          VPack t ts _ -> mentionedT t ++ concatMap (mentionedT . VScan . SPtr) ts
+          VTyApp _ ts -> concatMap (mentionedT . VScan . SPtr) ts
+          VContext a _ -> mentionedT (VScan (SPtr a))
+          VNull t -> mentionedT t
+          VNoReuse _ p -> case p of Nothing -> []; Just (Contents _ w t) -> foldMap mentionedV w ++ mentionedT t
           _ -> []
 
 mentionedA :: AVal -> [Path]
@@ -200,7 +200,7 @@ dropValue trivial fresh scope x t e
       R _ -> return e
       S s -> case s of
         SPtr _ -> do let y = child x SDeref
-                     return (reuseChildren scope (Deref (Var x) y (Drop y e)))
+                     return (reuseChildren scope (Deref (SVar x) y (Drop y e)))
         SProd (_:_)
           -> do let fields = [(y,i,s') | (y,i,VScan s') <- fieldsAt x (VScan s), not (trivial (S s'))]
                     inner = bindScope [y | (y,_,_) <- fields] scope
@@ -214,7 +214,7 @@ dropValue trivial fresh scope x t e
                 alts <- mapM dropAlt (zip [0..] ts)
                 -- A continuation can bind roots. Keep it outside the case,
                 -- rather than copying its binders into every alternative.
-                return (Let (bindAt unitV u) unitV (reuseChildren scope (CaseV (Var x) alts)) e)
+                return (Let (bindAt unitV u) unitV (reuseChildren scope (CaseV (SV (SVar x)) alts)) e)
         SExists tvs s'
           -> do let y = child x SPack
                 u <- fresh
@@ -224,13 +224,13 @@ dropValue trivial fresh scope x t e
                     bs = take (length tvs) (filter (`S.notMember` used) [0..])
                     s'' = inst tvs (map AVar bs) s'
                 body <- dropValue trivial fresh (bindPack y bs scope) y (S s'') (Ret UnitV)
-                return (Let (bindAt unitV u) unitV (reuseChildren scope (Unpack (Var x) bs y body)) e)
+                return (Let (bindAt unitV u) unitV (reuseChildren scope (Unpack (SVar x) bs y body)) e)
         -- the null is not dropped: it may have a garbage tag
         SOrNull s'
           -> do let y = child x SSome
                 u <- fresh
                 body <- dropValue trivial fresh (bindScope [y] scope) y (S s') (Ret UnitV)
-                return (Let (bindAt unitV u) unitV (reuseChildren scope (IsNull (Var x) (Ret UnitV) (y,body))) e)
+                return (Let (bindAt unitV u) unitV (reuseChildren scope (IsNull (SVar x) (Ret UnitV) (y,body))) e)
         SReuse _ _ _ -> return (Free x e)
         SContext _ _ _ -> return (Drop x e)
         -- a cell is linear and never dropped, which `Check` rejects
@@ -243,7 +243,7 @@ dropValue trivial fresh scope x t e
 
 -- project fields of a product variable around an expression, reusing those in scope
 projectAll :: Scope -> Path -> [(Path,Int,VType)] -> VExpr -> VExpr
-projectAll scope x fields body = foldr (\(y,i,_) e -> reuseChildren scope (Proj (Var x) i y e)) body fields
+projectAll scope x fields body = foldr (\(y,i,_) e -> reuseChildren scope (Proj (SV (SVar x)) i y e)) body fields
 
 -- the bodies of the alternatives of a `CaseV`, by index
 altBodies :: [(Int,Path,VExpr)] -> [VExpr]
@@ -254,11 +254,11 @@ project :: VVal -> [Step] -> Maybe VVal
 project v [] = Just v
 project v (s:ss)
   = case (v,s) of
-      (Var x, _) -> Just (Var (foldl child x (s:ss)))
+      (Var x, _) -> Just (renameVar v (foldl child x (s:ss)))
       (Tuple ws, SField i _) | i < length ws -> project (ws !! i) ss
       (Inj i _ w, SInjV j _) | i == j -> project w ss
-      (Pack _ _ w, SPack) -> project w ss
-      (Some w, SSome) -> project w ss
+      (VPack _ _ w, SPack) -> project w ss
+      (VSome w, SSome) -> project w ss
       _ -> Nothing
 
 -- the known value of a variable: the descendant of the known value of the longest prefix of its path
@@ -290,10 +290,10 @@ withoutNull :: Path -> VType -> VExpr -> Maybe (VType,VExpr)
 withoutNull x t body
   = do t' <- nonNullType t
        (fields,x0,(y,e)) <- case body of
-                              IsNull (Var x') _ alt | x' == x, Just _ <- viewOrNull t -> Just (id,x,alt)
-                              Proj (Var x1) i x0 (Proj (Var x2) j k (IsNull (Var x0') _ alt))
+                              IsNull (SVar x') _ alt | x' == x, Just _ <- viewOrNull t -> Just (id,x,alt)
+                              Proj (SV (SVar x1)) i x0 (Proj (SV (SVar x2)) j k (IsNull (SVar x0') _ alt))
                                 | x1 == x, x2 == x, x0' == x0, Just _ <- unToken t
-                                -> Just (Proj (Var x) i x0 . Proj (Var x) j k, x0, alt)
+                                -> Just (Proj (SV (SVar x)) i x0 . Proj (SV (SVar x)) j k, x0, alt)
                               _ -> Nothing
        if all (\z -> z `within` y || not (z `within` x0 || x0 `within` z)) (fvE e)
          then Just (t', fields (renamePath y x0 e))
@@ -311,10 +311,10 @@ nonNullType t
 someVal :: VVal -> Maybe VVal
 someVal v
   = case v of
-      Some w -> Just w
-      Tuple [Some w, k] -> Just (Tuple [w,k])
-      Pair (Some UnitV) r -> Just r
-      Pair (Tuple [Some UnitV, k]) r -> Just (Pair k r)
+      VSome w -> Just w
+      Tuple [VSome w, k] -> Just (Tuple [w,k])
+      Pair (VSome UnitV) r -> Just r
+      Pair (Tuple [VSome UnitV, k]) r -> Just (Pair k r)
       Pair s r -> (`Pair` r) <$> someVal s
       _ -> Nothing
 
@@ -372,12 +372,12 @@ substTypesV sub val
   where
     annotated = case val of
       Inj i t v   -> Inj i (subst sub t) v
-      Ptr a v     -> Ptr (subst sub a) v
-      Pack t ts v -> Pack (subst sub t) (map (subst sub) ts) v
-      TyApp v ts  -> TyApp v (map (subst sub) ts)
-      Context b v -> Context (subst sub b) v
-      Null t      -> Null (subst sub t)
-      NoReuse n c -> NoReuse n ((\(Contents k p t) -> Contents k (substTypesV sub <$> p) (subst sub t)) <$> c)
+      VPtr a v     -> VPtr (subst sub a) v
+      VPack t ts v -> VPack (subst sub t) (map (subst sub) ts) v
+      VTyApp v ts  -> VTyApp v (map (subst sub) ts)
+      VContext b v -> VContext (subst sub b) v
+      VNull t      -> VNull (subst sub t)
+      VNoReuse n c -> VNoReuse n ((\(Contents k p t) -> Contents k (substTypesV sub <$> p) (subst sub t)) <$> c)
       _           -> val
 
 substTypesA :: Sub -> AVal -> AVal
@@ -455,14 +455,17 @@ substV sub val = substVWith id substEIn (scopeFor sub (fvV val)) sub val
 substVWith :: (Path -> Path) -> SubstExpr -> Scope -> Subst -> VVal -> VVal
 substVWith renameRoot recur scope sub val
   = case val of
-      Var x -> maybe val id (sub x)
+      Var x -> case sub x of
+                 Just (Var y) -> renameVar val y
+                 Just w -> w
+                 Nothing -> val
       Inj i t v -> Inj i (substVType sub t) (goV v)
-      Ptr a v -> Ptr (substAType sub a) (goA v)
-      Pack t ts v -> Pack (substVType sub t) (map (substAType sub) ts) (goV v)
-      TyApp v ts -> TyApp (goV v) (map (substAType sub) ts)
-      Context b v -> Context (substAType sub b) (goV v)
-      Null t -> Null (substVType sub t)
-      NoReuse n p -> NoReuse n (fmap (substContents sub) p)
+      VPtr a v -> VPtr (substAType sub a) (goA v)
+      VPack t ts v -> VPack (substVType sub t) (map (substAType sub) ts) (goV v)
+      VTyApp v ts -> VTyApp (goV v) (map (substAType sub) ts)
+      VContext b v -> VContext (substAType sub b) (goV v)
+      VNull t -> VNull (substVType sub t)
+      VNoReuse n p -> VNoReuse n (fmap (substContents sub) p)
       _ -> mapV goA goV val
   where
     goA = substAWith renameRoot recur scope sub
@@ -589,7 +592,7 @@ substStepWith renameRoot recur scope sub expr
       _ -> expr
     params ps = let sub' = hide (paramPaths ps) sub in [(x,m,substVType sub' t) | (x,m,t) <- ps]
     operands = case substituted of
-                 LetCast (Var z) b x e -> LetCast (Var (lastCast (scopePaths scope) z)) b x e
+                 LetCast (SVar z) b x e -> LetCast (SVar (lastCast (scopePaths scope) z)) b x e
                  _ -> substituted
     substituted = runIdentity (descendB (Identity . substName sub) (Identity . substVWith renameRoot recur scope sub)
                              (\bs e -> Identity (map fst bs,e)) annotated)
@@ -608,7 +611,7 @@ substStepWith renameRoot recur scope sub expr
 -- Extend a substitution with the (possibly renamed) binders of a scope.
 bindSub :: [(Path,Path)] -> Subst -> Subst
 bindSub bs sub p = case [(x,y) | (x,y) <- bs, p `within` x] of
-  ((x,y):_) -> project (Var y) (stepsFrom x p)
+  ((x,y):_) -> project (scanVar y) (stepsFrom x p)
   [] -> sub p
 
 -- Copy an expression without duplicating its root binders. Free variables keep
@@ -619,19 +622,19 @@ cloneE fresh expr = do
   ys <- mapM (const fresh) xs
   let ren = M.fromList (zip xs ys)
       renameRoot x = M.findWithDefault x x ren
-      sub = valueAt (M.map Var ren)
+      sub = valueAt (M.map scanVar ren)
       go = substStepWith renameRoot go
   return (if null xs then expr else go (scopeFor sub (fvE expr)) sub expr)
 
 -- renaming includes boxed operands as well as unboxed variables
 renameA :: M.Map Path Path -> AVal -> AVal
-renameA = replaceA . M.map Var
+renameA = replaceA . M.map scanVar
 
 renameV :: M.Map Path Path -> VVal -> VVal
-renameV = replaceV . M.map Var
+renameV = replaceV . M.map scanVar
 
 renameE :: M.Map Path Path -> VExpr -> VExpr
-renameE = replaceE . M.map Var
+renameE = replaceE . M.map scanVar
 
 -- rename a variable and its descendants, also where they are bound
 renamePath :: Path -> Path -> VExpr -> VExpr
@@ -667,7 +670,7 @@ subGammas env g expr
       JoinRec _ ds _ -> return ([bindParams (joinParams d) g | d <- ds] ++ [g])
       Dup{} -> return [g]
       IfUnique x _ _ -> return [uniqueGamma g x, g]
-      IfFull r _ _ -> do t <- inferV env g (Var r)
+      IfFull r _ _ -> do t <- inferV env g (scanVar r)
                          case t of
                            VScan (SReuse _ n p) -> return [M.insert r (S (SReuse Full n p)) g, M.delete r g]
                            _ -> Left ("test of a non-credit: " ++ ppr t)
@@ -750,7 +753,7 @@ outside bound = filter (`S.notMember` bound)
 tvarsE :: S.Set TVar -> VExpr -> [TVar]
 tvarsE bound expr
   = case expr of
-      Unpack v tvs _ e  -> tvarsV bound v ++ tvarsE (with tvs) e
+      Unpack v tvs _ e  -> tvarsV bound (scanVal v) ++ tvarsE (with tvs) e
       Gen tvs e           -> tvarsE (with tvs) e
       Join _ tvs ps e1 e2 -> joinDef tvs ps e1 ++ tvarsE bound e2
       JoinRec t ds e -> outside bound (ftv t) ++ concat [joinDef tvs ps e1 | JoinDef _ tvs ps e1 <- ds] ++ tvarsE bound e
@@ -774,12 +777,12 @@ tvarsV bound val
   where
     annotations = case val of
       Inj _ t _   -> ftv t
-      Ptr a _     -> ftv a
-      Pack t ts _ -> ftv t ++ concatMap ftv ts
-      TyApp _ ts  -> concatMap ftv ts
-      Context b _ -> ftv b
-      Null t      -> ftv t
-      NoReuse _ c -> maybe [] (\(Contents _ p t) -> foldMap (tvarsV bound) p ++ ftv t) c
+      VPtr a _     -> ftv a
+      VPack t ts _ -> ftv t ++ concatMap ftv ts
+      VTyApp _ ts  -> concatMap ftv ts
+      VContext b _ -> ftv b
+      VNull t      -> ftv t
+      VNoReuse _ c -> maybe [] (\(Contents _ p t) -> foldMap (tvarsV bound) p ++ ftv t) c
       _           -> []
 
 tvarsA :: S.Set TVar -> AVal -> [TVar]

@@ -211,16 +211,17 @@ genV cx val
   = case val of
       Var x -> return (localName x)
       UnitV -> return "kk_Unit"
+      Small (LitSmallInt i) -> return ("kt_box_integer(kk_integer_from_small(" <.> integer i <.> "))")
       Lit lit -> genLit lit
-      NoReuse _ _ -> return "kk_reuse_null"
-      TyApp v _ -> genV cx v
+      VNoReuse _ _ -> return "kk_reuse_null"
+      VTyApp v _ -> genV cx v
       -- every pointer is a `kk_box_t`, `any*` included
-      Up v -> genV cx v
+      VUp v -> genV cx v
       -- the representation of `V?` is that of `V`
-      Some v -> genV cx v
-      Null t -> ctype t >>= yieldedValue
-      Ptr _ v -> genA cx v
-      Pack _ _ v -> genV cx v
+      VSome v -> genV cx v
+      VNull t -> ctype t >>= yieldedValue
+      VPtr _ v -> genA cx v
+      VPack _ _ v -> genV cx v
       Inj i t v
         | isEnum t -> do ct <- ctype t
                          return ("((" <.> cty ct <.> ")" <.> int i <.> ")")
@@ -241,8 +242,8 @@ genV cx val
                      genProd cx t (prodLeafVals val)
       Tuple _ -> do t <- tyOf cx val
                     genProd cx t (prodLeafVals val)
-      Hole -> return "kk_box_null()"   -- the placeholder (`kk_cctx_hole`)
-      Context b k -> genCtx cx b k
+      VHole -> return "kk_box_null()"   -- the placeholder (`kk_cctx_hole`)
+      VContext b k -> genCtx cx b k
 
 -- Contexts have the same two-box layout as Koka's `cctx`; convert at the boundary.
 toCctx :: Doc -> Doc
@@ -254,9 +255,9 @@ fromCctx ct e = "kt_pun(" <.> cty ct <.> "," <.> e <.> ")"
 -- Construct a context with `kk_cctx_empty` or `kk_cctx_create`.
 genCtx :: Ctx -> AType -> VVal -> G Doc
 genCtx cx b k
-  = do ct <- tyOf cx (Context b k) >>= ctype
+  = do ct <- tyOf cx (VContext b k) >>= ctype
        case k of
-         Hole -> return (fromCctx ct "kk_cctx_empty(_ctx)")
+         VHole -> return (fromCctx ct "kk_cctx_empty(_ctx)")
          _ -> do (ss,res,hole) <- genHolePath (bindLocal cx nameHole (S (SPtr b))) k
                  return (stmtExpr ss (fromCctx ct ("kk_cctx_create(" <.> res <.> "," <.> hole <.> ",_ctx)")))
 
@@ -275,27 +276,27 @@ genOperation :: Ctx -> VExpr -> G Doc
 genOperation cx expr
   = case expr of
       _ | Just (c,v) <- copyPlug expr -> genV cx v >>= plug "kk_cctx_apply" cx c
-      Append c d -> genAppend cx c d
-      Plug c v -> genV cx v >>= plug "kk_cctx_apply_linear" cx c
-      CtxCopy c -> do ct <- tyOf cx c >>= ctype
-                      ce <- genV cx c
+      Append c d -> genAppend cx (scanVal c) (scanVal d)
+      Plug c v -> genV cx (scanVal v) >>= plug "kk_cctx_apply_linear" cx (scanVal c)
+      CtxCopy c -> do ct <- tyOf cx (scanVal c) >>= ctype
+                      ce <- genV cx (scanVal c)
                       x <- fresh "c"
                       return (stmtExpr [cty ct <+> x <+> "=" <+> ce <.> ";", "kt_ctx_copy(&" <.> x <.> ".f0,&" <.> x <.> ".f1,_ctx);"] x)
-      Memoize c _ k v -> genBox cx k (In c) v
+      Memoize c _ k v -> genBox cx k (In (scanVal c)) v
       _ -> failG ("not an operation: " ++ show expr)
 
 -- `let c' = ctx-copy c in c'[v]`: plugging a copy of `c`
 copyPlug :: VExpr -> Maybe (VVal,VVal)
 copyPlug expr
   = case expr of
-      Let x t (CtxCopy c) (Plug (Var y) v) | bindVar x t == Just y, S.notMember y (fvV v) -> Just (c,v)
+      Let x t (CtxCopy c) (Plug (SVar y) v) | bindVar x t == Just y, S.notMember y (fvV (scanVal v)) -> Just (scanVal c,scanVal v)
       _ -> Nothing
 
 -- Appending a nonempty context plugs its `res` into the hole and keeps its hole
 -- (`kk_cctx_extend_linear`); `kk_cctx_compose_linear` handles a possibly empty second context.
 genAppend :: Ctx -> VVal -> VVal -> G Doc
 genAppend cx c d
-  = do ct <- liftC (inferE (cxEnv cx) (cxGamma cx) noJoins (Append c d)) >>= ctype
+  = do ct <- liftC (inferE (cxEnv cx) (cxGamma cx) noJoins (Append (scanValue c) (scanValue d))) >>= ctype
        td <- tyOf cx d
        de <- genV cx d
        case td of
@@ -332,7 +333,7 @@ genHolePath cx k
   where
     -- the type of each block on the path, and the member that leads to the hole
     pathFields v = case v of
-                     Ptr _ a -> blockOf a
+                     VPtr _ a -> blockOf a
                      _ -> failG ("not a one-hole value: " ++ show v)
     blockOf a = case a of
                   Fold _ w -> blockOf w
@@ -357,7 +358,7 @@ holeMember cx ct v
        return (member,inner)
   where
     leaf v i = case v of
-                 Hole -> return (i,Nothing)
+                 VHole -> return (i,Nothing)
                  Pair s _ -> leaf s i
                  Tuple ws -> do let (before,w:_) = break ((== 1) . holes) ws
                                 tws <- mapM (tyOf cx) before
@@ -381,7 +382,7 @@ genAIn cx tag val
       Box v -> genBox cx tag Fresh v
       Constant c -> genConstant c
       BoxAt r v -> genBox cx tag (At r) v
-      Scalar v -> genScalar cx v
+      Scalar v -> genScalar cx (rawVal v)
       OpenCon c tys vs -> genOpenCon cx c tys vs
       Lam ps r e -> genLam cx ps r e
 
@@ -698,10 +699,9 @@ sumPayload ct z i = case ct of
 
 -- literals
 
-genLit :: Lit -> G Doc
+genLit :: RLit -> G Doc
 genLit lit
   = case lit of
-      LitSmallInt i -> return ("kt_box_integer(kk_integer_from_small(" <.> integer i <.> "))")
       LitInt t i -> return (rawLit t i)
       LitFloat d -> return (text (showHFloat d ""))
       LitFloat32 d -> return (float32Lit d)
@@ -886,7 +886,7 @@ localParts (Bind x y) t
 valueParts :: VType -> VVal -> [VVal]
 valueParts t v
   = case t of
-      VPair{} -> let (s,r) = valParts t v in [s,r]
+      VPair{} -> let VVal s r = v in [scanVal s,rawVal r]
       _ -> [v]
 
 -- declare the C locals of a binder of the C value e : t (`localParts`)
@@ -926,13 +926,13 @@ genE cx dest expr
               e <- genOperation cx expr
               return (assignTo dest ct e)
       -- a copy that a bound plug fills is bound with the plug (`copyPlug`)
-      Let x tx e1@CtxCopy{} (Let y t e2@(Plug (Var x') _) e3)
+      Let x tx e1@CtxCopy{} (Let y t e2@(Plug (SVar x') _) e3)
         | bindVar x tx == Just x', S.notMember x' (fvE e3) -> genE cx dest (Let y t (Let x tx e1 e2) e3)
       Let x t e1 e2
         -> do s1 <- genBound cx x t e1
               -- a shared cell stays shared once memoized
               let cx' = case e1 of
-                          Memoize (Var c) _ _ _ -> shareAlias cx c (bindScan x)
+                          Memoize (SVar c) _ _ _ -> shareAlias cx c (bindScan x)
                           _ -> cx
               s2 <- genE (bindLocals cx' x t) dest e2
               return (s1 ++ s2)
@@ -1031,13 +1031,13 @@ genE cx dest expr
               let call = "kk_function_call(" <.> cty rct <.> ",(kk_function_t" <.> hcat [", " <.> cty ct | ct <- pcts] <.> ", kk_context_t*),"
                          <.> fx <.> ",(" <.> fx <.> hcat [", " <.> a | a <- args] <.> ", _ctx),_ctx)"
               return [block (concat decls ++ ("kk_function_t" <+> fx <+> "= kk_datatype_unbox(" <.> localName f <.> ");") : assignTo dest rct call)]
-      Proj v i x e -> genProjection cx dest v i x e
+      Proj v i x e -> genProjection cx dest (whole v) i x e
       -- the value is bound before the test, which only a niche needs (`niche`): a full value, or
       -- one that admits null, takes the value branch
       IsNull v n (x,e)
-        -> do Nullable t <- tyOf cx v
+        -> do Nullable t <- tyOf cx (scanVal v)
               ct <- ctype t
-              ve <- genV cx v
+              ve <- genV cx (scanVal v)
               cx' <- bindSorted cx x t
               s2 <- genE cx' dest e
               test <- case (t, niche ct) of
@@ -1045,18 +1045,18 @@ genE cx dest expr
                         (_, nn) -> traverse (\nn' -> (,) (nullTest nn' (localName x)) <$> genE cx dest n) nn
               return (declare (cty ct) x ve : maybe s2 (\(c,s3) -> [ifChain [("kk_unlikely(" <.> c <.> ")",s3)] s2]) test)
       Unpack v tvs x e
-        -> do VScan (SExists bs body) <- tyOf cx v
+        -> do VScan (SExists bs body) <- tyOf cx (scanVal v)
               let t = inst bs (map AVar tvs) (VScan body)
-              ve <- genV cx v
+              ve <- genV cx (scanVal v)
               genRead cx dest (bindAt t x) t ve e
       Deref v x e
-        -> do VScan (SPtr a) <- tyOf cx v
-              ve <- genV cx v
-              genAlias (shareValAlias cx v x) dest ve x (A a) e
+        -> do VScan (SPtr a) <- tyOf cx (scanVal v)
+              ve <- genV cx (scanVal v)
+              genAlias (shareValAlias cx (scanVal v) x) dest ve x (A a) e
       LetCast v b x e
-        -> do ve <- genV cx v
+        -> do ve <- genV cx (scanVal v)
               let t = VScan (SPtr b)
-              genRead (shareValAlias cx v x) dest (bindAt t x) t ve e
+              genRead (shareValAlias cx (scanVal v) x) dest (bindAt t x) t ve e
       -- every global is persistent or static (`kk_box_mark_persistent`)
       LetGlob x g ts e
         -> do t <- liftC (globType (cxEnv cx) g ts)
@@ -1105,11 +1105,11 @@ genE cx dest expr
                 _ -> return [block [tagDecl t tg ve, switchCases tg brs fallback]]
       -- a variable is a local, another value is copied into one
       CaseV v alts
-        -> do t <- tyOf cx v
+        -> do t <- tyOf cx (whole v)
               ts <- liftC (sumTypes t)
               ct <- ctype t
-              ve <- genV cx v
-              (decls,z) <- case v of
+              ve <- genV cx (whole v)
+              (decls,z) <- case whole v of
                              Var _ -> return ([],ve)
                              _ -> do w <- fresh "w"
                                      return ([cty ct <+> w <+> "=" <+> ve <.> ";"],w)
@@ -1128,8 +1128,8 @@ genE cx dest expr
                     _ -> [switchCases tag brs (Just [unreachableStmt cx])]
               return [block (decls ++ dispatch)]
       CaseLit v alts def
-        -> do tv <- tyOf cx v
-              ve <- genV cx v
+        -> do tv <- tyOf cx (rawVal v)
+              ve <- genV cx (rawVal v)
               brs <- forM alts $ \(l,e) ->
                        do s <- genE cx dest e
                           return (litTest ve l, s)
@@ -1225,7 +1225,7 @@ conjunction expr
     unused = Unreachable Nothing (VScan (SProd []))
     -- the payload of a sum value is read twice
     combinable s = case sideTest s of
-                     CaseV v _ -> case v of { Var _ -> True; _ -> False }
+                     CaseV v _ -> case v of { PartVar _ -> True; _ -> False }
                      _ -> True
 
 genConjunction :: Ctx -> Dest -> [TestSide] -> (Path,VExpr) -> G [Doc]
@@ -1256,11 +1256,11 @@ twoWay cx expr
               return (fromMaybe (tagRead t ve <+> "<" <+> int (kkTag k)) (pointerTest ve ls rs), alias v x tl, alias v y tr)
       CaseA v [(i,x,_)] (Just (y,_)) -> tagged v i x y
       CaseA v [(i,x,_),(_,y,_)] Nothing -> tagged v i x y
-      CaseV v@(Var _) [(i,x,_),(j,y,_)]
-        -> do t <- tyOf cx v
+      CaseV v@(PartVar _) [(i,x,_),(j,y,_)]
+        -> do t <- tyOf cx (whole v)
               ts <- liftC (sumTypes t)
               ct <- ctype t
-              z <- genV cx v
+              z <- genV cx (whole v)
               let tag = sumTag ct z
                   binder k w = do let tk = ts !! k
                                   ctk <- ctype tk
@@ -1300,10 +1300,9 @@ ifChain ((test,s):rest) other = "if (" <.> test <.> ")" <+> block s <+> "else" <
 float32Lit :: Float -> Doc
 float32Lit d = "((float)" <.> text (showHFloat (realToFrac d :: Double) "") <.> ")"
 
-litTest :: Doc -> Lit -> Doc
+litTest :: Doc -> RLit -> Doc
 litTest ve lit
   = case lit of
-      LitSmallInt _ -> error "Backend.Typed.CGen.CGen.litTest: a case on an int* (only raw types)"
       LitInt t i -> "(" <.> ve <+> "==" <+> rawLit t i <.> ")"
       LitChar c -> "(" <.> ve <+> "==" <+> int (fromEnum c) <.> ")"
       LitFloat d -> "(" <.> ve <+> "==" <+> text (showHFloat d "") <.> ")"
@@ -1342,14 +1341,15 @@ namedArg cx (ct,v)
       = case val of
           Var _ -> True
           UnitV -> True
+          Small _ -> True
           Lit _ -> True
-          NoReuse _ _ -> True
-          Null _ -> True
-          Hole -> True
-          TyApp w _ -> isImmediate w
-          Up w -> isImmediate w
-          Some w -> isImmediate w
-          Pack _ _ w -> isImmediate w
+          VNoReuse _ _ -> True
+          VNull _ -> True
+          VHole -> True
+          VTyApp w _ -> isImmediate w
+          VUp w -> isImmediate w
+          VSome w -> isImmediate w
+          VPack _ _ w -> isImmediate w
           _ -> False
 
 -- assign the arguments to the parameters through temporaries, as they may read the parameters
@@ -1538,26 +1538,29 @@ staticLeaves sc blocks val
   = case val of
       Var x -> found (M.lookup x (scLocals sc))
       UnitV -> return ([],blocks)
-      Lit (LitSmallInt i) -> return (["((kk_intb_t)" <.> integer (4*i + 1) <.> ")"],blocks)   -- `kk_integer_from_small`
+      Small (LitSmallInt i) -> return (["((kk_intb_t)" <.> integer (4*i + 1) <.> ")"],blocks)   -- `kk_integer_from_small`
       Lit (LitInt t i) -> return ([rawLit t i],blocks)
       Lit (LitChar c) -> return (["((kk_char_t)" <.> int (fromEnum c) <.> ")"],blocks)
-      Ptr _ (Constant (ConstString "")) -> return (["kk_datatype_tag_init(1)"],blocks)    -- `kk_string_empty`
+      VPtr _ (Constant (ConstString "")) -> return (["kk_datatype_tag_init(1)"],blocks)    -- `kk_string_empty`
       -- as `kk_string_alloc_from_utf8n` leaves it, which converts invalid UTF-8 (a NUL is `C0 80`)
-      Ptr _ (Constant (ConstString str))
+      VPtr _ (Constant (ConstString str))
         | all validChar str -> let (cstr,clen) = cstring str
                                in block ("struct { struct kk_bytes_s _base; kk_ssize_t length; uint8_t buf[" <.> int (clen+1) <.> "]; }")
                                         ("{ { { KK_HEADER_STATIC(0,KK_TAG_STRING) } }," <+> int clen <.> "," <+> text cstr <+> "}") "._base._block"
       Inj i t UnitV | isEnum t -> return ([int i],blocks)
-      Pair s r -> staticLeaves sc blocks (Tuple [s,r])
-      Tuple vs -> foldM (\(ls,bs) v -> do (ls',bs') <- staticLeaves sc bs v
-                                          return (ls ++ ls',bs')) ([],blocks) vs
-      Ptr _ a -> staticBox sc blocks 0 a
-      TyApp v _ -> staticLeaves sc blocks v
-      Up v -> staticLeaves sc blocks v
-      Some v -> staticLeaves sc blocks v
-      Pack _ _ v -> staticLeaves sc blocks v
+      Pair s r -> fields [s,r]
+      Tuple vs -> fields vs
+      VPtr _ a -> staticBox sc blocks 0 a
+      VTyApp v _ -> staticLeaves sc blocks v
+      VUp v -> staticLeaves sc blocks v
+      VSome v -> staticLeaves sc blocks v
+      VPack _ _ v -> staticLeaves sc blocks v
       _ -> failG ("not a static value: " ++ show val)
   where
+    fields = foldM add ([],blocks)
+    add (ls,bs) v = do
+      (ls',bs') <- staticLeaves sc bs v
+      return (ls ++ ls',bs')
     validChar c = c /= '\0' && (c < '\xD800' || c > '\xDFFF')
     found = maybe (failG ("not static: " ++ show val)) (\ls -> return (ls,blocks))
     -- a new static block of a C type with an initialiser, and the member that is its `kk_block_t`

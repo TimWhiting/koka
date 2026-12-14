@@ -144,7 +144,7 @@ selected known expr
   = case expr of
       Deref v x e -> ifUsed x (Deref v x) <$> selected (shadow [x] known) e
       Unfold v x e -> ifUsed x (Unfold v x) <$> selected (shadow [x] known) e
-      Proj v i x e -> ifUsed x (Proj v i x) <$> selected (field v i x (shadow [x] known)) e
+      Proj v i x e -> ifUsed x (Proj v i x) <$> selected (field (whole v) i x (shadow [x] known)) e
       _ -> case decided known expr of
              Just (x,e) | not (used x e) -> Just e
              _ -> Nothing
@@ -172,9 +172,9 @@ copyE scope sub expr
 inlineApply :: VExpr -> VExpr
 inlineApply expr
   = case expr of
-      Let f0 _ (Ret (Ptr _ (Lam ps _ body))) rest | not (hasRegion body)
+      Let f0 _ (Ret (VPtr _ (Lam ps _ body))) rest | not (hasRegion body)
         -> let f = bindScan f0
-               apply (Deref (Var x) g (App h vs))
+               apply (Deref (SVar x) g (App h vs))
                  | x == f, g == h, length ps == length vs
                  , all (S.notMember f . fvV) vs
                  , all (\p -> all (S.notMember p . fvV) vs) (paramPaths ps)
@@ -207,7 +207,7 @@ restsE env g expr
     inRest r tags excluded alts def
       | Just{} <- def', any (`notElem` selected) excluded = Nothing
       | otherwise = case (alts', def') of
-          ([], Just (d,e)) -> Just (retarget (valueAt (M.singleton d (Var r))) e)
+          ([], Just (d,e)) -> Just (retarget (valueAt (M.singleton d (scanVar r))) e)
           ([], Nothing)   -> Nothing
           _               -> Just (retarget (const Nothing) (CaseA r alts' def'))
       where
@@ -224,7 +224,7 @@ shadow xs sub = foldr M.delete sub xs
 freshE :: VExpr -> VExpr
 freshE expr
   = case expr of
-      Let x _ (Ret k@(Context _ _)) e
+      Let x _ (Ret k@(VContext _ _)) e
         | Just e' <- appendFresh (bindScan x) k e -> freshE e'
       _ -> mapAll (const freshE) expr
 
@@ -233,14 +233,14 @@ freshE expr
 appendFresh :: Path -> VVal -> VExpr -> Maybe VExpr
 appendFresh x k expr
   = case expr of
-      Let d _ (CtxCopy (Var z)) e | z == x, S.notMember x (fvE e) -> appended (bindScan d) e
+      Let d _ (CtxCopy (SVar z)) e | z == x, S.notMember x (fvE e) -> appended (bindScan d) e
       Let c t e1@(CtxCopy _) e | S.notMember x (fvE e1) -> Let c t e1 <$> appendFresh x k e
       _ -> Nothing
   where
     appended d e = case e of
                      Let y t e1 e2 | Just e1' <- append d e1, S.notMember d (fvE e2) -> Just (Let y t e1' e2)
                      _ -> append d e
-    append d (Append c (Var z)) | z == d, S.notMember d (fvV c) = Just (Append c k)
+    append d (Append c (SVar z)) | z == d, S.notMember d (fvV (scanVal c)) = Just (Append c (scanValue k))
     append _ _ = Nothing
 
 -- bindings whose results are all `some`, without their null test (`nonNull`)
@@ -293,7 +293,7 @@ decided :: M.Map Path VVal -> VExpr -> Maybe (Path,VExpr)
 decided known expr
   = case expr of
       CaseV v alts
-        | Just (Inj i _ _) <- case v of { Var x -> valueAt known x; _ -> Just v }
+        | Just (Inj i _ _) <- case whole v of { Var x -> valueAt known x; _ -> Just (whole v) }
         -> alt i alts Nothing
       CaseA v alts def
         | Just (InjA i _ _) <- knownAt known v
@@ -305,9 +305,9 @@ decided known expr
         | Just (InjLazy d _ _) <- knownAt known v
         -> Just (if d == Whnf then (x,e1) else (y,e2))
       IsNull v n (x,e)
-        -> case case v of { Var y -> valueAt known y; _ -> Just v } of
-             Just (Some _) -> Just (x,e)
-             Just (Null _) -> Just (x,n)
+        -> case case scanVal v of { Var y -> valueAt known y; _ -> Just (scanVal v) } of
+             Just (VSome _) -> Just (x,e)
+             Just (VNull _) -> Just (x,n)
              _ -> Nothing
       _ -> Nothing
   where
@@ -330,7 +330,7 @@ knownAt known (Path x ss)
       [] -> Nothing
   where
     inside v steps = case break (== SDeref) steps of
-                       (vs,SDeref:as) | Just (Ptr _ a) <- project v vs -> insideA a as
+                       (vs,SDeref:as) | Just (VPtr _ a) <- project v vs -> insideA a as
                        _ -> Nothing
     insideA a steps
       = case (a,steps) of

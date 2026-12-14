@@ -36,7 +36,11 @@ deriving stock instance Generic Ty
 deriving stock instance Generic TypeDef
 deriving stock instance Generic TypeBody
 deriving stock instance Generic ConLabel
-deriving stock instance Generic Lit
+deriving stock instance Generic SLit
+deriving stock instance Generic RLit
+deriving stock instance Generic SVal
+deriving stock instance Generic RVal
+deriving stock instance Generic Val
 deriving stock instance Generic Constant
 deriving stock instance Generic Path
 deriving stock instance Generic Step
@@ -75,7 +79,11 @@ deriving anyclass instance NFData Ty
 deriving anyclass instance NFData TypeDef
 deriving anyclass instance NFData TypeBody
 deriving anyclass instance NFData ConLabel
-deriving anyclass instance NFData Lit
+deriving anyclass instance NFData SLit
+deriving anyclass instance NFData RLit
+deriving anyclass instance NFData SVal
+deriving anyclass instance NFData RVal
+deriving anyclass instance NFData Val
 deriving anyclass instance NFData Constant
 deriving anyclass instance NFData Path
 deriving anyclass instance NFData Step

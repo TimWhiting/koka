@@ -114,13 +114,13 @@ programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (pr
                      _ -> []
     vt v = here ++ getConst (descendV (Const . avTypes) (Const . vt) v)
       where here = case v of
-                     TyApp _ ts -> concatMap at ts
-                     Context a _ -> at a
-                     Ptr a _ -> at a
+                     VTyApp _ ts -> concatMap at ts
+                     VContext a _ -> at a
+                     VPtr a _ -> at a
                      Inj _ t _ -> [t]
-                     Null t -> [t]
-                     Pack t ts _ -> t : concatMap at ts
-                     NoReuse _ p -> maybe [] (\(Contents _ _ t) -> [t]) p
+                     VNull t -> [t]
+                     VPack t ts _ -> t : concatMap at ts
+                     VNoReuse _ p -> maybe [] (\(Contents _ _ t) -> [t]) p
                      _ -> []
     avTypes a = case a of
       Lam ps r e -> r : map (\(_,_,t) -> t) ps ++ et e

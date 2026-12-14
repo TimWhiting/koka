@@ -103,7 +103,7 @@ cellE cs expr
   = do locked <- asks leLocked
        cons <- asks (lzCons . leInfo)
        case expr of
-         Deref (Var x) y (Unfold y' z (IfWhnf z' (s,e1) (l,CaseA l' alts def)))
+         Deref (SVar x) y (Unfold y' z (IfWhnf z' (s,e1) (l,CaseA l' alts def)))
            | Just (x',a) <- locked, x == x', y' == y, z' == z, l' == l, M.null cs
            -> do ind <- indirectOf a
                  (thunks,_) <- sidesOf a
@@ -115,8 +115,8 @@ cellE cs expr
                  e1' <- cellE cs e1
                  alts' <- mapM lockAlt alts
                  def' <- traverse (\(u,e) -> (,) u <$> cellE cs e) def
-                 return (Deref (Var x) y (Unfold y z (IfWhnf z (s,e1') (l,CaseA l alts' def'))))
-         Memoize (Var c) Delay i v
+                 return (Deref (SVar x) y (Unfold y z (IfWhnf z (s,e1') (l,CaseA l alts' def'))))
+         Memoize (SVar c) Delay i v
            | Just (n,a) <- M.lookup c cs, M.size cs == 1, S.notMember c (fvV v)
            -> do ind <- indirectOf a
                  if i == ind then cellV v >>= memoize c n a
@@ -124,7 +124,7 @@ cellE cs expr
          Call f ts (Var c : vs)
            | Just (k,m,fs) <- M.lookup f cons, Just (n,a) <- M.lookup c cs, M.size cs == 1, S.notMember c (S.unions (map fvV vs))
            -> do vs' <- mapM cellV vs
-                 if m <= n then return (Call f ts (Var c : vs'))
+                 if m <= n then return (Call f ts (scanVar c : vs'))
                    else do let fields = padFields fs (drop 1 vs')   -- without `recurse`
                            let w = packFields (zip (map posField [0..]) fs) fields
                            con <- conValue a k w
@@ -143,9 +143,9 @@ cellE cs expr
          Join j tvs ps e1 e2
            | captured@(_:_) <- filter ((`S.member` fvE e1) . fst) ([(c,a) | (c,(_,a)) <- M.toList cs] ++ maybe [] pure locked)
            -> do params <- mapM (\(c,a) -> (\c' -> (c,c',a)) <$> fresh "cell") captured
-                 let rename y = lookup y [(c,Var c') | (c,c',_) <- params]
+                 let rename y = lookup y [(c,scanVar c') | (c,c',_) <- params]
                      ps' = ps ++ [(scanBind c',Owned,VScan (SPtr a)) | (_,c',a) <- params]
-                     e2' = substJump j (\ts vs -> Jump j ts (vs ++ [Var c | (c,_,_) <- params])) e2
+                     e2' = substJump j (\ts vs -> Jump j ts (vs ++ [scanVar c | (c,_,_) <- params])) e2
                  cellE cs (Join j tvs ps' (substE rename e1) e2')
          -- the jumps come first, and give the parameters that are cells
          Join j tvs ps e1 e2
@@ -171,7 +171,7 @@ lock (x,n,a) b e
            body = case e of
                     Unbox b' _ e' | b' == b -> e'
                     _ -> e
-       body' <- cellE (M.singleton c (n,a)) (substE (\y -> if y == x then Just (Var c) else Nothing) body)
+       body' <- cellE (M.singleton c (n,a)) (substE (\y -> if y == x then Just (scanVar c) else Nothing) body)
        return (Unbox b (contentsOf b) (Lock b body'))
 
 -- the lambdas in a value have no cells
@@ -183,9 +183,9 @@ memoize :: Path -> Int -> AType -> VVal -> L VExpr
 memoize c n a v
   = do (thunks,strict) <- sidesOf a
        case v of
-         Ptr _ (Fold _ (InjLazy d _ (InjA k _ (Box w))))
+         VPtr _ (Fold _ (InjLazy d _ (InjA k _ (Box w))))
            | Just (ABox s) <- lookup k (case d of Whnf -> strict; Delay -> thunks), Right m <- reuseSize s, m <= n
-           -> return (Memoize (Var c) d k w)
+           -> return (Memoize (SVar c) d k w)
          _ -> indirect c a v
 
 -- `indirect c v`: free the cell if it is unique, and otherwise write an indirection to `v` over it
@@ -195,8 +195,8 @@ indirect c a v
        r <- fresh "r"
        p <- fresh "p"
        return (Let (scanBind r) (VScan (SPtr a)) (Ret v)
-                (IfUnique c (Free c (Ret (Var r)))
-                            (Let (scanBind p) (VScan (SPtr a)) (Memoize (Var c) Delay i (Var r)) (Ret (Var r)))))
+                (IfUnique c (Free c (Ret (scanVar r)))
+                            (Let (scanBind p) (VScan (SPtr a)) (Memoize (SVar c) Delay i (scanVar r)) (Ret (scanVar r)))))
 
 -- the lazy constructor with tag k and fields v̄ at the type of a cell
 conValue :: AType -> Int -> VVal -> L VVal
@@ -207,7 +207,7 @@ conValue a k w
        case lookup k thunks of
          Just (ABox (VScan SExists{})) -> existential
          Just (ABox (VPair SExists{} _)) -> existential
-         Just (ABox _) -> return (Ptr a (Fold a (InjLazy Delay b (InjA k (ASum thunks) (Box w)))))
+         Just (ABox _) -> return (VPtr a (Fold a (InjLazy Delay b (InjA k (ASum thunks) (Box w)))))
          _ -> fail ("no lazy constructor " ++ show k ++ " in " ++ ppr (A a))
 
   where

@@ -276,15 +276,15 @@ normal prog = prog{ progDefs = map def (progDefs prog) }
               DefFun f tvs ps q r e inl pa -> DefFun f tvs ps q r (goE e) inl pa
               DefVal x tvs ini t e -> DefVal x tvs ini t (goE e)
     goE e = case e of
-              CaseLit v alts d -> CaseLit (goV v) [(lit l, goE b) | (l,b) <- alts] (goE d)
+              CaseLit v alts d -> CaseLit (rawValue (goV (rawVal v))) [(lit l, goE b) | (l,b) <- alts] (goE d)
               _ -> runIdentity (descendE pure (Identity . goV) (\_ -> Identity . goE) e)
     goV v = case v of
               Lit l -> Lit (lit l)
-              Ptr t a@(Lidar.Fun f)
+              VPtr t a@(Lidar.Fun f)
                 | Just (SigFun vs ps _ r _) <- M.lookup f (progSigs prog)
                 , let declared = forallA vs (AFun ps r)
-                , alphaEq declared t -> Ptr declared a
-              Ptr (AForall bs t) a -> Ptr (AForall bs' (inst bs (map AVar bs') t)) (goA a)
+                , alphaEq declared t -> VPtr declared a
+              VPtr (AForall bs t) a -> VPtr (AForall bs' (inst bs (map AVar bs') t)) (goA a)
                 where bs' = [-1, -2 .. negate (length bs)]
               _ -> mapV goA goV v
     goA a = case a of

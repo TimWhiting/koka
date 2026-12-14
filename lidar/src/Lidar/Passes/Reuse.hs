@@ -160,7 +160,7 @@ ruE expr
                                   Just (S (SReuse _ _ d)) -> [d]
                                   _ -> [Nothing]
               modify (\s -> s{ rsPassed = M.insertWith (zipWith (++)) j (map (maybe [] described) rs) (rsPassed s) })
-              return (Jump j ts (vs' ++ [maybe (NoReuse n Nothing) Var r | (r,n) <- zip rs ns]))
+              return (Jump j ts (vs' ++ [maybe (VNoReuse n Nothing) scanVar r | (r,n) <- zip rs ns]))
       CaseLit v alts def
         -> do es <- branches [([],e) | e <- map snd alts ++ [def]]
               return (CaseLit v (zip (map fst alts) es) (last es))
@@ -334,13 +334,13 @@ emptyE es expr
       _ -> runIdentity (descendE pure (Identity . emptyV es) (\_ e -> Identity (emptyE es e)) expr)
   where
     isNoReuse v = case v of
-                    NoReuse _ _ -> True
+                    VNoReuse _ _ -> True
                     _ -> False
 
 emptyV :: M.Map Path VType -> VVal -> VVal
 emptyV es val
   = case val of
-      Var r | Just (VScan (SReuse _ n p)) <- M.lookup r es -> NoReuse n p
+      Var r | Just (VScan (SReuse _ n p)) <- M.lookup r es -> VNoReuse n p
       _ -> mapV (emptyA es) (emptyV es) val
 
 emptyA :: M.Map Path VType -> AVal -> AVal
@@ -353,7 +353,7 @@ emptyA es val
 -- values: inner boxes are allocated first
 
 ruV :: VVal -> R VVal
-ruV (Context b k) = Context b <$> bind [(nameHole,S (SPtr b))] (ruV k)
+ruV (VContext b k) = VContext b <$> bind [(nameHole,S (SPtr b))] (ruV k)
 ruV v = descendV ruA ruV v
 
 ruA :: AVal -> R AVal

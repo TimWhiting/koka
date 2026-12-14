@@ -93,14 +93,15 @@ zeroLits :: VExpr -> VExpr
 zeroLits = runIdentity . descendE pure (Identity . goV) (\_ -> Identity)
   where
     goV v = case v of
+              Small _ -> intLit 0
               Lit l -> Lit (zero l)
               _ -> mapV goA goV v
     goA = mapA id goA goV
     zero l = case l of
-               LitSmallInt _ -> LitSmallInt 0
                LitInt t _ -> LitInt t 0
                LitChar _ -> LitChar 'a'
                LitFloat _ -> LitFloat 0
+               LitFloat32 _ -> LitFloat32 0
 
 -- each subexpression (including the expression itself and the bodies of lambdas), outermost
 -- first, with a function that replaces it
