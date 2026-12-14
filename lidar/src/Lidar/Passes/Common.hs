@@ -169,10 +169,10 @@ mentionedV v = annotations ++ getConst (descendV (Const . mentionedA) (Inspect m
           Var x -> [x]
           Inj _ t _ -> mentionedT t
           VPtr a _ -> mentionedT (scanV (SPtr a))
-          VPack t ts _ -> mentionedT t ++ concatMap (mentionedT . scanV . SPtr) ts
+          VPack t ts _ -> mentionedT (scanV t) ++ concatMap (mentionedT . scanV . SPtr) ts
           VTyApp _ ts -> concatMap (mentionedT . scanV . SPtr) ts
           VContext a _ -> mentionedT (scanV (SPtr a))
-          VNull t -> mentionedT t
+          VNull t -> mentionedT (scanV t)
           VNoReuse _ p -> case p of Nothing -> []; Just (Contents _ w t) -> foldMap mentionedV w ++ mentionedT t
           _ -> []
 
@@ -325,13 +325,11 @@ nonNullType t
 
 -- `v` for `some v`, and `(v, k)` for `(some v, k)`, also as the scan part of a pair
 someVal :: VVal -> Maybe VVal
-someVal v
-  = case v of
-      VSome w -> Just w
-      Tuple [VSome w, k] -> Just (Tuple [w,k])
-      Pair (VSome UnitV) r -> Just r
-      Pair (Tuple [VSome UnitV, k]) r -> Just (Pair k r)
-      Pair s r -> (`Pair` r) <$> someVal s
+someVal (VVal s r)
+  = case s of
+      Some w -> Just (VVal w r)
+      STuple [Some SUnit,k] | r /= RUnit -> Just (VVal k r)
+      STuple [Some w,k] -> Just (VVal (STuple [w,k]) r)
       _ -> Nothing
 
 -- The results of an expression unwrapped by `val`, and the types of its `unreachable`s by `ty`.

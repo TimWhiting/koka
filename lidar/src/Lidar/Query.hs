@@ -43,14 +43,14 @@ borrowedVars val
       Lit _ -> return []
       Small _ -> return []
       UnitV -> return []
-      VTyApp v _ -> borrowedVars v
+      VTyApp v _ -> borrowedVars (scanVal v)
       Inj _ _ w -> borrowedVars w
       Pair s r -> (++) <$> borrowedVars s <*> borrowedVars r
       Tuple vs -> concat <$> mapM borrowedVars vs
-      VPack _ _ w -> borrowedVars w
-      VSome w -> borrowedVars w
+      VPack _ _ w -> borrowedVars (scanVal w)
+      VSome w -> borrowedVars (scanVal w)
       VNull _ -> return []
-      VUp w -> borrowedVars w
+      VUp w -> borrowedVars (scanVal w)
       _ -> Left ("borrowed use of a value that is not structural: " ++ show val)
 
 bindAll :: [(Path,Ty)] -> Gamma -> Gamma
@@ -594,9 +594,9 @@ checkReuseTy ty = case ty of
       Pair s r -> structural s >> structural r
       Tuple vs -> mapM_ structural vs
       Inj _ _ x -> structural x
-      VPack _ _ x -> structural x
-      VTyApp x _ -> structural x
-      VUp x -> structural x
+      VPack _ _ x -> structural (scanVal x)
+      VTyApp x _ -> structural (scanVal x)
+      VUp x -> structural (scanVal x)
       _ -> Left "reuse contents must be a structural value"
 
 -- Look up a named operand; boxed eliminations and `drop` require A.

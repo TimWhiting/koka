@@ -409,7 +409,7 @@ fipV :: VVal -> F Cost
 fipV v
   = case v of
       VPtr t a -> fipA (Just t) a
-      VContext b k -> bind [(nameHole,S (SPtr b))] (fipV k)
+      VContext b k -> bind [(nameHole,S (SPtr b))] (fipV (scanVal k))
       _ -> mconcat <$> sequence (getConst (descendV (\a -> Const [fipA Nothing a]) (Inspect (pure . fipV)) v))
 
 -- the cost of a boxed value, given the type of the pointer to it unless it is the payload of a

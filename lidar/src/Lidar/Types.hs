@@ -281,13 +281,13 @@ eqV (VType a b) (VType c d) = eqS a c && eqR b d
 substContents :: Sub -> Contents -> Contents
 substContents sub (Contents k p t) = Contents k (fmap go p) (substV sub t)
   where
-    go v = case v of
-      Inj i s x -> Inj i (substV sub s) (go x)
-      Pair s r -> Pair (go s) (go r)
-      Tuple xs -> Tuple (map go xs)
-      VPack s ts x -> VPack (substV sub s) (map (substA sub) ts) (go x)
-      VTyApp x ts -> VTyApp (go x) (map (substA sub) ts)
-      VUp x -> VUp (go x)
+    go (VVal s r) = VVal (goS s) r
+    goS v = case v of
+      SInj i s x -> SInj i (substS sub s) (goS x)
+      STuple xs -> STuple (map goS xs)
+      Pack s ts x -> Pack (substS sub s) (map (substA sub) ts) (goS x)
+      TyApp x ts -> TyApp (goS x) (map (substA sub) ts)
+      Up x -> Up (goS x)
       _ -> v
 
 tvarsContents :: ([TVar] -> [TVar] -> [TVar]) -> Contents -> [TVar]
@@ -295,13 +295,13 @@ tvarsContents bind (Contents _ p t) = foldMap go p ++ varsV t
   where
     varsV = tvarsV bind
     varsA = tvarsA bind
-    go v = case v of
-      Inj _ s x -> varsV s ++ go x
-      Pair s r -> go s ++ go r
-      Tuple xs -> concatMap go xs
-      VPack s ts x -> varsV s ++ concatMap varsA ts ++ go x
-      VTyApp x ts -> go x ++ concatMap varsA ts
-      VUp x -> go x
+    go (VVal s _) = goS s
+    goS v = case v of
+      SInj _ s x -> tvarsS bind s ++ goS x
+      STuple xs -> concatMap goS xs
+      Pack s ts x -> tvarsS bind s ++ concatMap varsA ts ++ goS x
+      TyApp x ts -> goS x ++ concatMap varsA ts
+      Up x -> goS x
       _ -> []
 
 eqContentsMaybe :: Maybe Contents -> Maybe Contents -> Bool
@@ -318,28 +318,32 @@ eqContents p0 q0 = go (collapse p0) (collapse q0)
       (Inj i t x, Inj j u y) -> i == j && eqV t u && go x y
       (Pair s r, Pair t u) -> go s t && go r u
       (Tuple as, Tuple bs) -> length as == length bs && and (zipWith go as bs)
-      (VPack t ts x, VPack u us y) -> eqV t u && eqAs ts us && go x y
-      (VTyApp x ts, VTyApp y us) -> go x y && eqAs ts us
-      (VUp x, VUp y) -> go x y
+      (VPack t ts x, VPack u us y) -> eqS t u && eqAs ts us && go (scanVal x) (scanVal y)
+      (VTyApp x ts, VTyApp y us) -> go (scanVal x) (scanVal y) && eqAs ts us
+      (VUp x, VUp y) -> go (scanVal x) (scanVal y)
       _ -> p == q
 
 -- The normal form of a description: a value built from the children of a variable is that
 -- variable, as in `(z.f₀, ..., z.fₙ₋₁) = z` and `injᵢ z.injᵢ = z`.
 collapse :: VVal -> VVal
-collapse v
-  = case v of
-      Pair s r -> Pair (collapse s) (collapse r)
-      Tuple ws -> let ws' = map collapse ws
-                  in case sequence [parentAt (SField i (posField i)) w | (i,w) <- zip [0..] ws'] of
-                       Just (x:xs) | all (== x) xs -> renameVar v x
-                       _ -> Tuple ws'
-      Inj i t w -> let w' = collapse w in maybe (Inj i t w') (renameVar v) (parentAt (SInjV i (tagCon i)) w')
-      VPack t ts w -> let w' = collapse w in maybe (VPack t ts w') scanVar (parentAt SPack w')
-      VTyApp w ts -> VTyApp (collapse w) ts
-      VUp w -> VUp (collapse w)
-      _ -> v
+collapse (VVal s r) = VVal (goS s) (goR r)
   where
-    parentAt s (Var (Path x ss@(_:_))) | last ss == s = Just (Path x (init ss))
+    goS v = case v of
+      STuple ws -> tuple SVar STuple scanVal (map goS ws)
+      SInj i t w -> let w' = goS w in maybe (SInj i t w') SVar (parentAt (SInjV i (tagCon i)) (scanVal w'))
+      Pack t ts w -> let w' = goS w in maybe (Pack t ts w') SVar (parentAt SPack (scanVal w'))
+      TyApp w ts -> TyApp (goS w) ts
+      Up w -> Up (goS w)
+      _ -> v
+    goR v = case v of
+      RTuple ws -> tuple RVar RTuple rawVal (map goR ws)
+      RInj i t w -> let w' = goR w in maybe (RInj i t w') RVar (parentAt (SInjV i (tagCon i)) (rawVal w'))
+      _ -> v
+    tuple var build embed ws
+      = case sequence [parentAt (SField i (posField i)) (embed w) | (i,w) <- zip [0..] ws] of
+          Just (x:xs) | all (== x) xs -> var x
+          _ -> build ws
+    parentAt step (Var (Path x ss@(_:_))) | last ss == step = Just (Path x (init ss))
     parentAt _ _ = Nothing
 
 eqVs :: [VType] -> [VType] -> Bool

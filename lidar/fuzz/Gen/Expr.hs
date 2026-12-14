@@ -372,8 +372,8 @@ typed v
       Pair s r -> typed s && typed r
       Tuple vs -> all typed vs
       VPtr _ a -> typedA a
-      VTyApp w _ -> typed w
-      VSome w -> typed w
+      VTyApp w _ -> typed (scanVal w)
+      VSome w -> typed (scanVal w)
       VUp _ -> True
       _ -> False
   where
@@ -540,17 +540,21 @@ genValAt m ctx n t
                                           ++ [(1, Just . intLit <$> g (elements [2^(29::Int), -(2^(29::Int)) - 1, 2^(100::Int)])) | not unique]
           VType (SPtr (APrim PString)) (RProd []) -> [(1, Just . stringLit <$> g genString) | not unique]
           VType (SPtr AAny) (RProd []) -> [(2, do a <- g (genAType (scope ctx) 1)
-                                                  mv <- genValAt m ctx n (scanV (SPtr a))
-                                                  return (VUp <$> mfilter typed mv))]
+                                                  mv <- genScan n (SPtr a)
+                                                  return (VUp <$> mfilter (typed . scanVal) mv))]
           VType (SPtr a) (RProd []) -> [(2, fmap (\v -> VPtr (annot a v) v) <$> genAVal ctx (n-1) a) | not unique, deeper || cheap a]
           VType (SContext f a b) (RProd []) -> [(2, genContext ctx n f a b)]
           _ | Just ts <- viewSum t -> [(1, tryOptions [(1, fmap (Inj i t) <$> component ti) | (i,(_,ti)) <- zip [0..] ts]) | deeper]
             | Just fs <- viewProd t -> [(1, fmap (prodValue t) <$> allJust [component ti | (_,ti) <- fs]) | deeper]
-            | Just (bs,b) <- viewExists t -> [(1, do tys <- g (replicateM (length bs) (genAType (scope ctx) 1))
-                                                     fmap (VPack t tys) <$> genValAt m ctx (n-1) (inst bs tys b)) | deeper]
-            | Just b <- viewOrNull t -> [(1, return (Just (VNull b))), (2, fmap VSome <$> genValAt m ctx n b)]
-            | VType (SOrNull s) r <- t -> [(1, return (Just (nullValue (VType s r)))), (2, fmap someValue <$> genValAt m ctx n (VType s r))]
+          VType s@(SExists bs b) (RProd []) -> [(1, do tys <- g (replicateM (length bs) (genAType (scope ctx) 1))
+                                                       fmap (VPack s tys) <$> genScan (n-1) (inst bs tys b)) | deeper]
+          VType (SOrNull b) (RProd []) -> [(1, return (Just (VNull b))), (2, fmap VSome <$> genScan n b)]
+          VType (SOrNull s) r -> [(1, return (Just (nullValue (VType s r)))), (2, fmap someValue <$> genValAt m ctx n (VType s r))]
           _ -> []
+    genScan fuel s = scan <$> genValAt m ctx fuel (scanV s)
+      where
+        scan (Just (VVal v RUnit)) = Just v
+        scan _ = Nothing
     -- A unit tree has a scan type at the top level. Inside a raw
     -- product or sum, construct its raw units instead of a scan variable.
     component ti
@@ -569,13 +573,13 @@ genValAt m ctx n t
 -- A fresh context `ctx K` of type `ctx⟨A,B⟩`, empty only if it may be (`Query.isCtxValue`).
 genContext :: Ctx -> Int -> Fill -> AType -> AType -> G (Maybe VVal)
 genContext ctx n f a b
-  = tryOptions ([(1, return (Just (VContext b VHole))) | f == MaybeEmpty, alphaEq a b]
+  = tryOptions ([(1, return (Just (VContext b Hole))) | f == MaybeEmpty, alphaEq a b]
                 ++ [(3, fmap (VContext b) <$> path n a)])
   where
     types = geTypes (cEnv ctx)
     has a' = any (alphaEq b) (holeTypes types 3 a')
     -- `ptr C`: a block of type A' whose fields lead to the hole
-    path k a' = if has a' then fmap (VPtr a') <$> block k a' else return Nothing
+    path k a' = if has a' then fmap (Ptr a') <$> block k a' else return Nothing
     block k a'
       = case a' of
           ABox v -> fmap Box <$> field k v
@@ -584,7 +588,7 @@ genContext ctx n f a b
           _ -> return Nothing
     field k v
       = case v of
-          VType (SPtr a') (RProd []) -> tryOptions ([(3, return (Just VHole)) | alphaEq a' b] ++ [(1, path (k-1) a') | k > 0])
+          VType (SPtr a') (RProd []) -> tryOptions ([(3, return (Just VHole)) | alphaEq a' b] ++ [(1, fmap scanVal <$> path (k-1) a') | k > 0])
           _ | Just fs <- viewProd v
             -> do let here = [i | (i,(_,t)) <- zip [0..] fs, holed t]
                   if null here then return Nothing else

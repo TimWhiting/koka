@@ -20,7 +20,7 @@ import Data.Functor.Identity( Identity(..) )
 import Lidar.Traversal( Visit(..), mapV, visitVal )
 import Lidar.Syntax
 import Lidar.Types( mapScan )
-import Lidar.Parse( unknownA, unknownV )
+import Lidar.Parse( unknownA, unknownS, unknownV )
 
 eraseProgram :: Program -> Program
 eraseProgram prog = prog{ progDefs = map eraseDef (progDefs prog) }
@@ -115,7 +115,6 @@ eraseS val = case val of
   Context _ v -> Context unknownA (eraseS v)
   Some v -> Some (eraseS v)
   Null _ -> Null unknownS
-  where unknownS = SPtr unknownA
 
 eraseE :: VExpr -> VExpr
 eraseE expr

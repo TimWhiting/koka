@@ -577,7 +577,7 @@ elabApp f args resTp
   | isPrim nameCCtxEmpty f
   = do t <- vt resTp
        b <- holeType t
-       retAt t (VContext b VHole)
+       retAt t (VContext b Hole)
   | isPrim nameCCtxCreate f, [res,addr] <- args
   = elabCtx Nothing res addr resTp >>= atResult resTp
   | isPrim nameCCtxExtend f, [acc,res,addr] <- args
@@ -985,7 +985,7 @@ elabNamed e x tp info tys
                    SigFun tvs ps _ r _ -> do (tysD,params,res) <- instFun x sig tp tys
                                              let a = AFun [(Owned,p) | (_,p) <- params] res
                                              f <- if any ((/= Owned) . fst) ps then VPtr a <$> etaOwned x tysD params res
-                                                                               else return (tapp (VPtr (forallA tvs (AFun ps r)) (Fun (toLidar x))) tysD)
+                                                                               else return (tapp (Ptr (forallA tvs (AFun ps r)) (Fun (toLidar x))) tysD)
                                              coerceInst (scanV (SPtr a)) expect f
                    SigVal _ _     -> do (tysD,t) <- instVal x sig tp tys
                                         (y,yv) <- freshAt "g" t
@@ -1005,11 +1005,12 @@ etaOwned x tysD params res
 -- there is nothing to instantiate.
 instValue :: VVal -> Type -> [AType] -> VType -> E (K,VVal)
 instValue v _ [] _ = return (id,v)
-instValue v tp tys' expect
+instValue (VVal v RUnit) tp tys' expect
   = do a <- ptrType tp
        case a of
          AForall tvs b -> coerceInst (scanV (SPtr (inst tvs tys' b))) expect (VTyApp v tys')
-         _             -> coerceInst (scanV (SPtr a)) expect v
+         _             -> coerceInst (scanV (SPtr a)) expect (scanVal v)
+instValue _ _ _ _ = failE "expected a scan value at type application"
 
 ptrType :: Type -> E AType
 ptrType tp = do t <- vt tp
@@ -1120,7 +1121,7 @@ elabCtx mbAcc res addr resTp
        t <- vt resTp
        b <- holeType t
        case mbAcc of
-         Nothing -> do (k1,v) <- elabVal res
+         Nothing -> do (k1,VVal v RUnit) <- elabVal res
                        return (k1 (Ret (VContext b v)))
          Just (linear,acc)
            -> do (k0,c) <- elabVal acc

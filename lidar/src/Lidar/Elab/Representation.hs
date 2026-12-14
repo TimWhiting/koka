@@ -108,8 +108,8 @@ shapeLeaves t
       VType (SProd []) (RProd []) -> [AUnit]
       _ -> [ABox t]
 
-tapp :: VVal -> [AType] -> VVal
-tapp v []  = v
+tapp :: SVal -> [AType] -> VVal
+tapp v []  = scanVal v
 tapp v tys = VTyApp v tys
 
 injA :: [AType] -> Int -> AVal -> AVal
@@ -132,15 +132,20 @@ caseSum cons shapes a branch
 -- the value of type `t` whose only field (`scalarField`) is `w`; the existentials of `t` do not
 -- occur in its fields, which are units apart from `w`
 withField :: VType -> VVal -> VVal
-withField t w
-  | Just fs <- viewProd t = Tuple [if j == leafField fs then withField s w else unitOf s | (j,(_,s)) <- zip [0..] fs]
-  | Just (tvs,b) <- viewExists t = VPack t (map (const atAny) tvs) (withField b w)
-  | otherwise = w
+withField (VType s (RProd [])) (VVal w RUnit) = scanVal (field s w)
   where
-    unitOf s
-      | Just fs <- viewProd s = Tuple (map (unitOf . snd) fs)
-      | Just (tvs,b) <- viewExists s = VPack s (map (const atAny) tvs) (unitOf b)
-      | otherwise = UnitV
+    field (SProd []) _ = SUnit
+    field (SProd fs) v = STuple [field t (if j == i then v else SUnit) | (j,(_,t)) <- zip [0..] fs]
+      where i = leafField (map (fmap scanV) fs)
+    field t@(SExists tvs b) v = Pack t (map (const atAny) tvs) (field b v)
+    field _ v = v
+withField (VType (SProd []) r) (VVal SUnit w) = rawVal (field r w)
+  where
+    field (RProd []) _ = RUnit
+    field (RProd fs) v = RTuple [field t (if j == i then v else RUnit) | (j,(_,t)) <- zip [0..] fs]
+      where i = leafField (map (fmap rawV) fs)
+    field _ v = v
+withField _ w = w
 
 -- the field of a product that holds its only leaf (`scalarField`)
 leafField :: [(Field,VType)] -> Int
@@ -204,7 +209,7 @@ funPair a b
 knownFun :: VVal -> [AType] -> Maybe (Name,[AType])
 knownFun v tys
   = case v of
-      VTyApp w tys'                                           -> knownFun w (tys' ++ tys)
+      VTyApp w tys'                                           -> knownFun (scanVal w) (tys' ++ tys)
       VPtr (AForall tvs _) (Fun f) | length tvs == length tys -> Just (f,tys)
       VPtr (AFun _ _) (Fun f)      | null tys                 -> Just (f,tys)
       _                                                      -> Nothing

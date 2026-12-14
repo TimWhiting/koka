@@ -159,8 +159,8 @@ funVal :: VVal -> Maybe (Name,[AType],VType)
 funVal v
   = case v of
       VPtr a (Fun h) -> Just (h,[],scanV (SPtr a))
-      VTyApp (VPtr (AForall tvs a) (Fun h)) tys -> Just (h,tys,scanV (SPtr (inst tvs tys a)))
-      VTyApp (VPtr a (Fun h)) [] -> Just (h,[],scanV (SPtr a))
+      VTyApp (Ptr (AForall tvs a) (Fun h)) tys -> Just (h,tys,scanV (SPtr (inst tvs tys a)))
+      VTyApp (Ptr a (Fun h)) [] -> Just (h,[],scanV (SPtr a))
       _ -> Nothing
 
 -- The direct call of a known function with the arguments of a call of its closure, with `res`

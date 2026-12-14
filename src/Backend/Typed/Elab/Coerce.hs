@@ -59,8 +59,8 @@ coerce from to v
   | not (isPtr to) && alphaEq from (boxrep to) = unboxV to v
   | otherwise
   = case (from,to) of
-      (VType (SPtr a) (RProd []), VType (SPtr b) (RProd [])) | Just (tvs,itvs,ps,r,qs,s) <- funPair a b -> wrapFun tvs itvs ps r qs s v
-      (VType (SPtr (AForall tvs a)) (RProd []), _) | Just sub <- match tvs a (ptrA to) -> instPoly tvs a sub v to
+      (VType (SPtr a) (RProd []), VType (SPtr b) (RProd [])) | VVal w RUnit <- v, Just (tvs,itvs,ps,r,qs,s) <- funPair a b -> wrapFun tvs itvs ps r qs s w
+      (VType (SPtr (AForall tvs a)) (RProd []), _) | VVal w RUnit <- v, Just sub <- match tvs a (ptrA to) -> instPoly tvs a sub w to
       _ -> failE ("cannot coerce " ++ ppr from ++ " to " ++ ppr to)
 
 -- a sum is boxed by a case on it (and on its nested sums), and each alternative builds the whole
@@ -466,14 +466,14 @@ extract u r full
       Nullable t -> testNull t r (Unreachable Nothing full)
       _ -> return (id, r)
 
-instPoly :: [TVar] -> AType -> Sub -> VVal -> VType -> E (K,VVal)
+instPoly :: [TVar] -> AType -> Sub -> SVal -> VType -> E (K,VVal)
 instPoly tvs a sub v to
   = coerce (scanV (SPtr (subst sub a))) to (VTyApp v [M.findWithDefault atAny tv sub | tv <- tvs])
 
 -- A function `v` with the parameters `ps` as one with the parameters `qs`. The token of the
 -- wrapper is that of `v`; without one, the result of `v` gets the token of the wrapper, or
 -- the call of `v` is a `[total]` region (`region`).
-wrapFun :: [TVar] -> [TVar] -> [(Mode,VType)] -> VType -> [(Mode,VType)] -> VType -> VVal -> E (K,VVal)
+wrapFun :: [TVar] -> [TVar] -> [(Mode,VType)] -> VType -> [(Mode,VType)] -> VType -> SVal -> E (K,VVal)
 wrapFun tvs itvs ps r qs s v
   = do ys <- mapM (\(_,q) -> freshAt "w" q) qs
        let (qs0,qk) = tokenParam qs

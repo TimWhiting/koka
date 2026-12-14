@@ -965,33 +965,23 @@ pattern VHole = VVal Hole RUnit
 pattern VNoReuse :: Int -> Maybe Contents -> VVal
 pattern VNoReuse n p = VVal (NoReuse n p) RUnit
 
-pattern VNull :: VType -> VVal
-pattern VNull t <- VVal (Null (scanV -> t)) RUnit where
-  VNull t = scanVal (Null (onlyScan t))
+pattern VNull :: SType -> VVal
+pattern VNull t = VVal (Null t) RUnit
 
-onlyScan :: VType -> SType
-onlyScan (VType s (RProd [])) = s
-onlyScan t = error ("expected scan type: " ++ show t)
+pattern VPack :: SType -> [AType] -> SVal -> VVal
+pattern VPack t ts v = VVal (Pack t ts v) RUnit
 
-pattern VPack :: VType -> [AType] -> VVal -> VVal
-pattern VPack t ts v <- VVal (Pack (scanV -> t) ts (scanVal -> v)) RUnit where
-  VPack t ts v = scanVal (Pack (onlyScan t) ts (scanValue v))
+pattern VTyApp :: SVal -> [AType] -> VVal
+pattern VTyApp v ts = VVal (TyApp v ts) RUnit
 
-pattern VTyApp :: VVal -> [AType] -> VVal
-pattern VTyApp v ts <- VVal (TyApp (scanVal -> v) ts) RUnit where
-  VTyApp v ts = scanVal (TyApp (scanValue v) ts)
+pattern VUp :: SVal -> VVal
+pattern VUp v = VVal (Up v) RUnit
 
-pattern VUp :: VVal -> VVal
-pattern VUp v <- VVal (Up (scanVal -> v)) RUnit where
-  VUp v = scanVal (Up (scanValue v))
+pattern VContext :: AType -> SVal -> VVal
+pattern VContext t v = VVal (Context t v) RUnit
 
-pattern VContext :: AType -> VVal -> VVal
-pattern VContext t v <- VVal (Context t (scanVal -> v)) RUnit where
-  VContext t v = scanVal (Context t (scanValue v))
-
-pattern VSome :: VVal -> VVal
-pattern VSome v <- VVal (Some (scanVal -> v)) RUnit where
-  VSome v = scanVal (Some (scanValue v))
+pattern VSome :: SVal -> VVal
+pattern VSome v = VVal (Some v) RUnit
 
 tupleValues :: VVal -> Maybe [VVal]
 tupleValues (VVal (STuple vs) RUnit) = Just (map scanVal vs)

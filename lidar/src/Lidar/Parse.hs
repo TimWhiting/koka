@@ -24,7 +24,7 @@
   the same (`Pretty` prints the binders of a definition differently), and a name that no binder
   prints is a global.
 -}
-module Lidar.Parse( parseProgram, unknownA, unknownV ) where
+module Lidar.Parse( parseProgram, parsedRaw, unknownA, unknownS, unknownV ) where
 
 import qualified Data.Map as M
 import Control.Monad( when )
@@ -43,8 +43,11 @@ import Lidar.Types( pairType, orNull )
 unknownA :: AType
 unknownA = ACon (newHiddenName "unknown") []
 
+unknownS :: SType
+unknownS = SPtr unknownA
+
 unknownV :: VType
-unknownV = scanV (SPtr unknownA)
+unknownV = scanV unknownS
 
 --------------------------------------------------------------------------
 -- Tokens
@@ -315,7 +318,7 @@ localValue x = do
   return (if M.member x raw then rawVar x else scanVar x)
 
 -- Injections of units carry no sort until their enclosing value is known.
-parsedRaw :: VVal -> P RVal
+parsedRaw :: MonadFail m => VVal -> m RVal
 parsedRaw (VVal SUnit r) = return r
 parsedRaw (Inj i _ v) = RInj i (RSum []) <$> parsedRaw v
 parsedRaw (Tuple vs) = RTuple <$> mapM parsedRaw vs
@@ -492,18 +495,18 @@ valP
   = choice
       [ do i <- numbered "inj"; v <- atomValP
            if hasRaw v then rawVal . RInj i (RSum []) <$> parsedRaw v
-                       else scanVal . SInj i (onlyScan unknownV) <$> parsedScan v
+                       else scanVal . SInj i unknownS <$> parsedScan v
       , kw "ptr" >> (VPtr unknownA <$> atomAValP)
-      , kw "pack" >> (do ts <- tyArgsP; scanVal . Pack (onlyScan unknownV) ts <$> (atomValP >>= parsedScan))
-      , kw "up" >> (scanVal . Up <$> (atomValP >>= parsedScan))
-      , kw "ctx" >> (scanVal . Context unknownA <$> (atomValP >>= parsedScan))
-      , kw "some" >> (scanVal . Some <$> (atomValP >>= parsedScan))
+      , kw "pack" >> (do ts <- tyArgsP; VPack unknownS ts <$> (atomValP >>= parsedScan))
+      , kw "up" >> (VUp <$> (atomValP >>= parsedScan))
+      , kw "ctx" >> (VContext unknownA <$> (atomValP >>= parsedScan))
+      , kw "some" >> (VSome <$> (atomValP >>= parsedScan))
       , atomValP ]
 
 atomValP :: P VVal
 atomValP = baseValP >>= tyApps
   where
-    tyApps v = (do ts <- try tyArgsP; s <- parsedScan v; tyApps (scanVal (TyApp s ts))) <|> return v
+    tyApps v = (do ts <- try tyArgsP; s <- parsedScan v; tyApps (VTyApp s ts)) <|> return v
 
 -- a value without type applications after it
 baseValP :: P VVal
@@ -512,7 +515,7 @@ baseValP
       [ litValP
       , do (s,r) <- pairP valP; VVal <$> parsedScan s <*> parsedRaw r
       , VHole <$ kw "hole"
-      , VNull unknownV <$ kw "null"
+      , VNull unknownS <$ kw "null"
       , do n <- numbered "no-reuse"; VNoReuse n <$> optionMaybe contentsP
       , do raw <- pathP
            u <- useP raw

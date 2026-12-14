@@ -118,8 +118,8 @@ programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (pr
                      VContext a _ -> at a
                      VPtr a _ -> at a
                      Inj _ t _ -> [t]
-                     VNull t -> [t]
-                     VPack t ts _ -> t : concatMap at ts
+                     VNull t -> [scanV t]
+                     VPack t ts _ -> scanV t : concatMap at ts
                      VNoReuse _ p -> maybe [] (\(Contents _ _ t) -> [t]) p
                      _ -> []
     avTypes a = case a of

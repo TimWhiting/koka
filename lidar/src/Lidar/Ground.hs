@@ -120,10 +120,10 @@ groundV bound = gv
                Pair s r -> gv s && gv r
                Tuple vs -> all gv vs
                VPtr _ a -> ga a
-               VPack _ _ v -> gv v
-               VTyApp v _ -> gv v
-               VUp v -> gv v
-               VSome v -> gv v
+               VPack _ _ v -> gv (scanVal v)
+               VTyApp v _ -> gv (scanVal v)
+               VUp v -> gv (scanVal v)
+               VSome v -> gv (scanVal v)
                VHole -> False
                VContext _ _ -> False
                VNoReuse _ _ -> False

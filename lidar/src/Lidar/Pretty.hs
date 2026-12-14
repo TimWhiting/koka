@@ -287,13 +287,13 @@ prettyVal pp val
       Tuple vs   -> parens (commaSep (map (prettyVal pp) vs))
       VPtr _ (Constant c) -> prettyConstant c   -- the bare literal (`Parse.litValP`)
       VPtr _ v    -> "ptr" <+> atomAVal pp v
-      VPack _ ts v -> "pack" <> tyArgs pp ts <+> atomVal pp v
-      VTyApp v ts  -> atomVal pp v <> tyArgs pp ts
-      VUp v        -> "up" <+> atomVal pp v
+      VPack _ ts v -> "pack" <> tyArgs pp ts <+> atomVal pp (scanVal v)
+      VTyApp v ts  -> atomVal pp (scanVal v) <> tyArgs pp ts
+      VUp v        -> "up" <+> atomVal pp (scanVal v)
       VNoReuse n p -> "no-reuse" <> pretty n <> prettyContents pp p
       VHole        -> "hole"
-      VContext _ v -> "ctx" <+> atomVal pp v
-      VSome v      -> "some" <+> atomVal pp v
+      VContext _ v -> "ctx" <+> atomVal pp (scanVal v)
+      VSome v      -> "some" <+> atomVal pp (scanVal v)
       VNull _      -> "null"
 
 args :: PP ann -> [VVal] -> Doc ann

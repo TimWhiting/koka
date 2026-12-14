@@ -169,11 +169,11 @@ uniq u val
       Inj _ _ w -> uniq u w
       Pair s _ -> uniq u s
       Tuple vs -> all (uniq u) vs
-      VPack _ _ w -> uniq u w
+      VPack _ _ w -> uniq u (scanVal w)
       VContext _ _ -> True
-      VSome w -> uniq u w
+      VSome w -> uniq u (scanVal w)
       VNull _ -> True
-      VUp w -> uniq u w
+      VUp w -> uniq u (scanVal w)
       _ -> False
 
 -- a unique result given the unique binders

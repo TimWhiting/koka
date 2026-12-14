@@ -9,6 +9,7 @@
 -- whose binder is not used.
 module Lidar.Passes.Peephole( peepholeProgram ) where
 
+import Data.Maybe( listToMaybe, mapMaybe )
 import qualified Data.Set as S
 import Lidar.Syntax
 import Lidar.Passes.Common( defGamma, descendTyped, NameSupply, freshFor, freshPathFrom, perBody )
@@ -25,10 +26,10 @@ expr :: S.Set Path -> Gamma -> VExpr -> H VExpr
 expr captures g e
   | Just (v,mk) <- hoistDeep e = do
       env <- ask
-      t <- liftE (inferV env g v)
+      t <- liftE (inferV env g (scanVal v))
       x <- state (freshPathFrom "hoist")
       let b = bindAt t x
-      expr captures g (Let b t (Ret v) (mk (bindVal b t)))
+      expr captures g (Let b t (Ret (scanVal v)) (mk (SVar (bindScan b))))
   | otherwise = do
       env <- ask
       e' <- descendTyped env g (lamsV lam) (expr captures) e
@@ -41,7 +42,7 @@ expr captures g e
     lam ps r b = expr (fvA (Lam ps r b)) (lamGamma ps b g) b
 
 -- bind deeply nested values first (C compilers limit the nesting of brackets)
-hoistDeep :: VExpr -> Maybe (VVal, VVal -> VExpr)
+hoistDeep :: VExpr -> Maybe (SVal, SVal -> VExpr)
 hoistDeep expr
   = case expr of
       Ret v -> one v Ret
@@ -50,37 +51,46 @@ hoistDeep expr
       Memoize c d k w -> one w (Memoize c d k)
       _ -> Nothing
   where
-    one v k = do (w,mk) <- deep 0 v
+    one v k = do (w,mk) <- hoist (nestV 0 v)
                  return (w,k . mk)
-    many vs k = case [(i,r) | (i,v) <- zip [0..] vs, Just r <- [deep 0 v]] of
+    many vs k = case [(i,r) | (i,v) <- zip [0..] vs, Just r <- [hoist (nestV 0 v)]] of
                   ((i,(w,mk)):_) -> Just (w, \x -> k (take i vs ++ [mk x] ++ drop (i+1) vs))
                   [] -> Nothing
-    deep :: Int -> VVal -> Maybe (VVal, VVal -> VVal)
-    -- only whole values of named types, whose tags have no offset in an enclosing sum
-    deep d v
-      | d >= 24 && depth v > 8, VPtr _ _ <- v = Just (v,id)
-      | otherwise = case [(replace,r) | (w,replace) <- childrenV v, Just r <- [deep (d+1) w]] of
-                      ((replace,(u,mk)):_) -> Just (u, replace . mk)
-                      [] -> Nothing
 
--- nesting depth of value constructors
-depth :: VVal -> Int
-depth v
-  = case childrenV v of
-      [] -> 0
-      ws -> 1 + maximum (map (depth . fst) ws)
+-- Track the depth and the first pointer we can hoist. Its replacement is always
+-- a scan variable, even when the enclosing value has both parts.
+data Nest a = Nest { depth :: Int, hoist :: Maybe (SVal, SVal -> a) }
 
--- Unboxed children reached through boxed constructors, with typed rebuild functions.
-childrenV :: VVal -> [(VVal, VVal -> VVal)]
-childrenV v = case v of
-  Inj i t w -> [(w,Inj i t)]
-  Pair s r -> [(s,(`Pair` r)),(r,Pair s)]
-  Tuple ws -> [(w,\x -> Tuple (before ++ x : after)) | (before,w:after) <- [splitAt i ws | i <- [0 .. length ws - 1]]]
-  VPtr a w -> [(u,VPtr a . rebuild) | (u,rebuild) <- childrenA w]
-  VPack t ts w -> [(w,VPack t ts)]
-  VTyApp w ts -> [(w,\x -> VTyApp x ts)]
-  VUp w -> [(w,VUp)]
-  _ -> []
+rebuild :: (a -> b) -> Nest a -> Nest b
+rebuild f (Nest n h) = Nest n (fmap (fmap (f .)) h)
+
+children :: [Nest a] -> Nest a
+children [] = Nest 0 Nothing
+children ns = Nest (1 + maximum (map depth ns)) (listToMaybe (mapMaybe hoist ns))
+
+nestV :: Int -> VVal -> Nest VVal
+nestV d (VVal s RUnit) = rebuild scanVal (nestS d s)
+nestV _ (VVal SUnit r) = Nest (depthR r) Nothing
+nestV d (VVal s r) = children [rebuild (`VVal` r) (nestS (d+1) s), Nest (depthR r) Nothing]
+
+nestS :: Int -> SVal -> Nest SVal
+nestS d v = case v of
+  SInj i t w -> one (SInj i t) w
+  STuple ws -> children [rebuild (\x -> STuple (take i ws ++ x : drop (i+1) ws)) (next w) | (i,w) <- zip [0..] ws]
+  Ptr a w -> let ns = children [rebuild (Ptr a . mk) (nestV (d+1) u) | (u,mk) <- childrenA w]
+             in if d >= 24 && depth ns > 8 then Nest (depth ns) (Just (v,id)) else ns
+  Pack t ts w -> one (Pack t ts) w
+  TyApp w ts -> one (`TyApp` ts) w
+  Up w -> one Up w
+  _ -> children []
+  where
+    next = nestS (d+1)
+    one f w = children [rebuild f (next w)]
+
+depthR :: RVal -> Int
+depthR (RInj _ _ w) = 1 + depthR w
+depthR (RTuple ws) = maximum (0 : map ((1+) . depthR) ws)
+depthR _ = 0
 
 childrenA :: AVal -> [(VVal, VVal -> AVal)]
 childrenA v = case v of

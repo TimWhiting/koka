@@ -19,7 +19,7 @@ module Lidar
   , module Lidar.Syntax
     -- * Printing and parsing
   , ppr, prettyProgram
-  , parseProgram, unknownA, unknownV
+  , parseProgram, unknownA, unknownS, unknownV
   , annotateProgram
     -- * Checking and lowering
   , checkTypes
@@ -39,7 +39,7 @@ import Lidar.Syntax
 import Lidar.Env( LazyInfo(..) )
 import Lidar.Force( rnf )
 import Lidar.Pretty( ppr, prettyProgram )
-import Lidar.Parse( parseProgram, unknownA, unknownV )
+import Lidar.Parse( parseProgram, unknownA, unknownS, unknownV )
 import Lidar.Annotate( annotateProgram )
 import Lidar.Passes.Anf( anfProgram )
 import Lidar.Passes.CheckFip( checkFip )

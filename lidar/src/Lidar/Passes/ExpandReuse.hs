@@ -174,7 +174,7 @@ merge full expr (r,m,t,stmt,us)
                  return (Join j [] [(scanBind x,m,t)] e (IfFull r (jumps id) slow))
   where
     tagOf v = case v of
-                VContext _ k -> tagOf k
+                VContext _ k -> tagOf (scanVal k)
                 VPtr _ a -> tagA a
                 _ -> Nothing
     tagA a = case a of
@@ -259,7 +259,7 @@ pick :: (Path -> Bool) -> VExpr -> Maybe (VVal,Mode,VType)
 pick may stmt = getFirst (foldMap (First . pickV) (values stmt))
   where
     pickV v = case v of
-                VContext b k@(VPtr a _) -> pickV k <|> self Unique (scanV (SContext Full a b))
+                VContext b k@(Ptr a _) -> pickV (scanVal k) <|> self Unique (scanV (SContext Full a b))
                 VPtr a c | holes v == 0, Just r <- boxCredit c, may r
                   -> inner <|> self Owned (scanV (SPtr a))
                 _ -> inner

@@ -214,14 +214,14 @@ genV cx val
       Small (LitSmallInt i) -> return ("kt_box_integer(kk_integer_from_small(" <.> integer i <.> "))")
       Lit lit -> genLit lit
       VNoReuse _ _ -> return "kk_reuse_null"
-      VTyApp v _ -> genV cx v
+      VTyApp v _ -> genV cx (scanVal v)
       -- every pointer is a `kk_box_t`, `any*` included
-      VUp v -> genV cx v
+      VUp v -> genV cx (scanVal v)
       -- the representation of `V?` is that of `V`
-      VSome v -> genV cx v
-      VNull t -> ctype t >>= yieldedValue
+      VSome v -> genV cx (scanVal v)
+      VNull t -> ctype (scanV t) >>= yieldedValue
       VPtr _ v -> genA cx v
-      VPack _ _ v -> genV cx v
+      VPack _ _ v -> genV cx (scanVal v)
       Inj i t v
         | isEnum t -> do ct <- ctype t
                          return ("((" <.> cty ct <.> ")" <.> int i <.> ")")
@@ -253,12 +253,12 @@ fromCctx :: CT -> Doc -> Doc
 fromCctx ct e = "kt_pun(" <.> cty ct <.> "," <.> e <.> ")"
 
 -- Construct a context with `kk_cctx_empty` or `kk_cctx_create`.
-genCtx :: Ctx -> AType -> VVal -> G Doc
+genCtx :: Ctx -> AType -> SVal -> G Doc
 genCtx cx b k
   = do ct <- tyOf cx (VContext b k) >>= ctype
        case k of
-         VHole -> return (fromCctx ct "kk_cctx_empty(_ctx)")
-         _ -> do (ss,res,hole) <- genHolePath (bindLocal cx nameHole (S (SPtr b))) k
+         Hole -> return (fromCctx ct "kk_cctx_empty(_ctx)")
+         _ -> do (ss,res,hole) <- genHolePath (bindLocal cx nameHole (S (SPtr b))) (scanVal k)
                  return (stmtExpr ss (fromCctx ct ("kk_cctx_create(" <.> res <.> "," <.> hole <.> ",_ctx)")))
 
 -- An operation on contexts or cells is a C expression (`genOperation`), and so is `ctx-copy`
@@ -1346,10 +1346,10 @@ namedArg cx (ct,v)
           VNoReuse _ _ -> True
           VNull _ -> True
           VHole -> True
-          VTyApp w _ -> isImmediate w
-          VUp w -> isImmediate w
-          VSome w -> isImmediate w
-          VPack _ _ w -> isImmediate w
+          VTyApp w _ -> isImmediate (scanVal w)
+          VUp w -> isImmediate (scanVal w)
+          VSome w -> isImmediate (scanVal w)
+          VPack _ _ w -> isImmediate (scanVal w)
           _ -> False
 
 -- assign the arguments to the parameters through temporaries, as they may read the parameters
@@ -1551,10 +1551,10 @@ staticLeaves sc blocks val
       Pair s r -> fields [s,r]
       Tuple vs -> fields vs
       VPtr _ a -> staticBox sc blocks 0 a
-      VTyApp v _ -> staticLeaves sc blocks v
-      VUp v -> staticLeaves sc blocks v
-      VSome v -> staticLeaves sc blocks v
-      VPack _ _ v -> staticLeaves sc blocks v
+      VTyApp v _ -> staticLeaves sc blocks (scanVal v)
+      VUp v -> staticLeaves sc blocks (scanVal v)
+      VSome v -> staticLeaves sc blocks (scanVal v)
+      VPack _ _ v -> staticLeaves sc blocks (scanVal v)
       _ -> failG ("not a static value: " ++ show val)
   where
     fields = foldM add ([],blocks)

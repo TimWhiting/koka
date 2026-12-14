@@ -549,8 +549,8 @@ ownedV env g val
       VTyApp _ _ -> children
       VUp _ -> children
       VHole -> return noUse
-      VContext _ k -> ownedV env g k
-      VSome v -> ownedV env g v
+      VContext _ k -> ownedV env g (scanVal k)
+      VSome v -> ownedV env g (scanVal v)
       VNull _ -> return noUse
   where
     children = uses (getConst (descendV (\a -> Const [ownedA env g a]) (Inspect (pure . ownedV env g)) val))
@@ -588,11 +588,11 @@ uniqueV env g val
       Inj _ _ w -> uniqueV env g w
       Pair s r -> uses [uniqueV env g s, ownedV env g r]
       Tuple vs -> uses (map (uniqueV env g) vs)
-      VPack _ _ w -> uniqueV env g w
-      VContext _ k -> ownedV env g k
-      VSome w -> uniqueV env g w
+      VPack _ _ w -> uniqueV env g (scanVal w)
+      VContext _ k -> ownedV env g (scanVal k)
+      VSome w -> uniqueV env g (scanVal w)
       VNull _ -> return noUse
-      VUp w -> uniqueV env g w
+      VUp w -> uniqueV env g (scanVal w)
       _ -> fail ("unique use of a value that is not unique: " ++ show val)
 
 borrowedV :: Env -> Gamma -> VVal -> L Use

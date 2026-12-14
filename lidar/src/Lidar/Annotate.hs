@@ -29,10 +29,11 @@ import Data.Functor.Const( Const(..) )
 import Data.Monoid( Any(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Types( vtInt, pattern Nullable, pairType, inst, forallA, orNull, withToken, atAny, traverseReuseContents )
+import Lidar.Types( vtInt, pairType, inst, forallA, orNull, withToken, atAny, traverseReuseContents )
 import Lidar.Traversal( Visit(..), Destructuring(..), descendV, destructAOf, destructVWith )
 import Lidar.Env( Env(..), envOf, funSig, dataBody, lazySides )
 import Lidar.Query( Gamma, litType, bindAll, bindParams, sortedTy, globType, altTypes, lamGamma, destructGamma, copyCreditGamma, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma )
+import Lidar.Parse( parsedRaw )
 import Lidar.Pretty( ppr )
 
 -- the environment, the types of the variables, and the type parameters and parameter types of
@@ -184,67 +185,94 @@ annAlts c expr mt alts w
 
 -- a value checked against the type that its position expects
 checkV :: Ctx -> VVal -> VType -> An VVal
-checkV c val t
+-- An injection of units can first acquire its raw sort from the expected type.
+checkV _ v (VType (SProd []) t) | t /= unitR, Just r <- parsedRaw v = rawVal <$> checkR r t
+checkV c (VVal s r) (VType a b) = VVal <$> checkS c s a <*> checkR r b
+
+checkS :: Ctx -> SVal -> SType -> An SVal
+checkS c val t
   = case (val,t) of
-      (Inj i _ v, _) | Just ts <- viewSum t, 0 <= i, i < length ts -> Inj i t <$> checkV c v (snd (ts !! i))
-      (Pair x y, VType s r) | s /= unitS, r /= unitR -> Pair <$> checkV c x (scanV s) <*> checkV c y (rawV r)
-      (Pair UnitV y, _) -> Pair UnitV <$> checkV c y t
-      (Pair x UnitV, _) -> (`Pair` UnitV) <$> checkV c x t
-      (Tuple vs, _) | Just fs <- viewProd t, length vs == length fs -> Tuple <$> zipWithM (checkV c) vs (map snd fs)
-      (VPtr _ a, VType (SPtr b) (RProd [])) -> VPtr b <$> checkA c a b
-      (VPack _ ts v, _) | Just (bs,b) <- viewExists t, length ts == length bs -> VPack t ts <$> checkV c v (inst bs ts b)
-      (VContext _ k, VType (SContext _ a b) (RProd [])) -> VContext b <$> checkV (bindVars [(nameHole,S (SPtr b))] c) k (scanV (SPtr a))
-      (VSome v, Nullable s) -> VSome <$> checkV c v s
-      (VNull _, Nullable s) -> return (VNull s)
-      (VNoReuse n p, _) -> VNoReuse n <$> traverse (annContents c) p
-      _ | not (annotated val) -> return val
-        | Just (_,mv) <- synthV c val -> mv
-        | otherwise -> unknown ("cannot annotate " ++ ppr val ++ " at " ++ ppr t) val
+      (SInj i _ v, SSum ts) | 0 <= i, i < length ts -> SInj i t <$> checkS c v (snd (ts !! i))
+      (STuple vs, SProd fs) | length vs == length fs -> STuple <$> zipWithM (checkS c) vs (map snd fs)
+      (Ptr _ a, SPtr b) -> Ptr b <$> checkA c a b
+      (Pack _ ts v, SExists bs b) | length ts == length bs -> Pack t ts <$> checkS c v (inst bs ts b)
+      (Context _ k, SContext _ a b) -> Context b <$> checkS (bindVars [(nameHole,S (SPtr b))] c) k (SPtr a)
+      (Some v, SOrNull s) -> Some <$> checkS c v s
+      (Null _, SOrNull s) -> return (Null s)
+      (NoReuse n p, _) -> NoReuse n <$> traverse (annContents c) p
+      _ | not (annotated (scanVal val)) -> return val
+        | Just (_,mv) <- synthS c val -> mv
+        | otherwise -> unknown ("cannot annotate " ++ ppr (scanVal val) ++ " at " ++ ppr (scanV t)) val
+
+checkR :: RVal -> RType -> An RVal
+checkR val t
+  = case (val,t) of
+      (RInj i _ v, RSum ts) | 0 <= i, i < length ts -> RInj i t <$> checkR v (snd (ts !! i))
+      (RTuple vs, RProd fs) | length vs == length fs -> RTuple <$> zipWithM checkR vs (map snd fs)
+      _ | not (annotated (rawVal val)) -> return val
+        | otherwise -> unknown ("cannot annotate " ++ ppr (rawVal val) ++ " at " ++ ppr (rawV t)) val
 
 -- the type of a value where nothing is expected, if it follows from the value, and the value
 -- annotated
 synthV :: Ctx -> VVal -> Maybe (VType, An VVal)
-synthV c val
+synthV c (VVal s RUnit) = do (t,ms) <- synthS c s
+                             Just (t, scanVal <$> ms)
+synthV c (VVal SUnit r) = do t <- synthR c r
+                             Just (t, return (rawVal r))
+synthV c (VVal s r) = do (a,ms) <- synthS c s
+                         b <- synthR c r
+                         t <- either (const Nothing) Just (pairType a b)
+                         Just (t, (`VVal` r) <$> ms)
+
+synthR :: Ctx -> RVal -> Maybe VType
+synthR c val
   = case val of
-      Var x -> M.lookup x (ctxGamma c) >>= varType >>= done
-      UnitV -> done unitV
-      Small _ -> done vtInt
-      Lit l -> done (litType l)
-      VHole -> M.lookup nameHole (ctxGamma c) >>= varType >>= done
-      VNoReuse n p -> Just (scanV (SReuse MaybeEmpty n p), VNoReuse n <$> traverse (annContents c) p)
-      Pair s r -> do (a,ms) <- synthV c s
-                     (b,mr) <- synthV c r
-                     t <- either (const Nothing) Just (pairType a b)
-                     Just (t, Pair <$> ms <*> mr)
-      Tuple vs -> do rs <- mapM (synthV c) vs
-                     t <- sortedProd (zip (map posField [0..]) (map fst rs))
-                     Just (t, Tuple <$> mapM snd rs)
-      VPtr _ a -> do
-                    (t,ma) <- synthA c a
-                    Just (scanV (SPtr t), VPtr t <$> ma)
-      VTyApp v ts -> do
-                       (t,mv) <- synthV c v
-                       case t of
-                         VType (SPtr (AForall bs a)) (RProd []) | length bs == length ts -> Just (scanV (SPtr (inst bs ts a)), (`VTyApp` ts) <$> mv)
-                         _ -> Nothing
-      VSome v -> do
-                   (t,mv) <- synthV c v
-                   Just (orNull t, VSome <$> mv)
-      VNull{} -> Nothing
-      VUp v -> Just (scanV (SPtr atAny), VUp <$> synthOrKeep c v)
-      Inj{} -> Nothing
-      VPack{} -> Nothing
-      VContext{} -> Nothing
+      RVar x -> M.lookup x (ctxGamma c) >>= varType
+      RUnit -> Just unitV
+      RLit l -> Just (litType l)
+      RTuple vs -> do ts <- mapM (synthR c) vs
+                      sortedProd (zip (map posField [0..]) ts)
+      RInj{} -> Nothing
+
+synthS :: Ctx -> SVal -> Maybe (VType, An SVal)
+synthS c val
+  = case val of
+      SVar x -> M.lookup x (ctxGamma c) >>= varType >>= done
+      SUnit -> done unitV
+      SLit _ -> done vtInt
+      Hole -> M.lookup nameHole (ctxGamma c) >>= varType >>= done
+      NoReuse n p -> Just (scanV (SReuse MaybeEmpty n p), NoReuse n <$> traverse (annContents c) p)
+      STuple vs -> do rs <- mapM (synthS c) vs
+                      t <- sortedProd (zip (map posField [0..]) (map fst rs))
+                      Just (t, STuple <$> mapM snd rs)
+      Ptr _ a -> do (t,ma) <- synthA c a
+                    Just (scanV (SPtr t), Ptr t <$> ma)
+      TyApp v ts -> do
+                      (VType (SPtr (AForall bs a)) (RProd []),mv) <- synthS c v
+                      if length bs == length ts
+                        then Just (scanV (SPtr (inst bs ts a)), (`TyApp` ts) <$> mv)
+                        else Nothing
+      Some v -> do (t,mv) <- synthS c v
+                   Just (orNull t, Some <$> mv)
+      Up v -> Just (scanV (SPtr atAny), Up <$> synthOrKeepS c v)
+      Null{} -> Nothing
+      SInj{} -> Nothing
+      Pack{} -> Nothing
+      Context{} -> Nothing
   where
     done t = Just (t, return val)
 
 -- a value whose type is not known: annotated if its type follows from it
 synthOrKeep :: Ctx -> VVal -> An VVal
-synthOrKeep c v
-  = case synthV c v of
-      Just (_,mv) -> mv
-      Nothing | annotated v -> unknown ("cannot annotate " ++ ppr v) v
-              | otherwise -> return v
+synthOrKeep c v = keep v v (synthV c v)
+
+synthOrKeepS :: Ctx -> SVal -> An SVal
+synthOrKeepS c v = keep (scanVal v) v (synthS c v)
+
+keep :: VVal -> a -> Maybe (VType, An a) -> An a
+keep _ _ (Just (_,mv)) = mv
+keep v x Nothing | annotated v = unknown ("cannot annotate " ++ ppr v) x
+                 | otherwise = return x
 
 -- whether a value has type annotations
 annotated :: VVal -> Bool
@@ -267,7 +295,7 @@ checkA c val t
       (InjLazy d _ v, ALazy l s) -> InjLazy d t <$> checkA c v (case d of { Whnf -> s; Delay -> l })
       (Box v, ABox s) -> Box <$> checkV c v s
       (BoxAt r v, ABox s) -> BoxAt r <$> checkV c v s
-      (Scalar v, AScalar r) -> Scalar . rawValue <$> checkV c (rawVal v) (rawV (RRaw r))
+      (Scalar v, AScalar r) -> Scalar <$> checkR v (RRaw r)
       (Fun _, _) -> return val
       (UnitA, _) -> return val
       _ | Just (_,ma) <- synthA c val -> ma
