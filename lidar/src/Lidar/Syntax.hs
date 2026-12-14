@@ -90,17 +90,18 @@
 
   Nullable values
 
-    `V?` is a V or its *null*, a dummy value that stands for no V. It has the layout of V. If V
-    has a *niche* (a pointer, or the tag of a sum or an enum, also as a leaf of a product:
-    `Layout.niche`), the null has a pattern that no valid V has, and `[is-null]` tests it:
-    every pointer is a shared null block, the tags of sums and enums are all ones, and raw
-    values are garbage. Otherwise V is *full*: every bit pattern is a valid V, and `[is-null]`
-    takes the value branch. `?` is an unboxed type former only: a type variable never stands
+    `V?` is a V or its *null*, a dummy value that stands for no V. It has the layout of V. If
+    the scan part of V has a *niche* (a pointer, or the tag of a sum, also as a leaf of a
+    product: `Layout.niche`), the null has a pattern that no valid V has, and `[is-null]` tests
+    it: every pointer is a shared null block, and the tags of sums are all ones. Otherwise V is
+    *full*, and `[is-null]` takes the value branch. `?` is an unboxed type former only: a type variable never stands
     for a `V?`, a heap block never contains one (`Types.wellNull`), and `V??` is `V?`. V
-    contains no credits, cells or tokens. For a mixed pair, `?` marks the scan part.
-    [some] and [null] introduce the pair, and [is-null] tests its scan field.
-    There is no subtyping: W becomes `W?` by `[some]`
-    or eta-expansion, and `[is-null]` extracts a W from a `W?`.
+    contains no credits, cells or tokens. The `?` marks the scan part of a pair, also when
+    that part is 𝟙: `⟨S | R⟩? = ⟨S? | R⟩`, so raw types have no `?`. `[some]`, `[null]` and
+    `[is-null]` work on the scan part; the raw part of a null is an ordinary raw value
+    (`Build.rawDummy`), as only a scan null is ever tested. `𝟙?` has no niche, so it is full:
+    a result `⟨𝟙? ⊗ World | R⟩` is tested by its flag only. There is no subtyping: W becomes
+    `W?` by `[some]` or eta-expansion, and `[is-null]` extracts a W from a `W?`.
 
   The world token
 
@@ -125,23 +126,25 @@
     `case` on its result is an ordinary branch. So a missing or misplaced flag test is a
     semantic error, never a memory-safety one (apart from the unchecked `[cast-ev]`, which
     removes the `?` of a pointer, and `[let-cast]`). A result that may be the dummy has a `?`
-    at the top of its type (beside the token). Passes know nothing about the
-    flag. Elaboration tests a result that may be the dummy where it binds it, as
+    on the scan part of its value, beside the token (`⟨S? ⊗ World | R⟩`, also when S is 𝟙).
+    Passes know nothing about the flag. Elaboration tests a result that may be the dummy where
+    it binds it, as
 
       let (r₀, k) = e₁ in
       let p : ⟨World | bool⟩ = yielding(k) in let b = p.raw in let k' = p.scan in
       case b of { True -> exceptional e₃; False -> is-null r₀ of { null -> unreachable; y -> e₂ } }
 
-    or casts it; that is its own discipline, and no pass relies on it. The flag is clear in
-    e₂, so r₀ is not null unless Koka's invariant "the flag is set iff the result is null" is
-    broken. The yielding branch e₃ passes on the dummy as `ret (null, k')`, or extends the
-    continuation; it is `[exceptional]`, as `fip` functions are only `fip` if no effect yields.
+    (a raw result, whose `𝟙?` is full, is not tested for null) or casts it; that is its own
+    discipline, and no pass relies on it. The flag is clear in e₂, so r₀ is not null unless
+    Koka's invariant "the flag is set iff the result is null" is broken. The yielding branch e₃
+    passes on the dummy as `ret (null, k')`, or extends the continuation; it is
+    `[exceptional]`, as `fip` functions are only `fip` if no effect yields.
 -}
 module Lidar.Syntax where
 
 import qualified Data.Map as M
 import Data.List( intercalate )
-import GHC.Float( castDoubleToWord64 )
+import GHC.Float( castDoubleToWord64, castFloatToWord32 )
 import Lidar.Name
 
 -- Types. Type variables range over boxed types: a value at type `a` has the unboxed type `a*`.
@@ -262,7 +265,6 @@ data SType = SPtr AType                 -- A*
 data RType = RRaw Raw
            | RProd [(Field,RType)]      -- ⊗ᵢ fᵢ: Rᵢ
            | RSum [(Con,RType)]         -- ⊕ᵢ Rᵢ, including enumerations
-           | ROrNull RType              -- R?
            deriving (Eq,Ord,Show)
 
 -- the unit type 𝟙
@@ -277,7 +279,6 @@ rawV :: RType -> VType
 rawV r = maybe (VRaw r) VScan (unitTree r)
   where
     unitTree (RProd fs) = SProd <$> traverse (traverse unitTree) fs
-    unitTree (ROrNull t) = SOrNull <$> unitTree t
     unitTree _ = Nothing
 
 -- ⟨S | R⟩, leaving out a part that is 𝟙
@@ -297,7 +298,6 @@ viewRaw (VRaw r) = Just r
 viewRaw (VScan s) = units s
   where
     units (SProd fs) = RProd <$> traverse (traverse units) fs
-    units (SOrNull t) = ROrNull <$> units t
     units _ = Nothing
 viewRaw _ = Nothing
 
@@ -338,11 +338,9 @@ existsV tvs t
       VPair s r -> VPair (SExists tvs s) r
       VRaw _ -> t
 
--- the type V of `V?`, for `[is-null]`: the `?` of a scan or raw type (a pair is tested by its
--- scan part)
+-- the type S of `S?`, for `[is-null]` (a pair is tested by its scan part)
 viewOrNull :: VType -> Maybe VType
 viewOrNull (VScan (SOrNull s)) = Just (VScan s)
-viewOrNull (VRaw (ROrNull r)) = Just (rawV r)
 viewOrNull _ = Nothing
 
 -- the binders and body of `∃ā. S`, for `[unpack]`
@@ -455,6 +453,7 @@ data Lit = LitSmallInt Integer
          | LitInt IntType Integer
          | LitChar Char
          | LitFloat Double
+         | LitFloat32 Float
          deriving (Show)
 
 -- IR comparisons are structural: a NaN must equal itself, and the two signed
@@ -473,6 +472,9 @@ instance Ord Lit where
   compare LitChar{} _ = LT
   compare _ LitChar{} = GT
   compare (LitFloat x) (LitFloat y) = compare (castDoubleToWord64 x) (castDoubleToWord64 y)
+  compare LitFloat{} _ = LT
+  compare _ LitFloat{} = GT
+  compare (LitFloat32 x) (LitFloat32 y) = compare (castFloatToWord32 x) (castFloatToWord32 y)
 
 -- Constants: the literals that allocate, a big integer (not `isSmallInt`) or a string. A
 -- constant is a fresh block of a builtin abstract type, `type(c)` (`Query.constType`).
@@ -797,19 +799,21 @@ data VVal
   -- in the headers of the blocks on the way to `□`.
   | Context AType VVal
 
-  --   Γ ⊢ v :q V
+  --   Γ ⊢ v :q S
   --  ──────────────────── [some]
-  --   Γ ⊢ some v :q V?
+  --   Γ ⊢ some v :q S?
   --
-  -- A value that is not null. A no-op at run time.
+  -- A value that is not null. A no-op at run time. The `some` of a pair is
+  -- `⟨some s | r⟩` (`Build.someVal`).
   | Some VVal
 
-  --   V contains no credits or cells
+  --   S contains no credits or cells
   --  ─────────────────────────── [null]
-  --   ∅ ⊢ null[V] :q V?
+  --   ∅ ⊢ null[S] :q S?
   --
-  -- The dummy value of a yield. It has every mode, as `:! V?` promises nothing about the null.
-  -- Code generation fills its niche (`CGen.yieldedValue`).
+  -- The dummy value of a yield. It has every mode, as `:! S?` promises nothing about the null.
+  -- Code generation fills its niche (`CGen.yieldedValue`). The null of a pair is
+  -- `⟨null[S] | d⟩` with the raw dummy d (`Build.nullVal`).
   | Null VType
   deriving (Eq,Ord,Show)
 

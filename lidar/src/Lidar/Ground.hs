@@ -143,3 +143,4 @@ groundV bound = gv
                       LitInt _ _ -> True
                       LitChar _ -> True
                       LitFloat _ -> False
+                      LitFloat32 _ -> False

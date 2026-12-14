@@ -13,7 +13,7 @@ import qualified Data.Map as M
 import Data.List( sortOn )
 import Data.Maybe( isJust )
 import Lidar.Syntax
-import Lidar.Build( K, compose, pairParts, fieldsOf, mixedInj, prodVal, castTo, retToken, bindToken )
+import Lidar.Build( K, compose, pairParts, someValue, nullValue, fieldsOf, mixedInj, prodVal, castTo, retToken, bindToken )
 import Lidar.Traversal( child, hasRegion )
 import Lidar.Types
 import Lidar.Elab.TypeMatch( match )
@@ -47,7 +47,8 @@ coerce from to v
   | alphaEq from to = return (id,v)
   | Nullable w <- to, not (isNull from)
   = do (k,v') <- coerce from w v
-       return (k, Some v')
+       (p,u) <- someValue fresh w v'
+       return (k . p, u)
   | Nullable f <- from, not (isNull to)
   = do (k1,w) <- extractNull f v
        (k2,u) <- coerce f to w
@@ -227,18 +228,22 @@ mapNull f t v
   = do x <- fresh "x"
        y <- fresh "y"
        (k,w) <- coerce f t (Var y)
-       test <- testNull f v (Ret (Null t)) y
-       return (Let x (orNull t) (test (k (Ret (Some w)))), Var x)
+       (p,u) <- someValue fresh t w
+       test <- testNull f v (Ret (nullValue t)) y
+       return (Let x (orNull t) (test (k (p (Ret u)))), Var x)
 
--- A pair has two field paths. Test the nullable scan field, then rebuild
--- the value with the untouched raw field in the non-null branch.
+-- The test of `v : t?` for null, with the value `y : t` in the other branch. A pair is tested
+-- by its scan part, and the value is rebuilt with the untouched raw part. A raw type is not
+-- tested: its scan part `𝟙?` is full.
 testNull :: VType -> VVal -> VExpr -> Path -> E K
 testNull t v n y
-  | VPair{} <- t
-  = do (p,s,r) <- pairParts fresh (orNull t) v
-       z <- fresh "some"
-       return (p . IsNull s n . (,) z . Let y t (Ret (Pair (Var z) r)))
-  | otherwise = return (IsNull v n . (,) y)
+  = case t of
+      VScan _ -> return (IsNull v n . (,) y)
+      VRaw _ -> do (p,_,r) <- pairParts fresh (orNull t) v
+                   return (p . Let y t (Ret r))
+      VPair{} -> do (p,s,r) <- pairParts fresh (orNull t) v
+                    z <- fresh "some"
+                    return (p . IsNull s n . (,) z . Let y t (Ret (Pair (Var z) r)))
 
 -- `v : from` at the type `to`, which differs from `from` in the types under pointers and in
 -- `?`s that it adds or keeps (`Build.castTo`): a pointer by `[let-cast]`
@@ -397,7 +402,7 @@ yields t
 -- by its type, so a yield there is `unreachable`.
 yieldedWith :: Monad m => (String -> m Path) -> VType -> VVal -> m VExpr
 yieldedWith fresh w k
-  | Just u <- unToken w, yields u = retToken fresh u (Null (unNull u)) k
+  | Just u <- unToken w, yields u = retToken fresh u (nullValue (unNull u)) k
   | otherwise = return (Unreachable Nothing w)
 
 -- Koka's test for a yield on the token `k`: the external `yielding`, whose result selects the

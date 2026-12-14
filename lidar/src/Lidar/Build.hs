@@ -6,13 +6,14 @@
 -- found in the LICENSE file at the root of this distribution.
 -----------------------------------------------------------------------------
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
+{-# LANGUAGE PatternSynonyms #-}
 
 -- Builders for typed IR expressions and values.
 module Lidar.Build where
 
 import Lidar.Syntax
 import Lidar.Traversal( child )
-import Lidar.Types( Sort(..), alphaEq, partFields, prodFields, prodV, rawPart, scanPart, sortOf )
+import Lidar.Types( Sort(..), pattern Nullable, alphaEq, partFields, prodFields, prodV, rawPart, scanPart, sortOf )
 
 -- A continuation that wraps an expression.
 type K = VExpr -> VExpr
@@ -30,9 +31,12 @@ retToken fresh t v k
                     return (p (Ret (Pair (Tuple [s,k]) r)))
       _ -> return (Ret (Tuple [v,k]))
 
--- Evaluate a pair once, even if its parts need separate projections.
+-- Evaluate a pair once, even if its parts need separate projections. A type with one part
+-- has the unit as its other part.
 pairParts :: Monad m => (String -> m Path) -> VType -> VVal -> m (K,VVal,VVal)
 pairParts _ _ (Pair s r) = return (id,s,r)
+pairParts _ (VScan _) v = return (id,v,UnitV)
+pairParts _ (VRaw _) v = return (id,UnitV,v)
 pairParts fresh t v
   = do (p,x) <- case v of
                   Var z -> return (id,z)
@@ -54,6 +58,37 @@ bindToken t x y k
                     . Let y t (Ret (Pair (Var s) (Var b)))
       _ -> Proj (Var x) 0 y . Proj (Var x) 1 k
 
+-- `some v : V?` for `v : V`: `[some]` of the scan part (see "Nullable values" in `Syntax`)
+someValue :: Monad m => (String -> m Path) -> VType -> VVal -> m (K,VVal)
+someValue fresh t v
+  = do (p,s,r) <- pairParts fresh t v
+       return (p, someParts t s r)
+
+-- the `some` of a value of type `t` with the parts `s` and `r`
+someParts :: VType -> VVal -> VVal -> VVal
+someParts t s r = case t of
+                    VScan _ -> Some s
+                    _ -> Pair (Some s) r
+
+-- `null[V] : V?`: the null of the scan part, and the raw dummy as the raw part
+nullValue :: VType -> VVal
+nullValue t
+  = case t of
+      VScan _ -> Null t
+      _ -> Pair (Null (VScan (scanPart t))) (rawDummy (rawPart t))
+
+-- a valid raw value, the raw part of a null: zero, or the first alternative of a sum
+rawDummy :: RType -> VVal
+rawDummy r
+  = case r of
+      RRaw (RInt t) -> Lit (LitInt t 0)
+      RRaw RChar -> Lit (LitChar '\0')
+      RRaw RFloat64 -> Lit (LitFloat 0)
+      RRaw RFloat32 -> Lit (LitFloat32 0)
+      RProd fs -> prodVal (map (rawDummy . snd) fs)
+      RSum ts@((_,x):_) -> Inj 0 (VRaw (RSum ts)) (rawDummy x)
+      RSum [] -> UnitV
+
 -- `z : U` at a type `W` that differs from U only in the types of pointers, which are cast by an
 -- unchecked `[let-cast]`, and in `?`s that it adds (`[some]`) or keeps (`[is-null]`, which maps
 -- the value), given to `k` (once in each branch of an `[is-null]`). Products are cast field by
@@ -66,7 +101,7 @@ castTo u w z k
       (VScan (SPtr _), VScan (SPtr b)) -> let zc = child z SCast in LetCast (Var z) b zc <$> k (Var zc)
       (VScan (SOrNull s), VScan (SOrNull t)) -> let zs = child z SSome
                                                 in IsNull (Var z) <$> k (Null (VScan t)) <*> ((,) zs <$> castTo (VScan s) (VScan t) zs (k . Some))
-      (_, VScan (SOrNull t)) -> castTo u (VScan t) z (k . Some)
+      (_, Nullable t) | not (isNullable u) -> castTo u t z (\v -> k =<< some t v)
       _ | Just fs <- viewProd u, Just gs <- viewProd w, length fs == length gs
         -> let xs = [child z (SField i f) | (i,(f,_)) <- zip [0..] fs]
                go acc [] = case (w,reverse acc) of
@@ -75,6 +110,15 @@ castTo u w z k
                go acc ((x,s,t):rest) = castTo s t x (\v -> go (v:acc) rest)
            in compose [Proj (Var z) i x | (i,x) <- zip [0..] xs] <$> go [] (zip3 xs (map snd fs) (map snd gs))
       _ -> Nothing
+  where
+    isNullable t = case t of
+                     Nullable _ -> True
+                     _ -> False
+    some t v = case (t,v) of
+                 (VPair{}, Pair s r) -> Just (someParts t s r)
+                 (VPair{}, _) -> Nothing
+                 (VRaw _, _) -> Just (someParts t UnitV v)
+                 _ -> Just (someParts t v UnitV)
 
 -- the product of values (`Types.prodV`)
 prodVal :: [VVal] -> VVal

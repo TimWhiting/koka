@@ -60,7 +60,6 @@ subtypes t
     inR r = case r of
       RSum ts -> concatMap (subtypes . rawV . snd) ts
       RProd fs -> concatMap (subtypes . rawV . snd) fs
-      ROrNull b -> subtypes (rawV b)
       RRaw _ -> []
     inA a = case a of
       ABox v -> subtypes v

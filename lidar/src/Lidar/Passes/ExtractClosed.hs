@@ -189,6 +189,7 @@ closedV bound v = cv v && null (tvarsV S.empty v)
     cv val = case val of
                Var x -> S.member x bound
                Lit (LitFloat _) -> False
+               Lit (LitFloat32 _) -> False
                Hole -> False
                Context _ _ -> False
                NoReuse _ _ -> False

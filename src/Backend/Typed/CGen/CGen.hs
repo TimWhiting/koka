@@ -701,6 +701,7 @@ genLit lit
       LitSmallInt i -> return ("kt_box_integer(kk_integer_from_small(" <.> integer i <.> "))")
       LitInt t i -> return (rawLit t i)
       LitFloat d -> return (text (showHFloat d ""))
+      LitFloat32 d -> return (float32Lit d)
       LitChar c -> return ("((kk_char_t)" <.> int (fromEnum c) <.> ")")
 
 -- A constant is an owned reference: a fresh big integer, or a static string (whose reference
@@ -1227,6 +1228,9 @@ ifChain :: [(Doc,[Doc])] -> [Doc] -> Doc
 ifChain [] other = block other
 ifChain ((test,s):rest) other = "if (" <.> test <.> ")" <+> block s <+> "else" <+> ifChain rest other
 
+float32Lit :: Float -> Doc
+float32Lit d = "((float)" <.> text (showHFloat (realToFrac d :: Double) "") <.> ")"
+
 litTest :: Doc -> Lit -> Doc
 litTest ve lit
   = case lit of
@@ -1234,6 +1238,7 @@ litTest ve lit
       LitInt t i -> "(" <.> ve <+> "==" <+> rawLit t i <.> ")"
       LitChar c -> "(" <.> ve <+> "==" <+> int (fromEnum c) <.> ")"
       LitFloat d -> "(" <.> ve <+> "==" <+> text (showHFloat d "") <.> ")"
+      LitFloat32 d -> "(" <.> ve <+> "==" <+> float32Lit d <.> ")"
 
 openTypeArgs :: Ctx -> Path -> G [AType]
 openTypeArgs cx v

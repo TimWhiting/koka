@@ -38,7 +38,6 @@ leaves t = map VScan (scanLeaves (scanPart t)) ++ map VRaw (rawLeaves (rawPart t
       SCell _ _ -> [s]
     rawLeaves r = case r of
       RProd fs -> concatMap (rawLeaves . snd) fs
-      ROrNull b -> rawLeaves b
       RSum _ -> [r]
       RRaw _ -> [r]
 
@@ -92,7 +91,6 @@ layout t
   = case t of
       VScan (SExists _ b) -> layout (VScan b)
       VScan (SOrNull b) -> layout (VScan b)
-      VRaw (ROrNull b) -> layout (rawV b)
       VScan (SSum ts) -> CSum BoxedTag (map (altLayout . VScan . snd) ts)
       VRaw (RSum ts) | isEnum t -> CEnum (enumSize (length ts))
                      | otherwise -> CSum (RawTag (enumSize (length ts))) (map (altLayout . rawV . snd) ts)

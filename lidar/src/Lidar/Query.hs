@@ -480,6 +480,7 @@ litType lit
       LitInt t _    -> VRaw (RRaw (RInt t))
       LitChar _     -> vtChar
       LitFloat _    -> vtFloat
+      LitFloat32 _  -> VRaw (RRaw RFloat32)
 
 -- an integer literal is in the range of its form (`isSmallInt`, `intRange`)
 checkLit :: Lit -> Q ()
@@ -693,12 +694,9 @@ inferV env g val
                         case t of
                           VScan (SPtr a) -> return (VScan (SContext (if k == Hole then MaybeEmpty else Full) a b))
                           _ -> Left ("context of a non-pointer: " ++ ppr t)
-      Some v -> do t <- orNull <$> inferV env g v
-                   checkTy (V t)
-                   return t
-      Null t -> do let t' = orNull t
-                   checkTy (V t')
-                   return t'
+      Some v -> do t <- inferV env g v
+                   nullOf t
+      Null t -> nullOf t
       TyApp v tys -> do tv <- inferV env g v
                         case tv of
                           VScan (SPtr (AForall tvs a)) | length tvs == length tys -> return (VScan (SPtr (inst tvs tys a)))
@@ -706,3 +704,10 @@ inferV env g val
       Up v -> do t <- inferV env g v
                  unless (isPtr t) (Left ("upcast of a value that is not a pointer: " ++ ppr t))
                  return (VScan (SPtr atAny))
+  where
+    -- `[some]` and `[null]` mark a scan type
+    nullOf t = case t of
+                 VScan _ -> do let t' = orNull t
+                               checkTy (V t')
+                               return t'
+                 _ -> Left ("some or null of a type with a raw part: " ++ ppr t)

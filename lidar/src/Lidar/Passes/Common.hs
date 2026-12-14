@@ -313,13 +313,15 @@ nonNullType t
         | Just u <- unToken t >>= viewOrNull -> Just (withToken u)
       _ -> Nothing
 
--- `v` for `some v`, and `(v, k)` for `(some v, k)`
+-- `v` for `some v`, and `(v, k)` for `(some v, k)`, also as the scan part of a pair
 someVal :: VVal -> Maybe VVal
 someVal v
   = case v of
       Some w -> Just w
-      Pair k (Some w) -> Just (Pair k w)
       Tuple [Some w, k] -> Just (Tuple [w,k])
+      Pair (Some UnitV) r -> Just r
+      Pair (Tuple [Some UnitV, k]) r -> Just (Pair k r)
+      Pair s r -> (`Pair` r) <$> someVal s
       _ -> Nothing
 
 -- The results of an expression unwrapped by `val`, and the types of its `unreachable`s by `ty`.

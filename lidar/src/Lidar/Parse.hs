@@ -55,6 +55,7 @@ data Tok = TName Bool String [String]
          | TInt Integer
          | TRawInt Integer String   -- an integer with a raw type suffix, `12_int32`
          | TFloat Double
+         | TFloat32 Float           -- a float with the suffix `_float32`
          | TChar Char
          | TString String
          | TSym String
@@ -116,6 +117,8 @@ lexNumber s
   = case rest of
       '_':r | null frac, null ex, (raw@(_:_),r') <- span (\c -> isAlphaNum c || c == '_') r
         -> (TRawInt (read txt) raw, length txt + 1 + length raw, r')
+      '_':r | not (null frac && null ex), Just r' <- stripPrefix "float32" r
+        -> (TFloat32 (read txt), length txt + 8, r')
       _ -> (if null frac && null ex then TInt (read txt) else TFloat (read txt), length txt, rest)
   where
     (sign,s1) = case s of
@@ -236,6 +239,7 @@ litP = tokenP (\t -> case t of
                        TInt i | isSmallInt i -> Just (LitSmallInt i)
                        TRawInt i r | Just (RInt t) <- lookup r rawNames -> Just (LitInt t i)
                        TFloat d -> Just (LitFloat d)
+                       TFloat32 d -> Just (LitFloat32 d)
                        TChar c -> Just (LitChar c)
                        TName False "NaN" [] -> Just (LitFloat (0/0))
                        TName False "Infinity" [] -> Just (LitFloat (1/0))

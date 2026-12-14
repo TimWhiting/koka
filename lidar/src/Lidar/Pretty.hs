@@ -206,7 +206,6 @@ prettyR t
       RProd []   -> "I"
       RSum ts    -> sumDoc prettyR ts
       RProd fs   -> prodDoc prettyR fs
-      ROrNull b  -> prettyR b <> "?"
 
 sumDoc :: (t -> Doc ann) -> [(Con,t)] -> Doc ann
 sumDoc pr ts = infixes "(+)" [labelled (show c) ("inj" ++ show i) (pr s) | (i,(c,s)) <- zip [0 :: Int ..] ts]
@@ -319,6 +318,7 @@ prettyLit lit
       LitSmallInt i -> viaShow i
       LitInt t i  -> viaShow i <> "_" <> prettyRaw (RInt t)
       LitFloat d  -> viaShow d
+      LitFloat32 d -> viaShow d <> "_float32"
       LitChar c   -> viaShow c
 
 prettyConstant :: Constant -> Doc ann

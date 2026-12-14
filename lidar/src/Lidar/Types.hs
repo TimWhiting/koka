@@ -455,7 +455,7 @@ wellNull ty
       SCell _ a -> goA a
       SWorld -> True
     goA a = case a of
-      ABox v -> noNullS (scanPart v) && noNullR (rawPart v) && goV v
+      ABox v -> noNullS (scanPart v) && goV v
       AFun ps r -> all (goV . snd) ps && goV r
       ASum ts -> all (goA . snd) ts
       AForall _ b -> goA b
@@ -475,14 +475,9 @@ wellNull ty
       SProd fs -> all (noNullS . snd) fs
       SExists _ b -> noNullS b
       _ -> True
-    noNullR r = case r of
-      ROrNull _ -> False
-      RSum ts -> all (noNullR . snd) ts
-      RProd fs -> all (noNullR . snd) fs
-      RRaw _ -> True
 
--- `V?` is the type V with `?` on the scan part, or on the raw part of a raw type. Some and
--- Null introduce the whole value, and IsNull tests just the marked part.
+-- `V?` is the type V with `?` on the scan part, also when that part is 𝟙 (see "Nullable
+-- values" in `Lidar.Syntax`)
 pattern Nullable :: VType -> VType
 pattern Nullable t <- (nullable -> Just t)
 
@@ -490,8 +485,7 @@ nullable :: VType -> Maybe VType
 nullable t
   = case t of
       VScan (SOrNull s) -> Just (VScan s)
-      VRaw (ROrNull r) -> Just (rawV r)
-      VPair (SOrNull s) r -> Just (VPair s r)
+      VPair (SOrNull s) r -> Just (pairV s r)
       _ -> Nothing
 
 -- `V?`, where `V??` is `V?`
@@ -500,7 +494,7 @@ orNull t
   = case t of
       Nullable _ -> t
       VScan s -> VScan (SOrNull s)
-      VRaw r -> VRaw (ROrNull r)
+      VRaw r -> VPair (SOrNull unitS) r
       VPair s r -> VPair (SOrNull s) r
 
 -- the type `V` of `V?`, or the type itself
@@ -541,7 +535,6 @@ eraseEv t = pairV (eraseS (scanPart t)) (eraseR (rawPart t))
       SContext fl a b -> SContext fl (eraseA a) (eraseA b)
       SCell n a -> SCell n (eraseA a)
     eraseR r = case r of
-      ROrNull v -> eraseR v
       RSum ts -> RSum [(c,eraseR x) | (c,x) <- ts]
       RProd [(_,x)] -> eraseR x
       RProd fs -> RProd [(f,eraseR x) | (f,x) <- fs]
@@ -650,7 +643,6 @@ eqR s t
   = case (s,t) of
       (RSum ss, RSum ts)     -> eqList eqR (map snd ss) (map snd ts)
       (RProd fs, RProd gs)   -> eqList eqR (map snd fs) (map snd gs)
-      (ROrNull a, ROrNull b) -> eqR a b
       _                      -> s == t
 
 eqList :: (a -> a -> Bool) -> [a] -> [a] -> Bool
