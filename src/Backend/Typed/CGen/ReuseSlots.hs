@@ -26,7 +26,7 @@ import Backend.Typed.CGen.Layout( leafSlots )
 keptLeaves :: Ty -> VType -> VVal -> Maybe (Maybe Int, Int, [Bool])
 keptLeaves rt t v
   = case rt of
-      V (VReuse _ _ (Just (Contents k old ot)))
+      V (VScan (SReuse _ _ (Just (Contents k old ot))))
         -> let slots s w = zip (leafSlots (layout s)) (leafValues s w)
                kept = maybe [] (slots ot) old
            in Just (k, scanOf (layout ot), [leaf `elem` kept | leaf <- slots t v])
@@ -39,8 +39,8 @@ keptLeaves rt t v
 leafValues :: VType -> VVal -> [(VVal,Int)]
 leafValues t v
   = case (t,v) of
-      (VProd fs, Tuple ws) -> concat (zipWith leafValues (map snd fs) ws)
-      (VProd _, Var x) -> concat [leafValues s (Var y) | (y,_,s) <- fieldsAt x t]
-      (VExists _ s, Pack _ _ w) -> leafValues s w
-      (VExists _ s, Var x) -> leafValues s (Var (child x SPack))
+      (_, Tuple ws) | Just fs <- viewProd t -> concat (zipWith leafValues (map snd fs) ws)
+      (_, Var x) | Just _ <- viewProd t -> concat [leafValues s (Var y) | (y,_,s) <- fieldsAt x t]
+      (VScan (SExists _ s), Pack _ _ w) -> leafValues (VScan s) w
+      (VScan (SExists _ s), Var x) -> leafValues (VScan s) (Var (child x SPack))
       _ -> [(collapse v,i) | i <- [0 .. length (leaves t) - 1]]

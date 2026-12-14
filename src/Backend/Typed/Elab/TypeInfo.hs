@@ -60,17 +60,17 @@ elabTypeC c nt tp
   = case tp of
       TSyn _ _ t     -> elabTypeC c nt t
       TVar tv | tvarStar tv -> Right (varV (tvarId tv))
-      TFun _ _ _     -> VPtr <$> elabFunTypeC c nt tp
+      TFun _ _ _     -> VScan . SPtr <$> elabFunTypeC c nt tp
       TForall tvs rho | not (any tvarStar tvs) -> elabTypeC c nt rho
       TForall tvs rho -> do t <- elabTypeC c nt rho
                             case t of
                               _ | not (any (`elem` map tvarId tvs) (ftv t)) -> Right t
-                              VPtr a -> Right (VPtr (forallA (map tvarId (filter tvarStar tvs)) a))
+                              VScan (SPtr a) -> Right (VScan (SPtr (forallA (map tvarId (filter tvarStar tvs)) a)))
                               _ -> Left ("quantification over a non-pointer type: " ++ show t)
       TCon tc        -> elabCon nt (typeconName tc) []
       TApp (TCon tc) args -> elabCon nt (typeconName tc) args
       TApp (TSyn _ _ t) args -> elabType nt (TApp t args)
-      TApp (TVar tv) args | tvarStar tv -> VPtr . AApp (tvarId tv) <$> elabArgsK nt (fst (extractKindFun (typevarKind tv))) args
+      TApp (TVar tv) args | tvarStar tv -> VScan . SPtr . AApp (tvarId tv) <$> elabArgsK nt (fst (extractKindFun (typevarKind tv))) args
       _              -> Left ("unsupported type: " ++ show tp)
 
 -- an argument of a higher kind: a type constructor, possibly partially applied
@@ -100,11 +100,11 @@ elabFunTypeC c nt tp
       TForall tvs rho -> forallA (map tvarId (filter tvarStar tvs)) <$> elabFunTypeC c nt rho
       TFun pars eff res -> let token = c == Uniform || needsToken eff
                                mayNull = c == Uniform || isMonEffect eff
-                           in AFun <$> ((++ [(Owned,VWorld) | token]) <$> mapM (\(_,t) -> (,) Owned <$> elabTypeC c nt t) pars)
+                           in AFun <$> ((++ [(Owned,VScan SWorld) | token]) <$> mapM (\(_,t) -> (,) Owned <$> elabTypeC c nt t) pars)
                                    <*> ((if token then withToken else id) . (if mayNull then orNull else id) <$> elabTypeC c nt res)
       _ -> do t <- elabTypeC c nt tp
               case t of
-                VPtr a -> Right a
+                VScan (SPtr a) -> Right a
                 _      -> Left ("quantification over a non-pointer type: " ++ show t)
 
 -- Whether a function with the effect `eff` takes the world token: its effect is open, or has
@@ -131,16 +131,16 @@ dataInfoOf nt name
 
 elabCon :: Newtypes -> Name -> [Type] -> Tr VType
 elabCon nt name [a,b] | name == nameTpCCtxx
-  = VCtx MaybeEmpty <$> elabArg nt kindStar a <*> elabArg nt kindStar b
+  = VScan <$> (SContext MaybeEmpty <$> elabArg nt kindStar a <*> elabArg nt kindStar b)
 elabCon _ name [] | name == nameTpAny
-  = Right (VPtr AAny)
+  = Right (VScan (SPtr AAny))
 elabCon _ name [] | Just p <- primType name
-  = Right (VPtr (APrim p))
+  = Right (VScan (SPtr (APrim p)))
 elabCon nt name args
   = do info  <- dataInfoOf nt name
        vargs <- elabArgs nt (dataInfoParams info) args
        if isValueInfo info then valueBody nt info vargs
-                           else Right (VPtr (ACon (toLidar name) vargs))
+                           else Right (VScan (SPtr (ACon (toLidar name) vargs)))
 
 -- the datatypes that are builtin IR types
 primType :: Name -> Maybe Prim
@@ -197,8 +197,8 @@ isValueInfo info = dataDefIsValue (dataInfoDef info) || dataInfoName info == nam
 valueBody :: Newtypes -> DataInfo -> [AType] -> Tr VType
 valueBody nt info vargs
   = case dataInfoConstrs info of
-      []    -> VRaw <$> rawType (dataInfoName info)
-      [con] -> boxPayload <$> conValueFields nt vargs con
+      []    -> VRaw' . RRaw <$> rawType (dataInfoName info)
+      [con] -> conValueFields nt vargs con
       cons  -> do ts <- mapM (conValueFields nt vargs) cons
                   let units = if any ((`elem` [Scan,Mixed]) . sortOf) ts then Scan else Raw
                       alt (con,t) = do (s,r) <- partType units t
@@ -242,11 +242,14 @@ rawType n
   | otherwise          = Left ("unknown raw type " ++ show n)
 
 conValueFields :: Newtypes -> [AType] -> ConInfo -> Tr VType
-conValueFields nt vargs con = existsV (conExists con) <$> conFields nt vargs con
+conValueFields nt vargs con = existsV (conExists con) . boxPayload <$> conFields nt vargs con
 
+-- Only the scan part can mention the witnesses.
 existsV :: [TVar] -> VType -> VType
 existsV [] t  = t
-existsV tvs t = VExists tvs t
+existsV tvs (VScan s) = VScan (SExists tvs s)
+existsV tvs (VPair s r) = VPair (SExists tvs s) r
+existsV _ t = t
 
 conFields :: Newtypes -> [AType] -> ConInfo -> Tr VType
 conFields nt vargs con = prodFields . zip (conFieldNames con) <$> conFieldTypes nt vargs con
@@ -304,7 +307,7 @@ conExists con = let (_,_,_,exists) = conScheme (conInfoType con) in map tvarId e
 conShape :: Newtypes -> [AType] -> ConInfo -> Tr AType
 conShape nt vargs con
   | null (conInfoParams con) = Right AUnit
-  | otherwise = ABox . boxPayload <$> conValueFields nt vargs con
+  | otherwise = ABox <$> conValueFields nt vargs con
 
 -- a lazy datatype has an indirection among its constructors
 isLazyInfo :: DataInfo -> Bool

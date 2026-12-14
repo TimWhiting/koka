@@ -96,7 +96,7 @@ fromKoka kt ct e
 externCType :: Name -> KType -> VType -> String
 externCType f kt t
   = case (kt,t) of
-      (KBox, VPtr (ACon n _)) | f `elem` unboxedInternals -> kokaKType (KCon n)
+      (KBox, VScan (SPtr (ACon n _))) | f `elem` unboxedInternals -> kokaKType (KCon n)
       _ -> kokaKType kt
 
 kokaKType :: KType -> String

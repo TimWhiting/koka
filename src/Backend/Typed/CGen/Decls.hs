@@ -27,6 +27,7 @@ import Data.Maybe( catMaybes, isNothing )
 import Lib.PPrint( text )
 import Lidar.Name
 import Lidar.Syntax
+import Lidar.Types( prodV, vtString )
 import Lidar.Layout
 import Backend.Typed.CGen.Layout( cName, ctName, structDefs, blockName, blockDef, dupFun, dropFun, primBox )
 import Backend.Typed.CGen.Koka( kkTag, kokaName, kokaTypeName, kokaLocal, kokaKType, kokaPrimType, kokaPrimTypes, fromKoka )
@@ -34,7 +35,7 @@ import Backend.Typed.CGen.Koka( kkTag, kokaName, kokaTypeName, kokaLocal, kokaKT
 -- The payload of the block of an open constructor: the tag string of the constructor (the `_tag`
 -- of Koka's base struct), followed by the fields.
 openPayload :: [VType] -> VType
-openPayload fs = VProd ((posField 0, VPtr (APrim PString)) : [(posField i, f) | (i,f) <- zip [1..] fs])
+openPayload fs = prodV (vtString : fs)
 
 -- the top-level string that tags the blocks of an open constructor
 openTagName :: Name -> Name
@@ -125,8 +126,9 @@ valueDecls :: (Name -> Int -> Maybe VType) -> (TypeDef,VType) -> [String]
 valueDecls source (d,v)
   = case v of
       -- (a single constructor whose only field is a sum is that sum, see `conFields`)
-      VSum ts | length ts == length labels, isEnum v -> enumDecls ts ++ dupDrop ++ [enumBox]
-      VSum ts | length ts == length labels, CSum BoxedTag _ <- ct, Just alts <- mapM altFields (zip ts labels) -> sumDecls ts alts ++ dupDrop
+      VRaw' (RSum ts) | length ts == length labels, isEnum v -> enumDecls ts ++ dupDrop ++ [enumBox]
+      VScan (SSum ss) | length ss == length labels, let ts = map (fmap VScan) ss
+                      , Just alts <- mapM altFields (zip ts labels) -> sumDecls ts alts ++ dupDrop
       _ | length labels > 1 -> structural ++ dupDrop
       _ | [lbl] <- labels, not (null (leaves v)), Just u <- payload, Just fields <- namedFields lbl u
         -> singleDecls lbl u fields ++ dupDrop ++ box
@@ -190,7 +192,7 @@ valueDecls source (d,v)
     -- as `Elab.Representation.boxA`: a raw value as a scalar, other values in a block with tag 1
     box = case leaves v of
             [] -> []
-            [VRaw r] -> [fun "kk_box_t" (tn ++ "_box") [tn ++ " _x"] ["return " ++ fst (primBox r) ++ "(" ++ pun "_x" ++ ",_ctx);"]]
+            [VRaw' (RRaw r)] -> [fun "kk_box_t" (tn ++ "_box") [tn ++ " _x"] ["return " ++ fst (primBox r) ++ "(" ++ pun "_x" ++ ",_ctx);"]]
             [s] | isEnum s -> []
             _ -> let bt = "struct " ++ blockName ct
                  in blockDefs ct ++
@@ -241,9 +243,9 @@ conFields lbl v = zip3 (lblFields lbl) types (lblDecls lbl ++ repeat Nothing)
     types = case (lblFields lbl, unpacked v) of
               ([],_) -> []
               ([_],t) -> [t]
-              (_,VProd fs) -> map snd fs
+              (_,t) | Just fs <- viewProd t -> map snd fs
               (_,t) -> [t]
-    unpacked (VExists _ b) = unpacked b
+    unpacked (VScan (SExists _ b)) = unpacked (VScan b)
     unpacked t = t
 
 -- The fields with leaves of a constructor in memory order, with their Koka C type, C name and leaf
@@ -274,8 +276,8 @@ kokaFieldType :: Maybe Name -> VType -> String
 kokaFieldType decl t
   = case (decl,t) of
       (Just n,_) -> kokaKType (KCon n)
-      (_,VPtr a) -> ptrType a
-      (_,VExists _ b) -> kokaFieldType Nothing b
+      (_,VScan (SPtr a)) -> ptrType a
+      (_,VScan (SExists _ b)) -> kokaFieldType Nothing (VScan b)
       _ -> ctName (layout t)
   where
     ptrType a = case a of

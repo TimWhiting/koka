@@ -13,7 +13,7 @@
 -- An enumeration needs only its raw tag.
 -- Sizes and alignment currently assume 64-bit words.
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
-module Lidar.Layout( leaves, isEnum, CT(..), SumTag(..), EnumSize(..), enumBytes, layout, orderFields, shapeIsHeap, niche
+module Lidar.Layout( leaves, isEnum, sumTypes, CT(..), SumTag(..), EnumSize(..), enumBytes, layout, orderFields, shapeIsHeap, niche
                            , checkLayout, scanOf, sumScan, blockSize, sizeAlign, fieldOffsets
                            ) where
 
@@ -43,6 +43,12 @@ isEnum t
   = case t of
       VSum ts -> all ((== Unit) . sortOf . snd) ts
       _ -> False
+
+-- Payload types in tag order. A mixed sum has two tags, each read separately.
+sumTypes :: VType -> Either String [VType]
+sumTypes (VScan (SSum ts)) = Right (map (VScan . snd) ts)
+sumTypes (VRaw' (RSum ts)) = Right (map (rawV . snd) ts)
+sumTypes t = Left ("expected a value sum, got " ++ show t)
 
 data SumTag = BoxedTag | RawTag EnumSize
             deriving (Eq,Show)

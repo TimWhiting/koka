@@ -5,6 +5,7 @@
 -- terms of the Apache License, Version 2.0. A copy of the License can be
 -- found in the LICENSE file at the root of this distribution.
 -----------------------------------------------------------------------------
+{-# LANGUAGE PatternSynonyms #-}
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -33,7 +34,7 @@ import Backend.Typed.LidarName( fromLidar )
 import Platform.Runtime( showHFloat )
 import Lidar.Syntax
 import Lidar.Traversal( child, TestSide(..), boxTag, canonical, failingTo, fvA, fvE, fvV, holes, testSides, within )
-import Lidar.Types( inst, isToken, unToken )
+import Lidar.Types( inst, isToken, unToken, pattern Nullable, vtString )
 import Lidar.Env( Env(..), envOf, dataBody, pointerShape, openFields, boxContents, M, get, gets, liftE, modify, put, runM, state )
 import Lidar.Query( Gamma, globType, inferE, inferV, inferVar, noJoins, inferAVar, altTypes, destructGamma, copyCreditGamma, allocCreditGamma, lockGamma, uniqueGamma, reuseDef )
 import Lidar.Layout
@@ -255,7 +256,7 @@ genCtx cx b k
   = do ct <- tyOf cx (Context b k) >>= ctype
        case k of
          Hole -> return (fromCctx ct "kk_cctx_empty(_ctx)")
-         _ -> do (ss,res,hole) <- genHolePath (bindVar cx nameHole (V (VPtr b))) k
+         _ -> do (ss,res,hole) <- genHolePath (bindVar cx nameHole (V (VScan (SPtr b)))) k
                  return (stmtExpr ss (fromCctx ct ("kk_cctx_create(" <.> res <.> "," <.> hole <.> ",_ctx)")))
 
 -- An operation on contexts or cells is a C expression (`genOperation`), and so is `ctx-copy`
@@ -297,7 +298,7 @@ genAppend cx c d
        td <- tyOf cx d
        de <- genV cx d
        case td of
-         VCtx Full _ _
+         VScan (SContext Full _ _)
            -> do y <- fresh "c"
                  ce <- genV cx c
                  return (stmtExpr ["kk_std_core_types__cctx" <+> y <+> "=" <+> toCctx de <.> ";"]
@@ -472,7 +473,7 @@ genBox cx tag at v
          At r  -> do rt <- tyOfName cx r
                      let check = "_Static_assert(sizeof(" <.> bt <.> ") ==" <+> int (blockSize ct) <.> ",\"kt_reuse\");"
                      case rt of
-                       V (VReuse Full _ _)
+                       V (VScan (SReuse Full _ _))
                          -> do y <- fresh "reuse_payload"
                                let field i = case ct of
                                                CProd _ -> ".f" <.> int i
@@ -528,8 +529,8 @@ genProjection cx dest v j x e = do
 
 -- the first leaf and the type of the field i of a product
 fieldRange :: VType -> Int -> Either String (Int,VType)
-fieldRange (VProd fs) i
-  | i < length fs = Right (sum (map (length . leaves . snd) (take i fs)), snd (fs !! i))
+fieldRange t i
+  | Just fs <- viewProd t, i < length fs = Right (sum (map (length . leaves . snd) (take i fs)), snd (fs !! i))
 fieldRange _ _ = Left "projection of a non-product"
 
 -- `[deref]` and `[unfold]` keep the pointer
@@ -563,7 +564,7 @@ genUnbox cx dest v x e
 genUnscalar :: Ctx -> Dest -> Path -> Path -> VExpr -> G [Doc]
 genUnscalar cx dest v x e
   = do A (AScalar r) <- tyOfName cx v
-       genRead cx dest x (VRaw r) (unboxScalar r (localName v)) e
+       genRead cx dest x (VRaw' (RRaw r)) (unboxScalar r (localName v)) e
 
 -- bind the contents `ue : t` that were read from a box or scalar
 genRead :: Ctx -> Dest -> Path -> VType -> Doc -> VExpr -> G [Doc]
@@ -611,7 +612,7 @@ genLock cx dest z e
 -- Koka's `box` of a scalar
 genScalar :: Ctx -> VVal -> G Doc
 genScalar cx v
-  = do VRaw r <- tyOf cx v
+  = do VRaw' (RRaw r) <- tyOf cx v
        e <- genV cx v
        return (text (fst (primBox r)) <.> "(" <.> e <.> ",_ctx)")
 
@@ -792,7 +793,7 @@ genLam cx ps r e
                         ("kt_box_from_block(&" <.> x <.> "->_base._block,_ctx)"))
 
 lamFree :: [(Path,Mode,VType)] -> VExpr -> S.Set Path
-lamFree ps e = fvA (Lam ps VUnit e)
+lamFree ps e = fvA (Lam ps (VScan (SProd [])) e)
 
 -- The parameters of a function or closure in C: the world token has no representation (see
 -- "The world token" in `Syntax`), so it is left out, and the body declares it as a local.
@@ -805,7 +806,7 @@ unitLocal x = "kk_unit_t" <+> localName x <+> "= kk_Unit;"
 
 -- the arguments for the parameters of the types `ts` that C passes (`erased`)
 passed :: [VType] -> [a] -> [a]
-passed ts as = [a | (t,a) <- zip (ts ++ repeat VUnit) as, not (isToken t)]
+passed ts as = [a | (t,a) <- zip (ts ++ repeat (VScan (SProd []))) as, not (isToken t)]
 
 -- An open constructor is a block of its tag string and its fields (`openPayload`), as Koka's.
 genOpenCon :: Ctx -> Name -> [AType] -> [VVal] -> G Doc
@@ -815,15 +816,12 @@ genOpenCon cx c tys vs
        ct <- ctype t
        bt <- blockType ct
        args <- mapM (genV cx) vs
-       payload <- prodFrom t (zip ("kk_box_dup(" <.> text (cName (openTagName c)) <.> ",_ctx)" : args) (map snd (prodFieldsOf t)))
+       payload <- prodFrom t (zip ("kk_box_dup(" <.> text (cName (openTagName c)) <.> ",_ctx)" : args) (vtString : fields))
        x <- fresh "b"
        y <- fresh "p"
        return (stmtExpr ([bt <.> "*" <+> x <+> "= kk_block_alloc_as(" <.> bt <.> "," <.> int (scanOf ct) <.> ",KK_TAG_OPEN,_ctx);",
                           cty ct <+> y <+> "=" <+> payload <.> ";"] ++ storeFrom ct x y)
                         ("kt_box_from_block(&" <.> x <.> "->_block,_ctx)"))
-  where
-    prodFieldsOf (VProd fs) = fs
-    prodFieldsOf _ = []
 
 -- the fields of an open constructor at type arguments
 openConFields :: Ctx -> Name -> [AType] -> G [VType]
@@ -903,7 +901,7 @@ genE cx dest expr
         -> do rt <- tyOfName cx r
               s <- genE cx dest e
               let free = case rt of
-                           V (VReuse Full _ _) -> "kt_reuse_free(" <.> localName r <.> ",_ctx);"
+                           V (VScan (SReuse Full _ _)) -> "kt_reuse_free(" <.> localName r <.> ",_ctx);"
                            _ -> dropStmt CReuse (localName r)
               return (free : s)
       Dup n x e
@@ -917,21 +915,22 @@ genE cx dest expr
               let xe = localName x
               let blockOf = "kt_box_as_ptr(" <.> xe <.> ",_ctx)"
               shared <- case t of
-                          V (VCell _ _) -> return (S.insert x (cxShared cx))
+                          V (VScan SCell{}) -> return (S.insert x (cxShared cx))
                           V _ -> failG ("uniqueness test of an unboxed value: " ++ show x)
                           A _ -> return (S.insert x (cxShared cx))
               let test = "kk_block_is_unique(" <.> blockOf <.> ")"
               -- a unique cell is a credit, its block, under the same name in the first branch
               s1' <- case t of
-                       V (VCell _ _) -> do b <- fresh "block"
-                                           return ["kk_reuse_t" <+> b <+> "=" <+> blockOf <.> ";", block (declare "kk_reuse_t" x b : s1)]
+                       V (VScan SCell{}) ->
+                         do b <- fresh "block"
+                            return ["kk_reuse_t" <+> b <+> "=" <+> blockOf <.> ";", block (declare "kk_reuse_t" x b : s1)]
                        _ -> return s1
               s2 <- genE cx{ cxShared = shared } dest e2
               return ["if kk_likely(" <.> test <.> ")" <+> block s1' <+> "else" <+> block s2]
       IfFull r e1 e2
         -> do t <- liftC (inferVar (cxGamma cx) r)
               full <- case t of
-                        V (VReuse _ n p) -> return (V (VReuse Full n p))
+                        V (VScan (SReuse _ n p)) -> return (V (VScan (SReuse Full n p)))
                         _ -> failG ("test of a non-credit: " ++ show r)
               s1 <- genE (bindVar cx r full) dest e1
               s2 <- genE cx dest e2
@@ -946,7 +945,7 @@ genE cx dest expr
       CastEv _ _ e -> genE cx dest e
       Exceptional e -> genE cx dest e
       -- the token is a unit (`erased`), so the result of e has the layout of the result
-      Total k e -> (unitLocal k :) <$> genE (bindVar cx k (V VWorld)) dest e
+      Total k e -> (unitLocal k :) <$> genE (bindVar cx k (V (VScan SWorld))) dest e
       Join j _ ps e1 e2 -> genJoins cx dest [(j,ps,e1)] False e2
       -- the bodies of recursive join points are a loop, which only sees the group itself
       JoinRec _ ds e -> genJoins cx dest [(j,ps,e1) | JoinDef j _ ps e1 <- ds] True e
@@ -974,26 +973,26 @@ genE cx dest expr
       -- the value is bound before the test, which only a niche needs (`niche`): a full value, or
       -- one that admits null, takes the value branch
       IsNull v n (x,e)
-        -> do VOrNull t <- tyOf cx v
+        -> do Nullable t <- tyOf cx v
               ct <- ctype t
               ve <- genV cx v
               s2 <- genE (bindVar cx x (V t)) dest e
               test <- case (t, niche ct) of
-                        (VOrNull _, _) -> return Nothing
+                        (Nullable _, _) -> return Nothing
                         (_, nn) -> traverse (\nn' -> (,) (nullTest nn' (localName x)) <$> genE cx dest n) nn
               return (declare (cty ct) x ve : maybe s2 (\(c,s3) -> [ifChain [("kk_unlikely(" <.> c <.> ")",s3)] s2]) test)
       Unpack v tvs x e
-        -> do VExists bs body <- tyOf cx v
-              let t = inst bs (map AVar tvs) body
+        -> do VScan (SExists bs body) <- tyOf cx v
+              let t = inst bs (map AVar tvs) (VScan body)
               ve <- genV cx v
               genRead cx dest x t ve e
       Deref v x e
-        -> do VPtr a <- tyOf cx v
+        -> do VScan (SPtr a) <- tyOf cx v
               ve <- genV cx v
               genAlias (shareValAlias cx v x) dest ve x (A a) e
       LetCast v b x e
         -> do ve <- genV cx v
-              genRead (shareValAlias cx v x) dest x (VPtr b) ve e
+              genRead (shareValAlias cx v x) dest x (VScan (SPtr b)) ve e
       -- every global is persistent or static (`kk_box_mark_persistent`)
       LetGlob x g ts e
         -> do t <- liftC (globType (cxEnv cx) g ts)
@@ -1042,7 +1041,8 @@ genE cx dest expr
                 _ -> return [block [tagDecl t tg ve, switchCases tg brs fallback]]
       -- a variable is a local, another value is copied into one
       CaseV v alts
-        -> do t@(VSum ts) <- tyOf cx v
+        -> do t <- tyOf cx v
+              ts <- liftC (sumTypes t)
               ct <- ctype t
               ve <- genV cx v
               (decls,z) <- case v of
@@ -1050,7 +1050,7 @@ genE cx dest expr
                              _ -> do w <- fresh "w"
                                      return ([cty ct <+> w <+> "=" <+> ve <.> ";"],w)
               brs <- forM alts $ \(i,x,e) ->
-                       do let ti = snd (ts !! i)
+                       do let ti = ts !! i
                           cti <- ctype ti
                           let payload = sumPayload ct z i
                           body <- genE (bindVar cx x (V ti)) dest e
@@ -1153,7 +1153,7 @@ conjunction expr
           Just s | combinable s, not (any (\u -> any (u `within`) xs) (fvE (sideRebuild s unused unused)))
             -> s : more failure (fst (sideTaken s) : xs) (snd (sideTaken s))
           _ -> []
-    unused = Unreachable Nothing VUnit
+    unused = Unreachable Nothing (VScan (SProd []))
     -- the payload of a sum value is read twice
     combinable s = case sideTest s of
                      CaseV v _ -> case v of { Var _ -> True; _ -> False }
@@ -1188,11 +1188,12 @@ twoWay cx expr
       CaseA v [(i,x,_)] (Just (y,_)) -> tagged v i x y
       CaseA v [(i,x,_),(_,y,_)] Nothing -> tagged v i x y
       CaseV v@(Var _) [(i,x,_),(j,y,_)]
-        -> do t@(VSum ts) <- tyOf cx v
+        -> do t <- tyOf cx v
+              ts <- liftC (sumTypes t)
               ct <- ctype t
               z <- genV cx v
               let tag = sumTag ct z
-                  binder k w = do let tk = snd (ts !! k)
+                  binder k w = do let tk = ts !! k
                                   ctk <- ctype tk
                                   return (w,V tk,declare (cty ctk) w (sumPayload ct z k))
               a <- binder i x
@@ -1316,8 +1317,8 @@ genExtern cx dest f tys vs ext
                 | null bindings   = body
                 | otherwise       = stmtExpr bindings body
        case r of
-         VUnit | isEmptyDoc call -> return (assignTo dest CUnit "kk_Unit")
-         VUnit -> return (("(void)(" <.> call <.> ");") : assignTo dest CUnit "kk_Unit")
+         VScan (SProd []) | isEmptyDoc call -> return (assignTo dest CUnit "kk_Unit")
+         VScan (SProd []) -> return (("(void)(" <.> call <.> ");") : assignTo dest CUnit "kk_Unit")
          _ -> return (assignTo dest rct (fromKoka (externCType f (extResult ext) r) rct call))
 
 -- definitions

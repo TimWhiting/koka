@@ -52,7 +52,7 @@ elabProgram nt ffi imports core
         exts    = M.keysSet externs
         isigs   = M.fromList [(n,withModesAndFip modes fip sig) | (n,(tp,isFun,modes,fip)) <- M.toList (importSigs (core:imports)), Right sig <- [typeSig nt (S.member n exts) n tp isFun]]
         (tdefs,tdefErrs) = typeDefs nt
-        env0    = Env nt tdefs S.empty S.empty isigs M.empty M.empty VUnit M.empty exts False
+        env0    = Env nt tdefs S.empty S.empty isigs M.empty M.empty (VScan (SProd [])) M.empty exts False
         run (sigs,ds,errs,notes) def
           = let label msg = show (C.defName def) ++ ": " ++ msg
             in case runE (elabDef (inlineOf def) def) env0 (St 0 sigs [] Nothing False) of
@@ -123,7 +123,7 @@ elabFunDef inl def pars body
 tokenBinder :: [(Mode,VType)] -> E ([(Path,Mode,VType)],Maybe Path)
 tokenBinder ps
   | snd (tokenParam ps) = do k <- fresh "k"
-                             return ([(k,Owned,VWorld)], Just k)
+                             return ([(k,Owned,VScan SWorld)], Just k)
   | otherwise = return ([], Nothing)
 
 elabValDef :: C.Def -> E (Def,Sig)
@@ -202,7 +202,7 @@ funTypeOf nt isExt n tp = adjust <$> elabFunType nt tp
   where
     adjust a = case a of
                  AForall tvs b -> AForall tvs (adjust b)
-                 AFun ps r -> let (ps',r') = if isFlagTest n && not (snd (tokenParam ps)) then (ps ++ [(Owned,VWorld)], withToken r) else (ps,r)
+                 AFun ps r -> let (ps',r') = if isFlagTest n && not (snd (tokenParam ps)) then (ps ++ [(Owned,VScan SWorld)], withToken r) else (ps,r)
                               in AFun [(m, if i `elem` nullParams n then orNull t else t) | (i,(m,t)) <- zip [0 :: Int ..] ps']
                                       (if isExt && n `notElem` yieldPrims then noNull r' else r')
                  _ -> a
@@ -310,7 +310,7 @@ elabJoin expr
 -- (and its jumps pass it). The binder and the token in the body of a join point.
 joinToken :: E ([(Path,Mode,VType)],Maybe Path)
 joinToken = do r <- result
-               if isJust (unToken r) then tokenBinder [(Owned,VWorld)] else return ([],Nothing)
+               if isJust (unToken r) then tokenBinder [(Owned,VScan SWorld)] else return ([],Nothing)
 
 -- a value of type `t` at the type `result`, with the current token if that is token-threaded
 retAt :: VType -> VVal -> E VExpr
@@ -476,7 +476,7 @@ mayBeDummy expr
       _ -> return False
   where
     resultYields t = case unNull t of
-                       VPtr a -> resultA a
+                       VScan (SPtr a) -> resultA a
                        _ -> False
     resultA a = case a of
                   AForall _ b -> resultA b
@@ -531,7 +531,7 @@ usesToken en expr
                                         _ -> False
                      _ -> False
     takes t = case unNull t of
-                VPtr a -> takesA a
+                VScan (SPtr a) -> takesA a
                 _ -> False
     takesA a = case a of
                  AForall _ b -> takesA b
@@ -544,9 +544,9 @@ elabGen :: [TVar] -> C.Expr -> Type -> E VExpr
 elabGen tvs e tp
   = do target <- vt tp
        case target of
-         VPtr (AForall tvs' a)
+         VScan (SPtr (AForall tvs' a))
            -> do let a' = inst tvs (map AVar tvs') a
-                 Gen tvs' <$> withTVars tvs' (tokenIn Nothing (elabExprAt (VPtr a') e))
+                 Gen tvs' <$> withTVars tvs' (tokenIn Nothing (elabExprAt (VScan (SPtr a')) e))
          _ -> failE ("type abstraction at the monomorphic type " ++ ppr target)
 
 isConApp :: C.Expr -> Bool
@@ -577,11 +577,11 @@ elabApp f args resTp
   | isPrim nameCCtxApply f, [acc,_] <- args
   = do t <- vt (typeOf acc)
        (a,b) <- case t of
-                  VCtx _ a b -> return (a,b)
+                  VScan (SContext _ a b) -> return (a,b)
                   _ -> failE ("plugging a non-context: " ++ ppr t)
        let shared = not (isLinearContextPrim f)
        callWith coerceExpr (\[c,v] -> do (k,c') <- ctxCopy shared t c
-                                         return (k (Plug c' v))) [t, VPtr b] (VPtr a) args
+                                         return (k (Plug c' v))) [t, VScan (SPtr b)] (VScan (SPtr a)) args
   | isPrim nameCCtxCompose f
   = do t <- vt resTp
        ts@[tc,td] <- mapM (vt . typeOf) args
@@ -639,7 +639,7 @@ elabCall coerceRes f args
                    -- a function value whose type differs from its Koka type only in its
                    -- representation (`funPair`) is called at its own type, and its result is
                    -- coerced, and tested, by `callWith` only: no wrapper coerces it first
-                   VPtr a@(AFun params res) | VPtr b <- t, isJust (funPair a b)
+                   VScan (SPtr a@(AFun params res)) | VScan (SPtr b) <- t, isJust (funPair a b)
                      -> k1 <$> callWith (coerceRes False) (applyFun (AFun params res) fv) (map snd params) res args
                    _ -> do (k2,fv') <- coerce u t fv
                            (params,res) <- funType f
@@ -652,7 +652,7 @@ ownLocal :: C.Expr -> E (K,VVal,VType)
 ownLocal f
   = do en <- env
        case uncast f of
-         C.Var (TName x _) _ | S.member x (envLocals en), Just bt@(VPtr (AFun _ _)) <- M.lookup x (envBinders en)
+         C.Var (TName x _) _ | S.member x (envLocals en), Just bt@(VScan (SPtr (AFun _ _))) <- M.lookup x (envBinders en)
            -> let (k,v) = M.findWithDefault (id,Var (rootOf x)) x (envFields en) in return (k,v,bt)
          _ -> elabValT f
   where
@@ -664,7 +664,7 @@ ownLocal f
 ownResult :: C.Expr -> VType -> E (Maybe VType)
 ownResult expr t
   = case (expr,t) of
-      (C.App g args, VPtr (AFun _ _))
+      (C.App g args, VScan (SPtr (AFun _ _)))
         | not (isConApp g), isNothing (identityCast expr), isNothing (identityCast g), not (isJoin g)
         -> do mbsig <- globalOf g
               case mbsig of
@@ -741,7 +741,7 @@ instVal g _ _ _ = failE ("not a value: " ++ show g)
 funType :: C.Expr -> E ([(Mode,VType)],VType)
 funType f = do t <- vt (typeOf f)
                case t of
-                 VPtr (AFun params res) -> return (params,res)
+                 VScan (SPtr (AFun params res)) -> return (params,res)
                  _ -> failE ("expecting a function value: " ++ ppr t)
 
 -- A call of the arguments `args` at the types `params`, whose result of type `res` is
@@ -793,7 +793,7 @@ splitForall tp
 -- values
 
 elabValAt :: VType -> C.Expr -> E (K,VVal)
-elabValAt expect@(VPtr a@(AFun qs _)) (C.Lam pars _ body) | length (fst (tokenParam qs)) == length pars
+elabValAt expect@(VScan (SPtr a@(AFun qs _))) (C.Lam pars _ body) | length (fst (tokenParam qs)) == length pars
   = do (k,lam) <- captureFields body (elabLam expect pars body)
        return (k, Ptr a lam)
 elabValAt expect expr
@@ -902,7 +902,7 @@ captureFields body action = do
   return (compose ks,a)
 
 elabLam :: VType -> [TName] -> C.Expr -> E AVal
-elabLam (VPtr (AFun qs res)) pars body
+elabLam (VScan (SPtr (AFun qs res))) pars body
   = do (ps,ks) <- unzip <$> mapM lamParam (zip pars qs)
        ts <- mapM (vt . tnameType) pars
        (k,token) <- tokenBinder qs
@@ -919,7 +919,7 @@ lamParam (p,(m,q))
                  return ((y,m,q), k . Let (rootOf (getName p)) t (Ret v))
 
 stripForallV :: VType -> VType
-stripForallV (VPtr (AForall _ a)) = VPtr a
+stripForallV (VScan (SPtr (AForall _ a))) = VScan (SPtr a)
 stripForallV t = t
 
 -- the conversion of an integer literal to a raw type, in its range, is a raw literal
@@ -978,7 +978,7 @@ elabNamed e x tp info tys
                                              let a = AFun [(Owned,p) | (_,p) <- params] res
                                              f <- if any ((/= Owned) . fst) ps then Ptr a <$> etaOwned x tysD params res
                                                                                else return (tapp (Ptr (forallA tvs (AFun ps r)) (Fun (toLidar x))) tysD)
-                                             coerceInst (VPtr a) expect f
+                                             coerceInst (VScan (SPtr a)) expect f
                    SigVal _ _     -> do (tysD,t) <- instVal x sig tp tys
                                         y <- fresh "g"
                                         (k,w) <- coerceInst t expect (Var y)
@@ -1000,13 +1000,13 @@ instValue v _ [] _ = return (id,v)
 instValue v tp tys' expect
   = do a <- ptrType tp
        case a of
-         AForall tvs b -> coerceInst (VPtr (inst tvs tys' b)) expect (TyApp v tys')
-         _             -> coerceInst (VPtr a) expect v
+         AForall tvs b -> coerceInst (VScan (SPtr (inst tvs tys' b))) expect (TyApp v tys')
+         _             -> coerceInst (VScan (SPtr a)) expect v
 
 ptrType :: Type -> E AType
 ptrType tp = do t <- vt tp
                 case t of
-                  VPtr a -> return a
+                  VScan (SPtr a) -> return a
                   _      -> failE ("expecting a pointer type: " ++ ppr t)
 
 mkTypeApp :: C.Expr -> [Type] -> C.Expr
@@ -1066,7 +1066,7 @@ existsSub :: [TVar] -> [VType] -> [VType] -> Tr Sub
 existsSub [] _ _ = Right M.empty
 existsSub tvs pats ts = foldM add M.empty (zip pats ts)
   where
-    add sub (VPtr (AVar v), t) | v `elem` tvs = Right (M.insert v (rep t) sub)
+    add sub (VScan (SPtr (AVar v)), t) | v `elem` tvs = Right (M.insert v (rep t) sub)
     add sub (p, t) = maybe (Left ("cannot instantiate existential field " ++ ppr p ++ " with " ++ ppr t)) (Right . M.union sub) (match tvs p t)
 
 stripTypeApp :: C.Expr -> C.Expr
@@ -1140,7 +1140,7 @@ ctxCopy False _ v = return (id,v)
 holeType :: VType -> E AType
 holeType t
   = case t of
-      VCtx _ _ b -> return b
+      VScan (SContext _ _ b) -> return b
       _ -> failE ("expecting a context: " ++ ppr t)
 
 -- the address of the hole of a context under construction: `@field-addr-of` or a variable
@@ -1367,7 +1367,7 @@ openCon y t exIds
          _ -> do (p,w) <- unpack v
                  return (k . p,w)
   where
-    unpack v | null exIds = return (id,v)
+    unpack v | null exIds || sortOf t == Raw = return (id,v)
              | otherwise = unpackK v exIds
 
 unboxK :: Path -> E (K,VVal)
@@ -1411,7 +1411,7 @@ bindField Nothing _ _ = return []
 bindField (Just (TName x tp)) s (read,v) = do
   t <- vt tp
   case (s,t) of
-    (VPtr a@(AFun _ _), VPtr b@(AFun _ _)) | not (alphaEq s t), Just (_,_,ps,_,qs,_) <- funPair a b, snd (tokenParam ps) == snd (tokenParam qs)
+    (VScan (SPtr a@(AFun _ _)), VScan (SPtr b@(AFun _ _))) | not (alphaEq s t), Just (_,_,ps,_,qs,_) <- funPair a b, snd (tokenParam ps) == snd (tokenParam qs)
       -> return [(x,(read,v),Just s)]
     _ -> do (k,w) <- coerce s t v
             return [(x,(read . k,w),Nothing)]
