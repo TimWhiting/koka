@@ -337,10 +337,10 @@ genV cx val
                             | otherwise -> fail "negative natural"
       Lit lit -> (:[]) <$> genLit lit
       VNoReuse _ _ -> return ["NULL"]
-      VTyApp v _ -> genV cx v
-      VUp v -> genV cx v
-      VSome v -> genV cx v
-      VPack _ _ v -> genV cx v
+      VTyApp v _ -> genV cx (scanVal v)
+      VUp v -> genV cx (scanVal v)
+      VSome v -> genV cx (scanVal v)
+      VPack _ _ v -> genV cx (scanVal v)
       Inj i t v ->
         do l <- liftQ (sumTypes t >>= sumLayout)
            es <- genV cx v

@@ -163,19 +163,19 @@ coerce from to v
 
 -- the constant that erased values and the unit stand for at `any*` (Lean's `lean_box(0)`)
 erasedAny :: VVal
-erasedAny = VUp (VPtr AUnit UnitA)
+erasedAny = VUp (Ptr AUnit UnitA)
 
 toAny :: VType -> VVal -> E (K,VVal)
 toAny t v
   = case t of
       VType (SPtr AAny) (RProd []) -> return (id, v)
-      VType (SPtr _) (RProd []) -> return (id, VUp v)
-      VType (SProd []) (RRaw r) -> return (id, VUp (VPtr (AScalar r) (Scalar (rawValue v))))
+      VType (SPtr _) (RProd []) | VVal w RUnit <- v -> return (id, VUp w)
+      VType (SProd []) (RRaw r) | VVal SUnit w <- v -> return (id, VUp (Ptr (AScalar r) (Scalar w)))
       VType (SProd []) (RProd []) -> return (id, erasedAny)
       VType (SProd []) (RSum ts) | isEnum t ->
         do r <- fresh "box"
            alts <- mapM (\i -> do y <- fresh "e"
-                                  return (i, y, Ret (VUp (VPtr (boxA t) (injA (shapeLeaves t) i UnitA))))) [0 .. length ts - 1]
+                                  return (i, y, Ret (VUp (Ptr (boxA t) (injA (shapeLeaves t) i UnitA))))) [0 .. length ts - 1]
            return (Let (bindAt anyT r) anyT (CaseV (singleVal v) alts), scanVar r)
       _ -> fail ("cannot convert a value of type " ++ ppr t ++ " to any*")
 
@@ -492,7 +492,7 @@ isScalarRep t
 
 -- a closure with parameters and result, as a value of type `any*`
 lambda :: [(Bind,Mode,VType)] -> VType -> VExpr -> VVal
-lambda ps r e = VUp (VPtr (AFun [(m,t) | (_,m,t) <- ps] r) (Lam ps r e))
+lambda ps r e = VUp (Ptr (AFun [(m,t) | (_,m,t) <- ps] r) (Lam ps r e))
 
 -- an expression with type `r` as one with type `anyResult r`
 resultAny :: VType -> VExpr -> E VExpr

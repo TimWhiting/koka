@@ -179,10 +179,10 @@ genVal val
       VPtr _ a -> do
                     o <- genObj 0 a
                     return (leavesOnly [GObj o])
-      VTyApp v _ -> genVal v
-      VUp v -> genVal v
-      VSome v -> genVal v
-      VPack _ _ v -> genVal v
+      VTyApp v _ -> genVal (scanVal v)
+      VUp v -> genVal (scanVal v)
+      VSome v -> genVal (scanVal v)
+      VPack _ _ v -> genVal (scanVal v)
       _ -> fail ("not a static value: " ++ show val)
 
 -- an object with the tag of the alternative that it is an injection into
