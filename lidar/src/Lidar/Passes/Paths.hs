@@ -37,15 +37,12 @@ module Lidar.Passes.Paths( pathsProgram ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
-import Control.Monad( guard )
 import Control.Monad.State
-import Data.Maybe( listToMaybe )
-import Data.Functor.Const( Const(..) )
 import Lidar.Types( scanPart, Sub, Types(subst) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( Visit(..), toBinds, child, descendA, descendB, lastCast, pathOf, scrutVar, visitV, visitS, descendS, descendR, keep )
-import Lidar.Passes.Common( mapAnnotations, Subst, renaming, substAType, substContents, substVType, substTypesV )
+import Lidar.Traversal( Visit(..), toBinds, child, descendA, descendB, lastCast, pathOf, scrutVar, visitV, visitS, descendS, descendR )
+import Lidar.Passes.Common( establishedAlt, openRaws, mapAnnotations, Subst, renaming, substAType, substContents, substVType, substTypesV )
 
 -- the new names of the variables in scope, and the new names in scope (also of variables whose
 -- name an inner binder shadows)
@@ -173,35 +170,14 @@ renE global ren expr
     tyV = substVType sub . renameType ren
     tyA = substAType sub . renameType ren
     inScope = renScope ren
-    -- an alternative whose binders are in scope
-    known
-          = do z <- scrut
-               let alts = getConst (descendB (const (Const [])) keep (\bs e -> Const [(bs,e)]) expr)
-               listToMaybe [(b, e) | (bs@(_:_),e) <- alts, Just b <- [boundAlt z bs]]
-    -- each binder of an alternative with the binder in scope that it names
-    boundAlt z bs = case bs of
-      [] -> Just []
-      (x,ss@(_:_)) : (y,[]) : rest -> do p <- boundPath (foldl child z ss)
-                                         r <- M.lookup p (renRaws ren)
-                                         ([(x,p),(y,r)] ++) <$> boundAlt z rest
-      (x,ss@(_:_)) : rest -> do p <- boundPath (foldl child z ss)
-                                ((x,p) :) <$> boundAlt z rest
-      _ -> Nothing
-    -- Steps compare by index or tag. Keep the labels of the surviving binders.
-    boundPath x = do y <- S.lookupGE x inScope
-                     guard (x == y)
-                     return y
+    known = do z <- scrut
+               establishedAlt inScope (renRaws ren) z expr
     sub = described global ren
     scrut = look ren <$> scrutVar expr
     alt bs e = do xs <- mapM bind bs
-                  let raws = M.fromList (rawParts (map snd bs) xs)
+                  let raws = openRaws expr xs
                   e' <- renE global (bindRen (zip (map fst bs) xs) ren){ renRaws = M.union raws (renRaws ren) } e
                   return (xs,e')
-    -- the scan part of a field of a constructor alternative with its raw part (`openSteps`)
-    rawParts steps xs = case (steps,xs) of
-      ((_:_) : [] : ss, x : y : ys) -> (x,y) : rawParts ss ys
-      (_ : ss, _ : ys) -> rawParts ss ys
-      _ -> []
     bind (x,s) = case pathOf scrut s of
                    Just x' -> record x x'
                    Nothing -> bindRoot x

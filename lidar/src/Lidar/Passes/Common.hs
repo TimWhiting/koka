@@ -17,7 +17,7 @@ import Data.Functor.Identity( Identity(..) )
 import Data.List( sortOn )
 import Data.Graph( flattenSCC, stronglyConnComp )
 import Data.Maybe( listToMaybe, fromMaybe )
-import Control.Monad( foldM )
+import Control.Monad( foldM, guard )
 import Control.Monad.State( runState, state )
 import Lidar.Syntax
 import Lidar.Types( scanPart, Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents, withToken, unToken )
@@ -501,20 +501,23 @@ substName sub x = case sub x of
   Just (Rename y) -> y
   Just (Replace v) -> error ("Lidar.Passes.Common.substName: not a variable: " ++ show v)
 
--- The variables in scope, and the witnesses that each unpacked payload among them was unpacked
--- with. A default path includes its excluded tags. A scope built from the variables of a context
--- (`scopeOf`) records no witnesses.
-data Scope = Scope{ scopePaths :: S.Set Path, scopePacks :: M.Map Path [TVar] }
+-- The variables in scope, the witnesses of unpacked payloads and the raw parts of open fields.
+-- A default path includes its excluded tags. A scope built from the variables of a context
+-- (`scopeOf`) records only paths.
+data Scope = Scope{ scopePaths :: S.Set Path, scopePacks :: M.Map Path [TVar]
+                  , scopeRaws :: M.Map Path Path }
 
 scopeOf :: [Path] -> Scope
-scopeOf xs = Scope (S.fromList xs) M.empty
+scopeOf xs = Scope (S.fromList xs) M.empty M.empty
 
 inScope :: Path -> Scope -> Bool
 inScope x scope = S.member x (scopePaths scope)
 
 -- only the given variables of a scope (the captures of a lambda)
 restrictScope :: S.Set Path -> Scope -> Scope
-restrictScope xs (Scope paths packs) = Scope (S.intersection paths xs) (M.restrictKeys packs xs)
+restrictScope xs (Scope paths packs raws)
+  = Scope (S.intersection paths xs) (M.restrictKeys packs xs)
+          (M.filter (`S.member` xs) (M.restrictKeys raws xs))
 
 defScope :: Def -> Scope
 defScope d = case d of
@@ -532,17 +535,41 @@ bindPack x tvs scope = (bindScope [x] scope){ scopePacks = M.insert x tvs (scope
 bindAlt :: VExpr -> [Path] -> Scope -> Scope
 bindAlt expr xs scope = case (expr,xs) of
   (Unpack _ tvs _ _, [x]) -> bindPack x tvs scope
+  (CaseOpen{},_) -> (bindScope xs scope){ scopeRaws = M.union (openRaws expr xs) (scopeRaws scope) }
   _ -> bindScope xs scope
+
+-- Only open fields pair a scan path with a raw root (`openSteps`).
+openRaws :: VExpr -> [Path] -> M.Map Path Path
+openRaws CaseOpen{} xs = M.fromList [(x,y) | Bind x y <- toBinds xs]
+openRaws _ _ = M.empty
+
+-- Find the alternative already in scope and match its binders to the surviving names.
+establishedAlt :: S.Set Path -> M.Map Path Path -> Path -> VExpr -> Maybe ([(Path,Path)],VExpr)
+establishedAlt paths raws z expr
+  = listToMaybe [(b,e) | (bs@(_:_),e) <- alts, Just b <- [boundAlt bs]]
+  where
+    alts = getConst (descendB (const (Const [])) keep (\bs e -> Const [(bs,e)]) expr)
+    -- each binder of an alternative with the binder in scope that it names
+    boundAlt bs = case bs of
+      [] -> Just []
+      (x,ss@(_:_)) : (y,[]) : rest -> do p <- boundPath (foldl child z ss)
+                                         r <- M.lookup p raws
+                                         ([(x,p),(y,r)] ++) <$> boundAlt rest
+      (x,ss@(_:_)) : rest -> do p <- boundPath (foldl child z ss)
+                                ((x,p) :) <$> boundAlt rest
+      _ -> Nothing
+    -- Steps compare by index or tag. Keep the labels of the surviving binders.
+    boundPath x = do y <- S.lookupGE x paths
+                     guard (x == y)
+                     return y
 
 -- Reuse an already established alternative. The type variables that an unpack binds are
 -- replaced by the witnesses of the unpack in scope.
-knownAlt :: Scope -> VExpr -> Maybe (Int,Sub)
+knownAlt :: Scope -> VExpr -> Maybe ([(Path,Path)],VExpr)
 knownAlt scope expr = do
   z <- scrutVar expr
-  let alts = getConst (descendB (const (Const [])) keep (\bs e -> Const [(bs,e)]) expr)
-  i <- listToMaybe [i | (i,(bs@(_:_),_)) <- zip [0..] alts, let ss = map snd bs, all (not . null) ss
-                      , all (\s -> inScope (foldl child z s) scope) ss]
-  return (i,witnesses (child z SPack))
+  (bs,e) <- establishedAlt (scopePaths scope) (scopeRaws scope) z expr
+  return (bs,withWitnesses (witnesses (child z SPack)) e)
   where
     witnesses x = case (expr, M.lookup x (scopePacks scope)) of
       (Unpack _ tvs _ _, Just ws) -> M.fromList [(v,AVar w) | (v,w) <- zip tvs ws, v /= w]
@@ -555,7 +582,8 @@ withWitnesses tys e = if M.null tys then e else substTypesE tys e
 -- Reuse children already in scope while constructing a destructuring form.
 reuseChildren :: Scope -> VExpr -> VExpr
 reuseChildren scope expr = case knownAlt scope expr of
-  Just (i,tys) -> withWitnesses tys (snd (getConst (descendB (const (Const [])) keep (\bs e -> Const [(bs,e)]) expr) !! i))
+  Just (bs,e) | all (uncurry (==)) bs -> e
+              | otherwise -> substEIn scope (bindSub bs (const Nothing)) e
   Nothing -> expr
 
 -- Retarget a newly constructed destructuring and its continuation. Existing root
@@ -571,7 +599,7 @@ substE :: Subst -> VExpr -> VExpr
 substE sub expr = substEIn (scopeFor sub (fvE expr)) sub expr
 
 scopeFor :: Subst -> S.Set Path -> Scope
-scopeFor sub xs = Scope (substFree sub xs) M.empty
+scopeFor sub xs = Scope (substFree sub xs) M.empty M.empty
 
 -- the free variables after substitution, of an expression with the given ones
 substFree :: Subst -> S.Set Path -> S.Set Path
@@ -595,7 +623,7 @@ substStep = substStepWith id
 -- description annotations follow the same substitution as ordinary operands.
 substStepWith :: (Path -> Path) -> SubstExpr -> SubstExpr
 substStepWith renameRoot recur scope sub expr
-  = case chosen of
+  = case knownAlt scope operands of
       Just (bs,e) -> recur scope (under bs) e
       Nothing -> runIdentity (descendB Identity keep branch operands)
   where
@@ -618,11 +646,6 @@ substStepWith renameRoot recur scope sub expr
                              (\bs e -> Identity (map fst bs,e)) annotated)
     named bs = [(x,fromMaybe (renameRoot x) (pathOf (scrutVar operands) step)) | (x,step) <- bs]
     under bs = bindSub bs sub
-    alts = getConst (descendB (const (Const [])) keep (\bs e -> Const [(bs,e)]) operands)
-    namedOperands = runIdentity (descendB Identity keep (\bs e -> Identity (map snd (named bs),e)) operands)
-    chosen = do (i,tys) <- knownAlt scope namedOperands
-                let (bs,e) = alts !! i
-                return (named bs,withWitnesses tys e)
     branch bs e =
       let pairs = named bs
           xs = map snd pairs
