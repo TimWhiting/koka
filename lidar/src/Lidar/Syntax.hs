@@ -125,7 +125,7 @@
     `case` on its result is an ordinary branch. So a missing or misplaced flag test is a
     semantic error, never a memory-safety one (apart from the unchecked `[cast-ev]`, which
     removes the `?` of a pointer, and `[let-cast]`). A result that may be the dummy has a `?`
-    at the top of its type (beside the token, `Types.yields`). Passes know nothing about the
+    at the top of its type (beside the token). Passes know nothing about the
     flag. Elaboration tests a result that may be the dummy where it binds it, as
 
       let (r₀, k) = e₁ in

@@ -11,7 +11,7 @@
 module Lidar.Types( Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents, collapse
                           , isPtr, forallA, scanPart, rawPart, mapScan, traverseScan, prodV, prodFields, pairType
                           , Sort(..), sortOf, partType, partFields
-                          , checkDupType, isShape, containsLinear, wellNull, yields, eraseEv, castEvTypes, pattern Nullable, orNull, unNull, underNull
+                          , checkDupType, isShape, containsLinear, wellNull, eraseEv, castEvTypes, pattern Nullable, orNull, unNull, underNull
                           , withToken, unToken, isToken, holdsToken, tokenParam
                           , applyA, atAny, vtInt, vtString, vtChar, vtFloat
                           ) where
@@ -512,14 +512,6 @@ unNull t = t
 underNull :: (VType -> VType) -> VType -> VType
 underNull f (Nullable t) = orNull (f t)
 underNull f t = f t
-
--- Whether a result may be the dummy of a yield: `V?`, or `V? ⊗ World` (see "Effect yields" in
--- `Syntax`).
-yields :: VType -> Bool
-yields t
-  = case maybe t id (unToken t) of
-      Nullable _ -> True
-      _ -> False
 
 -- the types `A*?` and `A*` of a `[cast-ev]`, also as the results `A*? ⊗ World` and `A* ⊗ World`
 -- of a token-threaded function

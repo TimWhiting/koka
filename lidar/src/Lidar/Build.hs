@@ -12,7 +12,7 @@ module Lidar.Build where
 
 import Lidar.Syntax
 import Lidar.Traversal( child )
-import Lidar.Types( Sort(..), alphaEq, partFields, prodFields, prodV, rawPart, scanPart, sortOf, unNull, unToken, yields )
+import Lidar.Types( Sort(..), alphaEq, partFields, prodFields, prodV, rawPart, scanPart, sortOf )
 
 -- A continuation that wraps an expression.
 type K = VExpr -> VExpr
@@ -53,12 +53,6 @@ bindToken t x y k
                  in Proj (Var x) 0 a . Proj (Var x) 1 b . Proj (Var a) 0 s . Proj (Var a) 1 k
                     . Let y t (Ret (Pair (Var s) (Var b)))
       _ -> Proj (Var x) 0 y . Proj (Var x) 1 k
-
--- A token-threaded function whose result cannot yield has no dummy.
-yieldedWith :: Monad m => (String -> m Path) -> VType -> VVal -> m VExpr
-yieldedWith fresh w k
-  | Just u <- unToken w, yields u = retToken fresh u (Null (unNull u)) k
-  | otherwise = return (Unreachable Nothing w)
 
 -- `z : U` at a type `W` that differs from U only in the types of pointers, which are cast by an
 -- unchecked `[let-cast]`, and in `?`s that it adds (`[some]`) or keeps (`[is-null]`, which maps

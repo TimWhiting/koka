@@ -7,13 +7,13 @@
 -----------------------------------------------------------------------------
 
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
-module Backend.Typed.Elab.Coerce( caseValue, unpackK, joinFields, coerce, coerceInst, coerceExpr, coerceYielded, coerceResult, coerceTested, Test(..), yieldingCase, genVal, genPtr, applyFun, wrapped ) where
+module Backend.Typed.Elab.Coerce( caseValue, unpackK, joinFields, coerce, coerceInst, coerceExpr, coerceYielded, coerceResult, coerceTested, Test(..), yields, yieldingCase, genVal, genPtr, applyFun, wrapped ) where
 
 import qualified Data.Map as M
 import Data.List( sortOn )
 import Data.Maybe( isJust )
 import Lidar.Syntax
-import Lidar.Build( K, compose, pairParts, fieldsOf, mixedInj, prodVal, castTo, retToken, bindToken, yieldedWith )
+import Lidar.Build( K, compose, pairParts, fieldsOf, mixedInj, prodVal, castTo, retToken, bindToken )
 import Lidar.Traversal( child, hasRegion )
 import Lidar.Types
 import Lidar.Elab.TypeMatch( match )
@@ -293,7 +293,7 @@ isNull t = case t of
 
 -- The expression `e : from` at the type `to`. Where both may be the dummy of a yield, a
 -- result `U? ⊗ World` is tested for a yield (`yieldingCase` on its token), its U is
--- extracted (`[is-null]`), and the yielding branch is the dummy (`Build.yieldedWith`).
+-- extracted (`[is-null]`), and the yielding branch is the dummy (`yieldedWith`).
 -- Otherwise, Koka does not test the result: it knows that it cannot yield (such as the
 -- result of an effect-polymorphic function at a total effect, of a `deref`, or of a call
 -- through `unsafe-total-cast`, which makes it look total), or the code tests the flag itself
@@ -383,6 +383,22 @@ yielded u e m
        r0 <- fresh "r"
        k <- fresh "k"
        Let r (withToken u) e . bindToken u r r0 k . Exceptional <$> m k
+
+-- Whether a result may be the dummy of a yield: `V?`, or `V? ⊗ World` (see "Effect yields" in
+-- `Lidar.Syntax`).
+yields :: VType -> Bool
+yields t
+  = case maybe t id (unToken t) of
+      Nullable _ -> True
+      _ -> False
+
+-- The dummy of a yield with the token `k` at the type `W`, the result of a token-threaded
+-- function: `ret (null, k) : V? ⊗ World`. Where `W` is `V ⊗ World`, the function cannot yield
+-- by its type, so a yield there is `unreachable`.
+yieldedWith :: Monad m => (String -> m Path) -> VType -> VVal -> m VExpr
+yieldedWith fresh w k
+  | Just u <- unToken w, yields u = retToken fresh u (Null (unNull u)) k
+  | otherwise = return (Unreachable Nothing w)
 
 -- Koka's test for a yield on the token `k`: the external `yielding`, whose result selects the
 -- yielding branch `m3` (`exceptional`, as fip functions are only fip if no effect yields) or the
