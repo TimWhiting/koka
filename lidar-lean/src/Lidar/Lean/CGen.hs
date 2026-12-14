@@ -176,7 +176,7 @@ objectLeaves cx x
   = do t <- tyOfName cx x
        lts <- case t of
                 A _ -> return [(LObj, Just t)]
-                S s -> map (fmap (fmap (S . scanPart))) <$> liftQ (leanLeaves (VScan s))
+                S s -> map (fmap (fmap (S . scanPart))) <$> liftQ (leanLeaves (scanV s))
                 R _ -> return []
        return [ (n, S.member x (cxShared cx) || maybe False (isObject (cxEnv cx)) u)
               | ((LObj,u),n) <- zip lts (leafNames x (length lts)) ]
@@ -364,7 +364,7 @@ genA cx tag val
       Constant (ConstInt n) | n >= 0 -> return (natLit n)
       Constant (ConstString s) -> return (strLit s)
       BoxAt r v -> genBox cx tag (Just r) v
-      Scalar v -> do VRaw (RRaw r) <- tyOf cx (rawVal v)
+      Scalar v -> do VType (SProd []) (RRaw r) <- tyOf cx (rawVal v)
                      [e] <- genV cx (rawVal v)
                      return (boxScalar r e)
       Lam ps r e -> genLam cx ps r e
@@ -607,7 +607,7 @@ genE cx dest expr
            body <- genE (bindLocal cx x ty) dest e
            return (pre ++ declare x us (take (length us) (drop start es)) ++ body)
       Deref v x e ->
-        do VScan (SPtr a) <- tyOf cx (scanVal v)
+        do VType (SPtr a) (RProd []) <- tyOf cx (scanVal v)
            [ve] <- genV cx (scanVal v)
            body <- genE (bindLocal (shareValAlias cx (scanVal v) x) x (A a)) dest e
            return (declare x [LObj] [ve] ++ body)
@@ -787,7 +787,7 @@ genCall cx dest f vs
        tgt <- target cx f
        case (vs, r) of
          -- the conversion of a literal (`Decls.rawOfNat`) is a C literal
-         ([v], VRaw (RRaw raw@(RInt t))) | Just n <- intValue v, n >= 0, fmap leanName (rawOfNat raw) == Just f
+         ([v], VType (SProd []) (RRaw raw@(RInt t))) | Just n <- intValue v, n >= 0, fmap leanName (rawOfNat raw) == Just f
            -> assignTo dest [rawLit t n]
          _ -> do args <- mapM (\v -> do es <- genV cx v
                                         ls <- tyOf cx v >>= leavesOf
@@ -927,7 +927,7 @@ entryPrototypes d used
 -- (@lean_inc_heartbeat@); a result that is allocated counts its own.
 beatsOf :: D.Dump -> Program -> S.Set Name -> S.Set Name
 beatsOf d prog closed
-  = S.fromList [x | DefVal x _ _ (VScan (SPtr (ACon t _))) _ <- progDefs prog, S.member x closed, worldTypes d t]
+  = S.fromList [x | DefVal x _ _ (VType (SPtr (ACon t _)) (RProd [])) _ <- progDefs prog, S.member x closed, worldTypes d t]
 
 -- | The boxed version of a declaration (Lean's `mkBoxedVersion`), which Lean's closures and
 -- other modules call instead of the declaration if its impure signature has a scalar, borrowed

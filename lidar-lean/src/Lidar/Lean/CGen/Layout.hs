@@ -59,12 +59,12 @@ leanLeaves t = concat <$> mapM leafOf (leaves t)
 leafOf :: VType -> Either String [(Leaf, Maybe VType)]
 leafOf t
   = case t of
-      VScan (SPtr _) -> one LObj
-      VScan (SCell _ _) -> one LObj
-      VRaw (RRaw r) | isJust (leanScalar r) -> one (LScalar r)
-      VScan SReuse{} -> one LCredit
-      VScan SSum{} -> sumLeaves
-      VRaw RSum{} -> sumLeaves
+      VType (SPtr _) (RProd []) -> one LObj
+      VType (SCell _ _) (RProd []) -> one LObj
+      VType (SProd []) (RRaw r) | isJust (leanScalar r) -> one (LScalar r)
+      VType SReuse{} (RProd []) -> one LCredit
+      VType SSum{} (RProd []) -> sumLeaves
+      VType (SProd []) RSum{} -> sumLeaves
       _ -> Left ("no representation in Lean's runtime for a leaf of type " ++ show t)
   where
     one l = Right [(l, Just t)]

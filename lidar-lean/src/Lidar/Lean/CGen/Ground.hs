@@ -141,7 +141,7 @@ writeValue x t (Ground binds res)
       = do v <- binding ty b
            vs <- case bindVar y ty of
                    Just x' -> return [(x',v)]
-                   Nothing -> do ls <- liftE (leanLeaves (VScan scan))
+                   Nothing -> do ls <- liftE (leanLeaves (scanV scan))
                                  let (ss,rs) = splitAt (length ls) (valLeaves v)
                                  return [(bindScan y,leavesOnly ss),(bindRaw y,leavesOnly rs)]
            modify (\st -> st{ stLocals = M.union (M.fromList vs) (stLocals st)
@@ -273,7 +273,7 @@ stringObject s
 -- object holds its prefix, its last component and its hash.
 evalCall :: VType -> Name -> [VVal] -> G s Val
 evalCall t f vs
-  | Just _ <- M.lookup f ofNats, [v] <- vs, Just n <- intValue v, VRaw (RRaw r) <- t
+  | Just _ <- M.lookup f ofNats, [v] <- vs, Just n <- intValue v, VType (SProd []) (RRaw r) <- t
   = return (leavesOnly [GScalar (n `mod` (2 ^ (8 * maybe 8 id (scalarSize r))))])
   | f `elem` mkStrs
   = do ss <- mapM genVal vs

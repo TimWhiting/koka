@@ -79,7 +79,7 @@ leanName :: D.Name -> Name
 leanName = newName
 
 anyT :: VType
-anyT = VScan (SPtr AAny)
+anyT = scanV (SPtr AAny)
 
 -- | The result type of a closure for a function with result @r@: @any*@, beside the token for
 -- an action.
@@ -148,7 +148,7 @@ isBuiltinType n = n `elem` map fst rawTypes || n `elem` map fst builtinTypes
 -- the constructors of builtin types that mono code applies, as functions of the runtime
 -- (@lean_nat_to_int@ and @lean_int_neg_succ_of_nat@ consume their argument)
 builtinCtorSigs :: [(D.Name,Sig)]
-builtinCtorSigs = [ (c, SigFun [] [(Owned,vtInt)] Owned (VScan (SPtr (ACon (leanName "Int") []))) (NoFip False))
+builtinCtorSigs = [ (c, SigFun [] [(Owned,vtInt)] Owned (scanV (SPtr (ACon (leanName "Int") []))) (NoFip False))
                   | c <- ["Int.ofNat","Int.negSucc"] ]
 
 -- the unsigned integer types, whose literals are converted from Nat
@@ -188,7 +188,7 @@ typeKind inds n
 irType :: M.Map D.Name D.Inductive -> D.Type -> VType
 irType inds t
   = case t of
-      D.TConst "lcVoid" -> VScan (SProd [])
+      D.TConst "lcVoid" -> unitV
       D.TConst n | n `elem` ["lcAny","lcErased"] -> anyT
       D.TConst n -> named n
       D.TApp (D.TConst n) as
@@ -197,12 +197,12 @@ irType inds t
       _ -> anyT
   where
     named n = case typeKind inds n of
-                KRaw r -> VRaw (RRaw r)
+                KRaw r -> rawV (RRaw r)
                 KPrim v -> v
-                KAbstract -> VScan (SPtr (ACon (leanName n) []))
+                KAbstract -> scanV (SPtr (ACon (leanName n) []))
                 KTrivial f _ -> irType inds f
                 KEnum cs -> enumType cs
-                KRef -> VScan (SPtr (ACon (leanName n) []))
+                KRef -> scanV (SPtr (ACon (leanName n) []))
 
 -- | The IR types of the parameters and the result of a function with parameters and result of
 -- the given mono types. An action takes the token for its last parameter, the state of the
@@ -210,7 +210,7 @@ irType inds t
 funTypes :: M.Map D.Name D.Inductive -> [D.Type] -> D.Type -> ([VType],VType)
 funTypes inds ps r
   = case reverse ps of
-      D.TConst "lcVoid" : rest | takesWorld inds r -> (map (irType inds) (reverse rest) ++ [VScan SWorld], withToken (irType inds r))
+      D.TConst "lcVoid" : rest | takesWorld inds r -> (map (irType inds) (reverse rest) ++ [scanV SWorld], withToken (irType inds r))
       _ -> (map (irType inds) ps, irType inds r)
 
 -- whether a mono type is an inductive type whose constructors take the state of the world
@@ -328,5 +328,5 @@ declsOf d
     entries = [ (entryName n, entrySig ps r) | (n,l,SigFun _ ps _ r _) <- funs, Just _ <- [closureEntry l]
               , Just (ips,_) <- [D.linkImpure l], length ips == length ps ]
     sigs = M.fromList ([(leanName n, sig) | (n,_,sig) <- funs] ++ entries)
-           `M.union` M.fromList [(leanName (n ++ ".ofNat"), SigFun [] [(Borrowed,vtInt)] Owned (VRaw (RRaw r)) (NoFip False)) | (n,r) <- uintTypes]
+           `M.union` M.fromList [(leanName (n ++ ".ofNat"), SigFun [] [(Borrowed,vtInt)] Owned (rawV (RRaw r)) (NoFip False)) | (n,r) <- uintTypes]
            `M.union` M.fromList [(leanName c, sig) | (c,sig) <- builtinCtorSigs]
