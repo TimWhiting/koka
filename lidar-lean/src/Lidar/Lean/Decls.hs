@@ -42,7 +42,7 @@ import qualified Data.Set as S
 import Data.List( sortOn )
 import Data.Maybe( mapMaybe )
 import Lidar
-import Lidar.Types( prodFields, isToken, boxPayload, vtInt, vtString, withToken, unToken )
+import Lidar.Types( prodFields, isToken, vtInt, vtString, withToken, unToken )
 import Lidar.Elab.Representation( sumOf )
 import qualified Lidar.Lean.Dump as D
 
@@ -197,7 +197,7 @@ irType inds t
       _ -> anyT
   where
     named n = case typeKind inds n of
-                KRaw r -> VRaw' (RRaw r)
+                KRaw r -> VRaw (RRaw r)
                 KPrim v -> v
                 KAbstract -> VScan (SPtr (ACon (leanName n) []))
                 KTrivial f _ -> irType inds f
@@ -266,7 +266,7 @@ typeDef ctors ind
     cs = [(D.ctorName c, stored (ctors M.! D.ctorName c)) | c <- sortOn D.ctorIndex (D.indCtors ind)]
     stored ci = zip (map posField [0..]) (mapMaybe id (ciFields ci))
     shape (_,[]) = AUnit
-    shape (_,fs) = ABox (boxPayload (prodFields fs))
+    shape (_,fs) = ABox (prodFields fs)
     label (c,fs) = ConLabel (leanName c) (map fst fs) (map (const Nothing) fs)
 
 enumType :: [D.Name] -> VType
@@ -328,5 +328,5 @@ declsOf d
     entries = [ (entryName n, entrySig ps r) | (n,l,SigFun _ ps _ r _) <- funs, Just _ <- [closureEntry l]
               , Just (ips,_) <- [D.linkImpure l], length ips == length ps ]
     sigs = M.fromList ([(leanName n, sig) | (n,_,sig) <- funs] ++ entries)
-           `M.union` M.fromList [(leanName (n ++ ".ofNat"), SigFun [] [(Borrowed,vtInt)] Owned (VRaw' (RRaw r)) (NoFip False)) | (n,r) <- uintTypes]
+           `M.union` M.fromList [(leanName (n ++ ".ofNat"), SigFun [] [(Borrowed,vtInt)] Owned (VRaw (RRaw r)) (NoFip False)) | (n,r) <- uintTypes]
            `M.union` M.fromList [(leanName c, sig) | (c,sig) <- builtinCtorSigs]

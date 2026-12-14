@@ -348,7 +348,7 @@ genA cx tag val
       Constant (ConstInt n) | n >= 0 -> return (natLit n)
       Constant (ConstString s) -> return (strLit s)
       BoxAt r v -> genBox cx tag (Just r) v
-      Scalar v -> do VRaw' (RRaw r) <- tyOf cx v
+      Scalar v -> do VRaw (RRaw r) <- tyOf cx v
                      [e] <- genV cx v
                      return (boxScalar r e)
       Lam ps r e -> genLam cx ps r e
@@ -621,7 +621,7 @@ genE cx dest expr
            return (declare x ls [readSlot pl (localName v) s | s <- plSlots pl] ++ body)
       Unscalar v x e ->
         do A (AScalar r) <- tyOfName cx v
-           body <- genE (bindVar cx x (V (VRaw' (RRaw r)))) dest e
+           body <- genE (bindVar cx x (V (VRaw (RRaw r)))) dest e
            return (declare x [LScalar r] [unboxScalar r (localName v)] ++ body)
       CaseA v alts def ->
         do t <- tyOfName cx v
@@ -771,7 +771,7 @@ genCall cx dest f vs
        tgt <- target cx f
        case (vs, r) of
          -- the conversion of a literal (`Decls.rawOfNat`) is a C literal
-         ([v], VRaw' (RRaw raw@(RInt t))) | Just n <- intValue v, n >= 0, fmap leanName (rawOfNat raw) == Just f
+         ([v], VRaw (RRaw raw@(RInt t))) | Just n <- intValue v, n >= 0, fmap leanName (rawOfNat raw) == Just f
            -> assignTo dest [rawLit t n]
          _ -> do args <- mapM (\v -> do es <- genV cx v
                                         ls <- tyOf cx v >>= leavesOf

@@ -61,10 +61,10 @@ leafOf t
   = case t of
       VScan (SPtr _) -> one LObj
       VScan (SCell _ _) -> one LObj
-      VRaw' (RRaw r) | isJust (leanScalar r) -> one (LScalar r)
+      VRaw (RRaw r) | isJust (leanScalar r) -> one (LScalar r)
       VScan SReuse{} -> one LCredit
       VScan SSum{} -> sumLeaves
-      VRaw' RSum{} -> sumLeaves
+      VRaw RSum{} -> sumLeaves
       _ -> Left ("no representation in Lean's runtime for a leaf of type " ++ show t)
   where
     one l = Right [(l, Just t)]

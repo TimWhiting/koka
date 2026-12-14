@@ -39,9 +39,9 @@ import Control.Monad( zipWithM, mfilter )
 import Data.Char( isAlphaNum, isDigit )
 import Data.List( sortOn )
 import Lidar
-import Lidar.Build( K, compose, prodVal, bindToken, retToken, packPayload )
+import Lidar.Build( K, compose, bindToken, retToken, packFields )
 import Lidar.Env( M, evalM, asks, local, get, put )
-import Lidar.Types( Types(alphaEq), prodV, Sort(..), partFields, vtInt, vtString, withToken, unToken, tokenParam )
+import Lidar.Types( Types(alphaEq), Sort(..), partFields, vtInt, vtString, withToken, unToken, tokenParam )
 import Lidar.Layout( isEnum )
 import Lidar.Traversal( child, restStep, within, fvV )
 import Lidar.Elab.Representation( boxA, shapeLeaves, injA, caseSum, conValue )
@@ -170,9 +170,9 @@ toAny t v
   = case t of
       VScan (SPtr AAny) -> return (id, v)
       VScan (SPtr _) -> return (id, Up v)
-      VRaw' (RRaw r) -> return (id, Up (Ptr (AScalar r) (Scalar v)))
+      VRaw (RRaw r) -> return (id, Up (Ptr (AScalar r) (Scalar v)))
       VScan (SProd []) -> return (id, erasedAny)
-      VRaw' (RSum ts) | isEnum t ->
+      VRaw (RSum ts) | isEnum t ->
         do r <- fresh "box"
            alts <- mapM (\i -> do y <- fresh "e"
                                   return (i, y, Ret (Up (Ptr (boxA t) (injA (shapeLeaves t) i UnitA))))) [0 .. length ts - 1]
@@ -185,12 +185,12 @@ fromAny t a
       VScan (SPtr AAny) -> return (id, a)
       VScan (SPtr b) -> fmap Var <$> castTo b a
       VScan (SProd []) -> return (id, UnitV)
-      VRaw' (RRaw r) ->
+      VRaw (RRaw r) ->
         do (k,s) <- castTo (AScalar r) a
            x <- fresh "x"
            let d = child s SDeref
            return (k . Deref (Var s) d . Unscalar d x, Var x)
-      VRaw' (RSum ts) | isEnum t ->
+      VRaw (RSum ts) | isEnum t ->
         do (k,s) <- castTo (boxA t) a
            r <- fresh "e"
            let d = child s SDeref
@@ -347,10 +347,10 @@ elabValue action t v
       D.VLit (D.LNat n) -> return (id, Ret (intLit n), vtInt)
       D.VLit (D.LStr s) -> return (id, Ret (stringLit s), vtString)
       D.VLit l | Just (n,t) <- rawLit l, let (lo,hi) = intRange t, lo <= n, n <= hi
-               -> return (id, Ret (Lit (LitInt t n)), VRaw' (RRaw (RInt t)))
+               -> return (id, Ret (Lit (LitInt t n)), VRaw (RRaw (RInt t)))
       -- out of the range that the IR gives the type on every platform (a big `USize`)
       D.VLit l | Just (n,t) <- rawLit l, Just f <- rawOfNat (RInt t)
-               -> return (id, Call (leanName f) [] [intLit n], VRaw' (RRaw (RInt t)))
+               -> return (id, Call (leanName f) [] [intLit n], VRaw (RRaw (RInt t)))
       D.VErased -> do (k,w) <- erased t
                       return (k, Ret w, t)
       D.VProj tname i x -> elabProj tname (fromInteger i) x
@@ -486,8 +486,8 @@ capture t v
 isScalarRep :: VType -> Bool
 isScalarRep t
   = case t of
-      VRaw' (RRaw _) -> True
-      VRaw' RSum{} -> isEnum t
+      VRaw (RRaw _) -> True
+      VRaw RSum{} -> isEnum t
       _ -> False
 
 -- a closure with parameters and result, as a value of type `any*`
@@ -537,7 +537,7 @@ elabConValue ci as
        (k,vs) <- args (map fst stored) (map snd stored)
        tdefs <- asks (dTypes . cDecls)
        t <- irT (D.TConst (ciType ci))
-       (p,payload) <- packPayload fresh (prodV (map snd stored)) (prodVal vs)
+       (p,payload) <- packFields fresh (zip (map posField [0..]) (map snd stored)) vs
        w <- conValue tdefs (leanName (ciType ci)) [] (ciIndex ci) M.empty payload
        return (k . p, Ret w, t)
 
