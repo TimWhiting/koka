@@ -9,6 +9,7 @@
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 module Lidar.Types( Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents, collapse
                           , isPtr, forallA, prodV, prodFields, pairType, rebuildProd, Sort(..), sortOf
+                          , partType, partFields, boxPayload
                           , checkDupType, isShape, containsLinear, wellNull, yields, eraseEv, castEvTypes, orNull, unNull, underNull
                           , withToken, unToken, isToken, holdsToken, tokenParam
                           , applyA, atAny, vtInt, vtString, vtChar, vtFloat
@@ -106,6 +107,39 @@ pairType s r
              (_,RProd []) -> s
              _ -> VPair a b)
   | otherwise = Left "expected a scan part followed by a raw part"
+
+-- Keep unit-only alternatives on the side that carries the tag. Within a mixed
+-- product they go with the scanned fields. Only that part needs existential binders.
+partType :: Sort -> VType -> Either String (VType,VType)
+partType units t
+  = case sortOf t of
+      Unit | units == Raw -> Right (VUnit,t)
+      Unit -> Right (t,VUnit)
+      Scan -> Right (t,VUnit)
+      Raw  -> Right (VUnit,t)
+      Mixed -> case t of
+        VExists tvs b -> do (s,r) <- partType Scan b
+                            return (VExists tvs s,r)
+        VProd fs -> do let field (f,u) = do pair <- partType Scan u
+                                            return ((f,pair),u)
+                       parts <- mapM field fs
+                       let fields side pick = prodFields [(f,pick pair) | ((f,pair),_) <- partFields side parts]
+                       return (fields Scan fst, fields Raw snd)
+        _ -> Left "unexpected mixed constructor field"
+
+-- Fields of one part of a mixed product, in source order. Keep units on the scan side.
+partFields :: Sort -> [(a,VType)] -> [(a,VType)]
+partFields side = filter (belongs . sortOf . snd)
+  where
+    belongs Mixed = True
+    belongs Unit  = side == Scan
+    belongs s     = s == side
+
+-- Only mixed products need a pair. The scan part carries any witnesses.
+boxPayload :: VType -> VType
+boxPayload t
+  | sortOf t == Mixed, Right (s,r) <- partType Scan t, Right u <- pairType s r = u
+  | otherwise = t
 
 -- VProd also views pairs. Preserve the distinction when mapping their fields.
 rebuildProd :: VType -> [(Field,VType)] -> VType
@@ -264,13 +298,14 @@ sortOf t
       VRaw' _ -> Raw
       VPair _ _ -> Mixed
       VProduct fs -> joinSorts (map (sortOf . snd) fs)
-      VExists _ b -> sortOf b
+      VExistential _ b -> sortOf b
       VNullable b -> sortOf b
       VAlternatives ts -> case joinSorts (map (sortOf . snd) ts) of
                         Unit -> Raw
                         s    -> s
   where
     scanSort (SProd fs) = joinSorts (map (scanSort . snd) fs)
+    scanSort (SExists _ s) = scanSort s
     scanSort (SOrNull s) = scanSort s
     scanSort _ = Scan
 

@@ -30,7 +30,7 @@ import qualified Type.TypeVar as TV
 import Lidar.Syntax
 import Backend.Typed.LidarName( toLidar )
 import qualified Lidar.Name as L
-import Lidar.Build( K, compose, prodVal, padFields )
+import Lidar.Build( K, compose, prodVal, padFields, packPayload, splitProduct, fieldsOf )
 import Lidar.Traversal( child )
 import Backend.Typed.Elab.Types( typeDefs )
 import Backend.Typed.Elab.TypeInfo
@@ -1039,51 +1039,14 @@ elabConWith info vargs con args
        (ks,vs) <- unzip <$> mapM (\(t,arg) -> elabValAt t arg) (zip (map (subst exSub) fields) args)
        e <- env
        let payload = prodVal (padFields fields vs)
-           t = prodV fields
-       (k,w) <- if isValueInfo info && length (dataInfoConstrs info) > 1 && sortOf t == Mixed
-                then do (p,s,r) <- splitProduct t payload
+           t = prodFields (zip (conFieldNames con) fields)
+       (k,w) <- if not (isValueInfo info) then packPayload fresh t payload
+                else if length (dataInfoConstrs info) > 1 && sortOf t == Mixed
+                then do (p,s,r) <- splitProduct fresh t payload
                         return (p,Tuple [s,r])
                 else return (id,payload)
        v <- conValue (envTypes e) (toLidar (dataInfoName info)) vargs idx exSub w
        return (compose ks . k, v)
-
--- Separate the fields of a mixed constructor, also splitting nested products.
-splitProduct :: VType -> VVal -> E (K,VVal,VVal)
-splitProduct t v
-  | sortOf t == Raw = return (id,UnitV,v)
-  | sortOf t /= Mixed = return (id,v,UnitV)
-  | VExists tvs b <- t
-  = do (p,x) <- unpackK v tvs
-       (q,s,r) <- splitProduct b x
-       (st,_) <- tr (partType Scan t)
-       return (p . q, Pack st (map AVar tvs) s,r)
-  | VProd fs <- t
-  = do (p,vs) <- fieldsOf (length fs) v
-       let ts = map snd fs
-       (ks,ss,rs) <- unzip3 <$> sequence (zipWith splitProduct ts vs)
-       let part side ws = prodVal (map fst (partFields side (zip ws ts)))
-       return (p . compose ks, part Scan ss, part Raw rs)
-  | otherwise = failE "expected a mixed product"
-
--- Restore source field order before binding a constructor pattern.
-joinProduct :: VType -> VVal -> VVal -> E (K,VVal)
-joinProduct t s r
-  | sortOf t == Raw = return (id,r)
-  | sortOf t /= Mixed = return (id,s)
-  | VExists tvs b <- t
-  = do (p,x) <- unpackK s tvs
-       (q,v) <- joinProduct b x r
-       return (p . q, Pack t (map AVar tvs) v)
-  | VProd fs <- t
-  = do let ts = zip [0::Int ..] (map snd fs)
-           part side w = do let indices = map fst (partFields side ts)
-                            (k,vs) <- fieldsOf (length indices) w
-                            return (k, M.fromList (zip indices vs))
-       (p,ss) <- part Scan s
-       (q,rs) <- part Raw r
-       (ks,vs) <- unzip <$> sequence [joinProduct u (M.findWithDefault UnitV i ss) (M.findWithDefault UnitV i rs) | (i,u) <- ts]
-       return (p . q . compose ks, prodVal vs)
-  | otherwise = failE "expected a mixed product"
 
 elabOpenCon :: DataInfo -> [AType] -> Name -> Type -> [C.Expr] -> E (K,VVal)
 elabOpenCon info vargs cname scheme args
@@ -1390,7 +1353,7 @@ conBranch tl vargs con y (Just br@(C.Branch [pat] _))
         fields <- fieldTypes vargs con
         let exIds = [typevarId tv | tv <- exists, tvarStar tv]
             exSub = M.fromList (zip (conExists con) (map AVar exIds))
-        (k,payload) <- openCon y (prodV fields) exIds
+        (k,payload) <- openCon y (prodFields (zip (conFieldNames con) fields)) exIds
         -- the padding of a thunk has no binder
         getters <- destructure (zip3 (map subBinder subs ++ repeat Nothing) (conFieldNames con) (map (subst exSub) fields)) (id,payload)
         body <- withFields getters (branchBody tl br)
@@ -1399,6 +1362,12 @@ conBranch tl vargs con y (Just br@(C.Branch [pat] _))
 conBranch _ _ _ _ (Just _) = failE "unexpected branch after matching"
 
 openCon :: Payload -> VType -> [TVar] -> E (K,VVal)
+openCon (BoxedCon a) t exIds
+  | VPair{} <- boxPayload t
+  = do (k,p) <- unboxK a
+       (q,[s,r]) <- fieldsOf fresh [scanField,rawField] p
+       (h,v) <- openCon (MixedCon s r) t exIds
+       return (k . q . h,v)
 openCon y t exIds
   = do (k1,p) <- case y of
                    BoxedCon a -> unboxK a
@@ -1413,10 +1382,6 @@ openCon y t exIds
 unboxK :: Path -> E (K,VVal)
 unboxK y = do p <- fresh "p"
               return (Unbox y p, Var p)
-
-unpackK :: VVal -> [TVar] -> E (K,VVal)
-unpackK v ids = do u <- fresh "e"
-                   return (Unpack v ids u, Var u)
 
 patExistIds :: C.Pattern -> [TVar]
 patExistIds (C.PatCon{ C.patExists = exists }) = map typevarId exists
@@ -1437,6 +1402,8 @@ subBinder _              = Nothing
 -- of a variable is its path, which names the field (`Traversal.projStep`).
 destructure :: [(Maybe TName,Field,VType)] -> (K,VVal) -> E [(Name,(K,VVal),Maybe VType)]
 destructure [(x,_,s)] getter = bindField x s getter
+destructure fields (k,Tuple vs)
+  = concat <$> sequence [bindField x s (k,v) | ((x,_,s),v) <- zip fields vs]
 destructure fields (k,p)
   = concat <$> sequence [do y <- case p of
                                    Var z -> return (child z (SField i f))

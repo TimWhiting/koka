@@ -46,6 +46,7 @@ import Backend.Typed.CGen.ReuseSlots( keptLeaves )
 data CEnv = CEnv{ ceModName   :: Name
                 , ceImports   :: [Name]       -- all imported modules (their headers, initialization and termination)
                 , ceAssumeUnreachable :: Bool -- `unreachable` is an assumption (`optAssumeUnreachable`)
+                , ceSourcePayload :: Name -> Int -> Maybe VType
                 }
 
 -- generation monad
@@ -1570,7 +1571,7 @@ cgenModule cenv prog
                   hdr   = vcat (["#ifndef" <+> guardN, "#define" <+> guardN, "#include <kklib.h>", runtimeHeader]
                                 ++ [include (modulePath m ++ ".h") | m <- ceImports cenv]
                                 ++ map string (forHeader ffi)
-                                ++ map string (typeDecls modName prog)
+                                ++ map string (typeDecls (ceSourcePayload cenv) modName prog)
                                 ++ [layoutDef (stStructs st M.! n) | n <- stOrder st]
                                 ++ [p | (p,_,_,_) <- ok]
                                 ++ [h | (_,h,_,_) <- ok]

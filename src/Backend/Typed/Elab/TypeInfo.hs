@@ -10,7 +10,7 @@
 -- Koka-to-IR type translation and constructor metadata.
 module Backend.Typed.Elab.TypeInfo( Tr
                                   , elabType, elabFunType, elabScheme, needsToken
-                                  , isValueInfo, partType, partFields, elabArgs, elabInstArgs
+                                  , isValueInfo, elabArgs, elabInstArgs
                                   , conIndex, conFieldTypes, conFieldNames, schemeFieldTypes, conCount, conShape, conExists
                                   , isLazyInfo, lazyIndirectIndex
                                   , dataInfoOf, valueBody, valueDecl, kType, primType
@@ -205,33 +205,6 @@ valueBody nt info vargs
                                        return (Con (toLidar (conInfoName con)),s,r)
                   mixedSum <$> mapM alt (zip cons ts)
 
--- Keep unit-only alternatives on the side that carries the tag. Within a mixed
--- product they go with the scanned fields. Only that part needs existential binders.
-partType :: Sort -> VType -> Tr (VType,VType)
-partType units t
-  = case sortOf t of
-      Unit | units == Raw -> Right (VUnit,t)
-      Unit -> Right (t,VUnit)
-      Scan -> Right (t,VUnit)
-      Raw  -> Right (VUnit,t)
-      Mixed -> case t of
-        VExists tvs b -> do (s,r) <- partType Scan b
-                            return (VExists tvs s,r)
-        VProd fs -> do let field (f,u) = do pair <- partType Scan u
-                                            return ((f,pair),u)
-                       parts <- mapM field fs
-                       let fields side pick = prodFields [(f,pick pair) | ((f,pair),_) <- partFields side parts]
-                       return (fields Scan fst, fields Raw snd)
-        _ -> Left "unexpected mixed constructor field"
-
--- Fields of one part of a mixed product, in source order. Keep units on the scan side.
-partFields :: Sort -> [(a,VType)] -> [(a,VType)]
-partFields side = filter (belongs . sortOf . snd)
-  where
-    belongs Mixed = True
-    belongs Unit  = side == Scan
-    belongs s     = s == side
-
 -- Koka's C type of a Koka type (as `Backend.C.FromCore` declares externals)
 kType :: Type -> KType
 kType tp
@@ -331,7 +304,7 @@ conExists con = let (_,_,_,exists) = conScheme (conInfoType con) in map tvarId e
 conShape :: Newtypes -> [AType] -> ConInfo -> Tr AType
 conShape nt vargs con
   | null (conInfoParams con) = Right AUnit
-  | otherwise = ABox <$> conValueFields nt vargs con
+  | otherwise = ABox . boxPayload <$> conValueFields nt vargs con
 
 -- a lazy datatype has an indirection among its constructors
 isLazyInfo :: DataInfo -> Bool

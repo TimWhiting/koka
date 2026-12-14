@@ -18,7 +18,7 @@ module Lidar.Elab.Representation( rep, boxrep, boxA, shapeLeaves, leafCons
 import qualified Data.Map as M
 import Lidar.Name( Name )
 import Lidar.Build( mixedInj )
-import Lidar.Types( prodV, Sort(..), sortOf, Sub, atAny, underNull, withToken, unToken, isToken, inst, tokenParam )
+import Lidar.Types( boxPayload, prodV, Sort(..), sortOf, Sub, atAny, underNull, withToken, unToken, isToken, inst, tokenParam )
 import Lidar.Syntax
 import Lidar.Layout( leaves, isEnum )
 import Lidar.Traversal( child )
@@ -108,9 +108,9 @@ shapeLeaves t
       VUnit   -> [AUnit]
       VSum _      -> [ABox t]
       VPtr _      -> [ABox t]
-      VProd _     -> [ABox t]
+      VProd _     -> [ABox (boxPayload t)]
       VRaw _      -> [ABox t]
-      VExists _ _ -> [ABox t]
+      VExists _ _ -> [ABox (boxPayload t)]
       VReuse _ _ _  -> [ABox t]
       VCtx _ _ _  -> [ABox t]
       VCell _ _   -> [ABox t]
@@ -258,6 +258,7 @@ conValue tdefs tname args i exSub v
     packWith t@(VExists tvs _) w = Pack t [M.findWithDefault atAny tv exSub | tv <- tvs] w
     packWith _ w = w
     shapeVal a = case a of
+                   ABox (VPair s _) | Pair x y <- v -> return (Box (Pair (packWith (VScan s) x) y))
                    ABox t -> return (Box (pack t))
                    AUnit -> return UnitA
                    _ -> fail ("the alternative " ++ show i ++ " of " ++ show tname ++ " is not a shape")

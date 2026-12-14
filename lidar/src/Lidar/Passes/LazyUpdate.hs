@@ -47,7 +47,8 @@ import qualified Data.Set as S
 import Data.Functor.Const( Const(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Build( prodVal, padFields )
+import Lidar.Build( prodVal, padFields, packPayload )
+import Lidar.Types( prodV )
 import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, perDef, substE, substJump )
 import Lidar.Traversal( child, descendE, fvE, fvV, lamsV )
 import Lidar.Pretty( ppr )
@@ -125,8 +126,10 @@ cellE cs expr
            | Just (k,m,fs) <- M.lookup f cons, Just (n,a) <- M.lookup c cs, M.size cs == 1, S.notMember c (S.unions (map fvV vs))
            -> do vs' <- mapM cellV vs
                  if m <= n then return (Call f ts (Var c : vs'))
-                   else do con <- conValue a k (padFields fs (drop 1 vs'))   -- without `recurse`
-                           indirect c a con
+                   else do let fields = padFields fs (drop 1 vs')   -- without `recurse`
+                           (p,w) <- packPayload fresh (prodV fs) (prodVal fields)
+                           con <- conValue a k w
+                           p <$> indirect c a con
          Jump j ts vs
            -> do let passed = [(i,c) | (i,Var c) <- zip [0..] vs, M.member c cs]
                  if length passed /= M.size cs || not (S.disjoint (M.keysSet cs) (S.unions [fvV v | (i,v) <- zip [0..] vs, i `notElem` map fst passed]))
@@ -197,15 +200,19 @@ indirect c a v
                             (Let p (VPtr a) (Memoize (Var c) Delay i (Var r)) (Ret (Var r)))))
 
 -- the lazy constructor with tag k and fields v̄ at the type of a cell
-conValue :: AType -> Int -> [VVal] -> L VVal
-conValue a k vs
+conValue :: AType -> Int -> VVal -> L VVal
+conValue a k w
   = do env <- asks leEnv
        b <- liftE (dataBody env a)
        (thunks,_) <- sidesOf a
        case lookup k thunks of
-         Just (ABox VExists{}) -> fail ("a lazy constructor with existential fields: " ++ ppr (A a))
-         Just (ABox _) -> return (Ptr a (Fold a (InjLazy Delay b (InjA k (ASum thunks) (Box (prodVal vs))))))
+         Just (ABox VExists{}) -> existential
+         Just (ABox (VPair SExists{} _)) -> existential
+         Just (ABox _) -> return (Ptr a (Fold a (InjLazy Delay b (InjA k (ASum thunks) (Box w)))))
          _ -> fail ("no lazy constructor " ++ show k ++ " in " ++ ppr (A a))
+
+  where
+    existential = fail ("a lazy constructor with existential fields: " ++ ppr (A a))
 
 -- the thunks and the strict alternatives of a lazy type
 sidesOf :: AType -> L ([(Int,AType)],[(Int,AType)])

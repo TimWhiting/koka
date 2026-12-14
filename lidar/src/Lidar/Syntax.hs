@@ -244,13 +244,14 @@ data VType = VScan SType
            | VPair SType RType         -- ⟨S | R⟩, both parts present
            | VProduct [(Field,VType)]
            | VAlternatives [(Con,VType)]
-           | VExists [TVar] VType       -- ∃ā. V
+           | VExistential [TVar] VType       -- ∃ā. V
            | VNullable VType
            deriving (Eq,Ord,Show)
 
 data SType = SPtr AType                 -- A*
            | SProd [(Field,SType)]      -- 𝟙 is the empty product
            | SSum [(Con,SType)]         -- at least one non-unit alternative
+           | SExists [TVar] SType       -- ∃ā. S
            | SReuse Fill Int (Maybe Contents)
            | SContext Fill AType AType
            | SCell Int AType
@@ -333,6 +334,18 @@ viewSum (VScan (SSum ts)) = Just (map (fmap VScan) ts)
 viewSum (VRaw' (RSum ts)) = Just (map (fmap rawV) ts)
 viewSum (VAlternatives ts) = Just ts
 viewSum _ = Nothing
+
+-- In a box only the scan part needs witnesses. The transitional V-level
+-- form still represents unsplit products and vacuous binders over raw data.
+pattern VExists :: [TVar] -> VType -> VType
+pattern VExists vs b <- (viewExists -> Just (vs,b)) where
+  VExists vs (VScan s) = VScan (SExists vs s)
+  VExists vs b = VExistential vs b
+
+viewExists :: VType -> Maybe ([TVar],VType)
+viewExists (VScan (SExists vs s)) = Just (vs,VScan s)
+viewExists (VExistential vs b) = Just (vs,b)
+viewExists _ = Nothing
 
 pattern VOrNull :: VType -> VType
 pattern VOrNull t <- (viewOrNull -> Just t) where

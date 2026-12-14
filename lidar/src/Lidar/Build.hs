@@ -12,7 +12,7 @@ module Lidar.Build where
 
 import Lidar.Syntax
 import Lidar.Traversal( child )
-import Lidar.Types( Sort(..), alphaEq, prodV, sortOf, unNull, unToken, yields )
+import Lidar.Types( Sort(..), alphaEq, boxPayload, partType, partFields, prodV, sortOf, unNull, unToken, yields )
 
 -- A continuation that wraps an expression.
 type K = VExpr -> VExpr
@@ -73,6 +73,45 @@ sumParts alts s r = [(VSum ss, s) | scan] ++ [(VSum rs, r) | not scan || fields 
     rs = [(c,y) | (c,_,y) <- alts]
     fields = any ((/= Unit) . sortOf . snd)
     scan = fields ss
+
+-- The value of a box payload, in the order of Types.boxPayload.
+packPayload :: MonadFail m => (String -> m Path) -> VType -> VVal -> m (K,VVal)
+packPayload fresh t v
+  | VPair{} <- boxPayload t
+  = do (k,s,r) <- splitProduct fresh t v
+       return (k,Pair s r)
+  | otherwise = return (id,v)
+
+-- Separate the fields of a mixed constructor, also splitting nested products.
+splitProduct :: MonadFail m => (String -> m Path) -> VType -> VVal -> m (K,VVal,VVal)
+splitProduct fresh t v
+  | sortOf t == Raw = return (id,UnitV,v)
+  | sortOf t /= Mixed = return (id,v,UnitV)
+  | VExists tvs b <- t
+  = do y <- fresh "e"
+       let p = Unpack v tvs y
+       (q,s,r) <- splitProduct fresh b (Var y)
+       (st,_) <- either fail return (partType Scan t)
+       return (p . q, Pack st (map AVar tvs) s,r)
+  | VProd fs <- t
+  = do (p,vs) <- fieldsOf fresh (map fst fs) v
+       let ts = map snd fs
+       (ks,ss,rs) <- unzip3 <$> sequence (zipWith (splitProduct fresh) ts vs)
+       let part side ws = prodVal (map fst (partFields side (zip ws ts)))
+       return (p . compose ks, part Scan ss, part Raw rs)
+  | otherwise = fail "expected a mixed product"
+
+-- Undo prodVal, projecting only when the product is not already a tuple.
+fieldsOf :: Monad m => (String -> m Path) -> [Field] -> VVal -> m (K,[VVal])
+fieldsOf _ [_] v = return (id,[v])
+fieldsOf _ [_,_] (Pair s r) = return (id,[s,r])
+fieldsOf _ _ (Tuple vs) = return (id,vs)
+fieldsOf fresh fs v
+  = do let field (i,f) = case v of
+                           Var z -> return (child z (SField i f))
+                           _ -> fresh "field"
+       xs <- mapM field (zip [0..] fs)
+       return (compose (zipWith (Proj v) [0..] xs), map Var xs)
 
 -- the values of the fields of a constructor `fields`, followed by those of its padding
 padFields :: [VType] -> [VVal] -> [VVal]

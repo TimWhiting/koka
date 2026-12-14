@@ -41,10 +41,10 @@ openTagName :: Name -> Name
 openTagName c = makeHiddenName "tag" c
 
 -- The declarations of the datatypes and open constructors of a module. Value types are declared in dependency order, after the reference types.
-typeDecls :: Name -> Program -> [String]
-typeDecls modName prog
+typeDecls :: (Name -> Int -> Maybe VType) -> Name -> Program -> [String]
+typeDecls source modName prog
   = concatMap baseDecls refs ++ concatMap valueDecls (dependencyOrder values)
-    ++ concatMap refConDecls refs ++ concatMap openConDecls opens
+    ++ concatMap (refConDecls source) refs ++ concatMap openConDecls opens
   where
     owned n = isQualified n && qualifier n == modName
     own     = [d | d <- M.elems (progTypes prog), owned (tdefName d), isNothing (lookup (tdefName d) kokaPrimTypes)]
@@ -73,11 +73,11 @@ baseDecls d
     isOpen = case tdefBody d of { BodyOpen -> True; _ -> False }
 
 -- the constructors of a reference type, which are our alternatives in order (not those of a lazy type)
-refConDecls :: TypeDef -> [String]
-refConDecls d
+refConDecls :: (Name -> Int -> Maybe VType) -> TypeDef -> [String]
+refConDecls source d
   = case tdefBody d of
       BodyRef a | Just alts <- refAlts a, length alts == length (tdefLabels d)
-        -> concat (zipWith (refCon tn (length alts == 1) (all (isBox . snd) alts)) alts (tdefLabels d))
+        -> concat (zipWith (refCon (source (tdefName d)) tn (length alts == 1) (all (isBox . snd) alts)) alts (tdefLabels d))
       _ -> []
   where
     tn = kokaTypeName (tdefName d)
@@ -88,13 +88,16 @@ refConDecls d
     isBox (ABox _) = True
     isBox _ = False
 
-refCon :: String -> Bool -> Bool -> (Int,AType) -> ConLabel -> [String]
-refCon tn single allHeap (tag,shape) lbl
+refCon :: (Int -> Maybe VType) -> String -> Bool -> Bool -> (Int,AType) -> ConLabel -> [String]
+refCon source tn single allHeap (tag,shape) lbl
   = case shape of
       AUnit -> [ fun tn (conNew c) [] ["return kk_datatype_from_tag(" ++ ktag ++ ");"]
                , fun "bool" (conIs c) [tn ++ " x"] ["return kk_datatype_has_singleton_tag(x," ++ ktag ++ ");"] ]
-      ABox v -> fun "bool" (conIs c) [tn ++ " x"] ["return " ++ test ++ ";"]
-                : maybe [] (heapCon v) (namedFields lbl v)
+      ABox v -> let payload = case v of
+                                VPair{} -> source tag
+                                _ -> Just v
+                in fun "bool" (conIs c) [tn ++ " x"] ["return " ++ test ++ ";"]
+                   : concat [heapCon (layout v) u fields | Just u <- [payload], Just fields <- [namedFields lbl u]]
       _ -> []
   where
     c = lblCon lbl
@@ -103,16 +106,18 @@ refCon tn single allHeap (tag,shape) lbl
     test | single    = "true"
          | allHeap   = "kk_datatype_ptr_has_tag(x," ++ ktag ++ ",_ctx)"
          | otherwise = "kk_datatype_has_ptr_tag(x," ++ ktag ++ ",_ctx)"
-    heapCon v fields
-      = let ct = layout v
-        in blockDefs ct ++
+    -- Fields are in memory order. Check offsets against the actual box,
+    -- whose leaf indices can differ from those of the source product.
+    heapCon ct v fields
+      = blockDefs ct ++
            [ sname ++ " {\n  struct " ++ tn ++ "_s _base;" ++ concat ["\n  " ++ ty ++ " " ++ f ++ ";" | (ty,f,_) <- fields] ++ "\n};"
            , fun tn (conNew c) (["kk_reuse_t _at", "int32_t _cpath"] ++ params lbl v)
                ([sname ++ "* _con = kk_block_alloc_at_as(" ++ sname ++ ", _at, " ++ show (scanOf ct) ++ ", _cpath, " ++ ktag ++ ", _ctx);"]
                 ++ ["_con->" ++ f ++ " = " ++ f ++ ";" | (_,f,_) <- fields]
                 ++ ["return kk_datatype_from_base(&_con->_base, _ctx);"])
            , fun (sname ++ "*") (conAs c) [tn ++ " x"] ["return kk_datatype_as(" ++ sname ++ "*, x, _ctx);"] ]
-           ++ [assertEq ("offsetof(" ++ sname ++ "," ++ f ++ ")") (blockLeafOffset ct j) | (_,f,j) <- fields]
+           ++ [assertEq ("offsetof(" ++ sname ++ "," ++ f ++ ")") (blockLeafOffset ct j)
+              | ((_,f,_),j) <- zip fields (memoryOrder ct)]
 
 -- value types
 
@@ -243,14 +248,16 @@ conFields lbl v = zip3 (lblFields lbl) types (lblDecls lbl ++ repeat Nothing)
 namedFields :: ConLabel -> VType -> Maybe [(String,String,Int)]
 namedFields lbl v
   | any ((> 1) . length . leaves . snd3) fs = Nothing
-  | otherwise = Just [byLeaf !! j | j <- memoryOrder]
+  | otherwise = Just [byLeaf !! j | j <- memoryOrder (layout v)]
   where
     fs = conFields lbl v
     snd3 (_,t,_) = t
     byLeaf = [(kokaFieldType d t, fieldName f, j) | (j,(f,t,d)) <- zip [0..] [x | x@(_,t,_) <- fs, not (null (leaves t))]]
-    memoryOrder = case layout v of
-                    CProd lfs -> map fst lfs
-                    _ -> [0 .. length byLeaf - 1]
+
+memoryOrder :: CT -> [Int]
+memoryOrder (CProd fs) = map fst fs
+memoryOrder CUnit = []
+memoryOrder _ = [0]
 
 -- the parameters of `new_C`: all fields in source order
 params :: ConLabel -> VType -> [String]
