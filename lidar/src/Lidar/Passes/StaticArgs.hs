@@ -179,7 +179,7 @@ capture scope ps ys body
   = (ps', substEIn (bindScope (paramPaths ps') scope) (valueAt sub) body)
   where
     ps' = kept ys ps
-    sub = M.fromList (concat [bindParts x t v | ((x,_,t),Just v) <- zip ps ys])
+    sub = M.fromList (concat [bindParts x v | ((x,_,_),Just v) <- zip ps ys])
 
 -- capture variables for their first parameter only: the parameters hold separate references,
 -- and the paths that the body binds of them would be bound twice

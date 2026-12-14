@@ -70,7 +70,7 @@ import Data.Maybe( fromMaybe, isJust )
 import Lidar.Name( Name )
 import Lidar.Syntax
 import Lidar.Traversal( child, descendAll, descendE, fvE, fvFrom, fvV, hasRegion, jumpArgs, lamsV, stepsFrom, subexprs, usedIn, within, visitV )
-import Lidar.Passes.Common( mapAll, NameSupply, SubstExpr, Replacement(..), lookupPrefix, renaming, tupleField, bindSub, cloneE, defGamma, defResult, defScope, descendTyped, freshFor, freshNameFrom, lamsTyped, nonNull, perBody, project, scopeOf, someVal, substEIn, substJump, substJumpM, substName, substStep, subTypes, substTypesE, valueAt, withoutNull, withSubexprs )
+import Lidar.Passes.Common( mapAll, NameSupply, SubstExpr, Replacement(..), lookupPrefix, renaming, tupleField, bindSub, cloneE, defGamma, defResult, defScope, descendTyped, freshFor, freshNameFrom, lamsTyped, nonNull, perBody, project, scopeOf, someVal, substEIn, substJump, substJumpM, substV, substStep, subTypes, substTypesE, valueAt, withoutNull, withSubexprs )
 import Lidar.Types( Types(..) )
 import Lidar.Env( Env, M, envOf, evalM )
 import Lidar.Query( Gamma )
@@ -106,7 +106,7 @@ inlineE expr
                                         in foldr (\((x,_,t),v) e -> Let x (subst sub t) (Ret v) e) (substTypesE sub body) (zip ps vs)
                   known :: [AType] -> [VVal] -> State NameSupply VExpr
                   clone = cloneE (root <$> state (freshNameFrom "known"))
-                  known ts vs = case selected (M.fromList (concat [bindParts x t v | ((x,_,t),v) <- zip ps vs])) e1' of
+                  known ts vs = case selected (M.fromList (concat [bindParts x v | ((x,_,_),v) <- zip ps vs])) e1' of
                                    Just alt -> clone (bindArgs alt ts vs)
                                    Nothing | returns e1' -> clone (bindArgs e1' ts vs)
                                            | otherwise -> return (Jump j ts vs)
@@ -162,13 +162,18 @@ knownValue _ v = Just v
 copyE :: SubstExpr
 copyE scope sub expr
   = case expr of
-      Let x t (Ret v) e | Just ys <- traverse copied (bindParts x t v)
-        -> copyE scope (bindSub [(z,substName sub y) | (z,y) <- ys] sub) e
+      Let x _ (Ret v) e | parts <- bindParts x (substV sub v), all (copied . snd) parts
+        -> copyE scope (bindSub [(z,y) | (z,PartVar y) <- parts] (units parts)) e
       _ -> inlineApply (substStep copyE scope sub expr)
   where
-    copied (z,v) = case v of
-                     PartVar y -> Just (z,y)
-                     _ -> Nothing
+    copied v = case v of
+                 PartVar _ -> True
+                 _ -> unit v
+    -- a part of unit type can still be used after the binder is gone
+    units parts p = case [v | (z,v) <- parts, z == p, unit v] of
+                      v:_ -> Just (Replace v)
+                      [] -> sub p
+    unit v = whole v == UnitV
 
 -- Copy propagation exposes let-bound adapters that elaboration cannot fuse.
 -- Inline only an immediate, single call, including one whose result is let-bound, and not a
@@ -261,7 +266,7 @@ knownE known expr
       Let x t e1 e2
         -> let (e1',fv1) = knownE known e1
                known' = case e1' of
-                          Ret v -> M.union (M.fromList (bindParts x t v)) (shadow (bindPaths x) known)
+                          Ret v -> M.union (M.fromList (bindParts x v)) (shadow (bindPaths x) known)
                           _     -> shadow (bindPaths x) known
                r2@(e2',fv2) = knownE known' e2
            in if isRet e1' && not (any (`usedIn` fv2) (bindPaths x)) then r2

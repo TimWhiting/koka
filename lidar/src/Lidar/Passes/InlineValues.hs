@@ -152,7 +152,7 @@ valuesE expr = here <> getConst (descendAll (\_ e -> Const (valuesE e)) expr)
 
 -- the parts of a `let` of a structural value, with their types and values
 structuralParts :: Bind -> VType -> VVal -> [(Path,(Ty,Val))]
-structuralParts x t v = [(y,(ty,u)) | (y,u) <- bindParts x t v, Just ty <- [lookup y (bindTys x t)]]
+structuralParts x t v = [(y,(ty,u)) | (y,u) <- bindParts x v, Just ty <- [lookup y (bindTys x t)]]
 
 -- the variables of the parts of each `let` of a structural value
 letParts :: VExpr -> [[Path]]
@@ -199,7 +199,7 @@ caseOwners vals = snd . visit S.empty M.empty
 inlineE :: Values -> VExpr -> VExpr
 inlineE vals expr
   = case expr of
-      Let x t (Ret v) e | structural v, all ((`M.member` vals) . fst) (bindParts x t v) -> inlineE vals e
+      Let x _ (Ret v) e | structural v, all ((`M.member` vals) . fst) (bindParts x v) -> inlineE vals e
       Proj (PartVar z) _ _ e | Just (Replace v) <- known vals z, Tuple{} <- whole v -> inlineE vals e
       CaseV (PartVar z) alts | Just (Replace v) <- known vals z, Inj i _ _ <- whole v, (e:_) <- [e | (j,_,e) <- alts, j == i] -> inlineE vals e
       _ -> mapAll (\_ -> inlineE vals) expr
