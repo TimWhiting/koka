@@ -131,7 +131,7 @@ splitArg x t
       Scan -> ([(bindScan x,t)],[])
       Raw -> ([],[(bindRaw x,t)])
       Unit -> mempty
-      Mixed -> ([(bindScan x,scanV (scanPart t))],[(bindRaw x,rawV (rawPart t))])
+      Mixed -> ([(bindScan x,VType (scanPart t) (RProd []))],[(bindRaw x,rawV (rawPart t))])
 
 -- the types that the functions of a worker's group share up to a renaming: the result and the
 -- parameters that the worker takes as its own

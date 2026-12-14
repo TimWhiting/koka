@@ -85,8 +85,8 @@ liftDef sigs used def
                     Nothing -> Let x t e1' <$> liftE e2
           LetCast v b x e
             -> do v' <- liftS v
-                  case funVal (scanVal v') of
-                    Just (h,tys,u) -> do e' <- liftE =<< directCalls x (Known h tys (Just (u,scanV (SPtr b)))) e
+                  case funVal (VVal v' RUnit) of
+                    Just (h,tys,u) -> do e' <- liftE =<< directCalls x (Known h tys (Just (u,VType (SPtr b) (RProd [])))) e
                                          return (if usedIn x (fvE e') then LetCast v' b x e' else e')
                     Nothing -> LetCast v' b x <$> liftE e
           _ -> descendE pure liftV (const liftE) expr
@@ -158,9 +158,9 @@ knownFun e
 funVal :: VVal -> Maybe (Name,[AType],VType)
 funVal v
   = case v of
-      VPtr a (Fun h) -> Just (h,[],scanV (SPtr a))
-      VTyApp (Ptr (AForall tvs a) (Fun h)) tys -> Just (h,tys,scanV (SPtr (inst tvs tys a)))
-      VTyApp (Ptr a (Fun h)) [] -> Just (h,[],scanV (SPtr a))
+      VVal (Ptr a (Fun h)) RUnit -> Just (h,[],VType (SPtr a) (RProd []))
+      VVal (TyApp (Ptr (AForall tvs a) (Fun h)) tys) RUnit -> Just (h,tys,VType (SPtr (inst tvs tys a)) (RProd []))
+      VVal (TyApp (Ptr a (Fun h)) []) RUnit -> Just (h,[],VType (SPtr a) (RProd []))
       _ -> Nothing
 
 -- The direct call of a known function with the arguments of a call of its closure, with `res`

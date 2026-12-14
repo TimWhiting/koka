@@ -15,7 +15,7 @@
     between owned and borrowed;
   - `variable`: replace a variable (a value or an operand) by another one that the definition
     binds, which may also duplicate a use;
-  - `index`: change the index of an injection, an alternative or a projection;
+  - `index`: change the index of an an alternative or a projection;
   - `type argument`: replace a type argument of a call, `let glob` or jump.
 
   Most mutants are ill-typed, and the callers keep the ones that `checkTypes` accepts.

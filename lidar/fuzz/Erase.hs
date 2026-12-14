@@ -108,7 +108,7 @@ eraseS val = case val of
   Pack _ ts v -> Pack unknownS (map at ts) (eraseS v)
   TyApp v ts -> TyApp (eraseS v) (map at ts)
   Up v -> Up (eraseS v)
-  NoReuse n p -> case vt (scanV (SReuse MaybeEmpty n p)) of
+  NoReuse n p -> case vt (VType (SReuse MaybeEmpty n p) (RProd [])) of
                    VType (SReuse _ _ p') (RProd []) -> NoReuse n p'
                    _ -> val
   Hole -> val

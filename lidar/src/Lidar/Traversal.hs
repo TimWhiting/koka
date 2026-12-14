@@ -64,11 +64,11 @@ keep = Visit pure pure
 
 visitS :: Visit f -> SVal -> f SVal
 visitS (Visit fs _) = fs
-visitS (Inspect f) = Const . f . scanVal
+visitS (Inspect f) = Const . f . (`VVal` RUnit)
 
 visitR :: Visit f -> RVal -> f RVal
 visitR (Visit _ fr) = fr
-visitR (Inspect f) = Const . f . rawVal
+visitR (Inspect f) = Const . f . VVal SUnit
 
 visitV :: Applicative f => Visit f -> VVal -> f VVal
 visitV (Visit fs fr) (VVal s r) = VVal <$> fs s <*> fr r
@@ -106,8 +106,8 @@ descendS fa fv v = case v of
 -- A mixed value has two immediate children. A single part exposes its own children.
 descendV :: Applicative f => (AVal -> f AVal) -> Visit f -> VVal -> f VVal
 descendV fa fv (VVal s r) = case (s,r) of
-  (SUnit,_) -> rawVal <$> descendR fv r
-  (_,RUnit) -> scanVal <$> descendS fa fv s
+  (SUnit,_) -> VVal SUnit <$> descendR fv r
+  (_,RUnit) -> (`VVal` RUnit) <$> descendS fa fv s
   _ -> VVal <$> visitS fv s <*> visitR fv r
 
 mapA :: (Path -> Path) -> (AVal -> AVal) -> Visit Identity -> AVal -> AVal
@@ -320,7 +320,7 @@ scrutVar expr
   = case expr of
       _ | Just (z,_) <- takesContents expr -> Just z
         | Just ds <- destructAOf expr -> Just (dsScrut ds)
-        | Just (Var z,_) <- destructVOf expr -> Just z
+        | Just (v,_) <- destructVOf expr -> varPath v
         | otherwise -> Nothing
 
 -- the type arguments and arguments of each jump to a join point; jumps are never inside
@@ -369,8 +369,8 @@ fvA val
 
 fvV :: VVal -> S.Set Path
 fvV val
-  = case val of
-      Var x -> S.singleton x
+  = case varPath val of
+      Just x -> S.singleton x
       _ -> getConst (descendV (Const . fvA) (Inspect fvV) val)
 
 fvE :: VExpr -> S.Set Path
@@ -414,8 +414,8 @@ holes :: VVal -> Int
 holes = getSum . holesV
   where
     holesV v = case v of
-                 VHole -> Sum 1
-                 VContext _ _ -> Sum 0
+                 VVal Hole RUnit -> Sum 1
+                 VVal (Context _ _) RUnit -> Sum 0
                  _ -> getConst (descendV (Const . holesA) (Inspect holesV) v)
     holesA a = case a of
                  Lam{} -> Sum 0
@@ -490,7 +490,7 @@ destructAOf expr
 
 -- Queries can forget the sort. Rebuilders receive the original operand type.
 destructVOf :: VExpr -> Maybe (VVal,[([Path],VExpr)])
-destructVOf = destructVWith (view whole) (view scanVal)
+destructVOf = destructVWith (view whole) (view (`VVal` RUnit))
   where view wrap ds = (wrap (dsScrut ds),dsAlts ds)
 
 destructVWith :: (Destructuring Val -> a) -> (Destructuring SVal -> a) -> VExpr -> Maybe a
@@ -643,8 +643,32 @@ nameHole :: Path
 nameHole = root (newHiddenName "hole")
 
 whole :: Val -> VVal
-whole (SV s) = scanVal s
-whole (RV r) = rawVal r
+whole (SV s) = VVal s RUnit
+whole (RV r) = VVal SUnit r
+
+-- Raw values contain no binders. Keep occurrences in operand order.
+rawVars :: RVal -> [Path]
+rawVars v = case v of
+  RVar x -> [x]
+  RInj _ _ w -> rawVars w
+  RTuple vs -> concatMap rawVars vs
+  RLit _ -> []
+  RUnit -> []
+
+varPath :: VVal -> Maybe Path
+varPath (VVal (SVar x) RUnit) = Just x
+varPath (VVal SUnit (RVar x)) = Just x
+varPath _ = Nothing
+
+tupleValues :: VVal -> Maybe [VVal]
+tupleValues (VVal (STuple vs) RUnit) = Just (map (`VVal` RUnit) vs)
+tupleValues (VVal SUnit (RTuple vs)) = Just (map (VVal SUnit) vs)
+tupleValues _ = Nothing
+
+injection :: Val -> Maybe Int
+injection (SV (SInj i _ _)) = Just i
+injection (RV (RInj i _ _)) = Just i
+injection _ = Nothing
 
 -- Inverse of whole for values of one sort. A bare unit defaults to scan.
 onePart :: VVal -> Maybe Val

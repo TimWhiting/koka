@@ -59,7 +59,7 @@ import Data.Monoid( All(..), Any(..) )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Types( Types(ftv), inst, isPtr )
-import Lidar.Traversal( Visit(..), descendA, descendV, descendAll, descendE, fvA, fvE, fvV, globalsE, globalsV
+import Lidar.Traversal( varPath, Visit(..), descendA, descendV, descendAll, descendE, fvA, fvE, fvV, globalsE, globalsV
                       , sameBlock, stepsFrom, within, visitV, descendS, descendR, owning, root, bindPaths, bindAt, valAt
                       , scanBind, bindVar, hasRaw )
 import Lidar.Ground( GroundBind(..), bindVals )
@@ -175,7 +175,7 @@ callThenDrops e
       _ -> Nothing
   where
     drops r rest = case rest of
-                     Ret (Var r') | r' == r -> Just []
+                     Ret v | varPath v == Just r -> Just []
                      Drop z e' -> (z:) <$> drops r e'
                      Deref (SVar z) y (Drop y' e') | y == y' -> (z:) <$> drops r e'
                      _ -> Nothing
@@ -191,13 +191,13 @@ closedV :: S.Set Path -> VVal -> Bool
 closedV bound v = cv v && null (tvarsV S.empty v)
   where
     cv val = case val of
-               Var x -> S.member x bound
-               Lit (LitFloat _) -> False
-               Lit (LitFloat32 _) -> False
-               VHole -> False
-               VContext _ _ -> False
-               VNoReuse _ _ -> False
-               VNull _ -> False
+               _ | Just x <- varPath val -> S.member x bound
+               VVal SUnit (RLit (LitFloat _)) -> False
+               VVal SUnit (RLit (LitFloat32 _)) -> False
+               VVal Hole RUnit -> False
+               VVal (Context _ _) RUnit -> False
+               VVal (NoReuse _ _) RUnit -> False
+               VVal (Null _) RUnit -> False
                _ -> getAll (getConst (descendV (Const . All . ca) (Inspect (All . cv)) val))
     ca a = case a of
              Lam{} -> fvA a `S.isSubsetOf` bound
@@ -231,12 +231,12 @@ reach gs = go S.empty
 allocates :: Grounds -> VVal -> Bool
 allocates gs val
   = case val of
-      Var x -> case M.lookup x gs of
+      _ | Just x <- varPath val -> case M.lookup x gs of
                  Just (_,GValue v,_) -> allocates gs v
                  Just (_,GCall{},_) -> True
                  Just (_,GGlob{},_) -> False
                  Nothing -> False
-      VPtr _ a -> allocatesA a
+      VVal (Ptr _ a) RUnit -> allocatesA a
       _ -> getAny (getConst (descendV (Const . Any . allocatesA) (Inspect (Any . allocates gs)) val))
   where
     allocatesA a = case a of
@@ -291,7 +291,7 @@ letBody env gs names x
   where
     arg m v = case (m,v) of
                 (Owned,_) -> expand gs names v
-                (Borrowed,Var y) | Just g <- M.lookup y names ->
+                (Borrowed,_) | Just y <- varPath v, Just g <- M.lookup y names ->
                   Just (if hasRaw v then VVal SUnit (RVar (root g)) else VVal (SVar (root g)) RUnit)
                 (Borrowed,_) | not (allocates gs v), Just v' <- expand gs names v, noPtr v' -> Just v'
                 (Unique,_) | not (allocates gs v), Just v' <- expand gs names v, S.null (fvV v') -> Just v'
@@ -301,7 +301,7 @@ letBody env gs names x
 noPtr :: VVal -> Bool
 noPtr val
   = case val of
-      VPtr _ _ -> False
+      VVal (Ptr _ _) RUnit -> False
       _ -> getAll (getConst (descendV (const (Const (All True))) (Inspect (All . noPtr)) val))
 
 -- The global of an extracted value with a body (from `expand`) and a type: an existing one with
@@ -357,7 +357,7 @@ extractOperands gs names body = (body',reverse ops)
                      , Just v' <- expand gs names v
                 -> state (\os -> (SVar (root (placeholder (length os))), (v,v',t) : os))
               _ -> descendS goA goV s
-      where v = scanVal s
+      where v = VVal s RUnit
     goA :: AVal -> State [(VVal,VVal,VType)] AVal
     goA a = case a of
               Lam ps r e -> Lam ps r <$> goE e
@@ -366,7 +366,7 @@ extractOperands gs names body = (body',reverse ops)
 
 operandType :: VVal -> Maybe VType
 operandType v = case v of
-                  VPtr t _ -> Just (scanV (SPtr t))
+                  VVal (Ptr t _) RUnit -> Just (VType (SPtr t) (RProd []))
                   _ -> Nothing
 
 -- The closed lets that stay: those that non-closed code still uses after the extraction of its
@@ -421,9 +421,8 @@ unfoldReuses env xs def
 -- the variables that a value consumes, with the captures of its closures
 consumed :: VVal -> [Path]
 consumed val
-  = case val of
-      Var x -> [x]
-      _ -> getConst (descendV (Const . consumedA) (Inspect consumed) val)
+  | Just x <- varPath val = [x]
+  | otherwise = getConst (descendV (Const . consumedA) (Inspect consumed) val)
   where
     consumedA a = case a of
                     Lam{} -> S.toList (fvA a)
@@ -433,9 +432,9 @@ consumed val
 placeholdersIn :: M.Map Name a -> VVal -> [Name]
 placeholdersIn ops = go
   where
-    go val = case val of
-               Var (Path p []) | M.member p ops -> [p]
-               _ -> getConst (descendV (Const . inA) (Inspect go) val)
+    go val
+      | Just (Path p []) <- varPath val, M.member p ops = [p]
+      | otherwise = getConst (descendV (Const . inA) (Inspect go) val)
     inA a = getConst (descendA (const (Const [])) (Const . inA) (Inspect go) a)
 
 type R = M (Env,Gamma) NameSupply

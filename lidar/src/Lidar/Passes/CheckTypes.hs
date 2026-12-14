@@ -16,7 +16,7 @@ import qualified Data.Set as S
 import Data.Functor.Const( Const(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( Visit(..), descendA, descendB, descendE, descendV, fvA, pathOf, scrutVar, paramPaths )
+import Lidar.Traversal( Visit(..), descendA, descendB, descendE, descendS, descendV, fvA, pathOf, scrutVar, paramPaths )
 import Lidar.Types( Types(..), Sort(..), sortOf, rawV )
 import Lidar.Pretty( ppr )
 import Lidar.Env( Env, envOf )
@@ -35,7 +35,7 @@ checkParts prog = S.toList (S.fromList (concatMap check (concatMap subtypes (pro
   where
     check t@(VType s r)
       = ["raw part without raw leaves: " ++ ppr t | r /= RProd [], rawV r /= VType (SProd []) r]
-     ++ ["scan sum of units: " ++ ppr t | SSum ts <- [s], all ((== Unit) . sortOf . scanV . snd) ts]
+     ++ ["scan sum of units: " ++ ppr t | SSum ts <- [s], all ((== Unit) . sortOf . (`VType` RProd []) . snd) ts]
 
 -- a type and the types in it, also under pointers and in function types
 subtypes :: VType -> [VType]
@@ -43,17 +43,17 @@ subtypes t
   = t : case t of
           VType s (RProd []) -> inS s
           VType (SProd []) r -> inR r
-          VType s r -> subtypes (scanV s) ++ subtypes (rawV r)
+          VType s r -> subtypes (VType s (RProd [])) ++ subtypes (rawV r)
   where
     inS s = case s of
       SPtr a -> inA a
-      SSum ts -> concatMap (subtypes . scanV . snd) ts
-      SProd fs -> concatMap (subtypes . scanV . snd) fs
-      SExists _ b -> subtypes (scanV b)
+      SSum ts -> concatMap (subtypes . (`VType` RProd []) . snd) ts
+      SProd fs -> concatMap (subtypes . (`VType` RProd []) . snd) fs
+      SExists _ b -> subtypes (VType b (RProd []))
       SReuse _ _ p -> maybe [] (\(Contents _ _ x) -> subtypes x) p
       SContext _ a b -> inA a ++ inA b
       SCell _ a -> inA a
-      SOrNull b -> subtypes (scanV b)
+      SOrNull b -> subtypes (VType b (RProd []))
       SWorld -> []
     inR r = case r of
       RSum ts -> concatMap (subtypes . rawV . snd) ts
@@ -75,7 +75,7 @@ programTypes :: Program -> [VType]
 programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (progDefs prog)
                     ++ concatMap (\d -> vars (tdefParams d) ++ body (tdefBody d)) (M.elems (progTypes prog))
   where
-    vars = map (scanV . SPtr . AVar)
+    vars = map ((`VType` RProd []) . SPtr . AVar)
     sig s = case s of
       SigFun vs ps _ r _ -> vars vs ++ (r : map snd ps)
       SigVal vs t -> vars vs ++ [t]
@@ -109,19 +109,25 @@ programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (pr
                      Jump _ ts _ -> concatMap at ts
                      Call _ ts _ -> concatMap at ts
                      LetCast _ b _ _ -> at b
-                     Gen vs _ -> map (scanV . SPtr . AVar) vs
-                     Unpack _ vs _ _ -> map (scanV . SPtr . AVar) vs
+                     Gen vs _ -> vars vs
+                     Unpack _ vs _ _ -> vars vs
                      _ -> []
-    vt v = here ++ getConst (descendV (Const . avTypes) (Inspect vt) v)
-      where here = case v of
-                     VTyApp _ ts -> concatMap at ts
-                     VContext a _ -> at a
-                     VPtr a _ -> at a
-                     Inj _ t _ -> [t]
-                     VNull t -> [scanV t]
-                     VPack t ts _ -> scanV t : concatMap at ts
-                     VNoReuse _ p -> maybe [] (\(Contents _ _ t) -> [t]) p
-                     _ -> []
+    vt (VVal s r) = scan s ++ raw r
+    scan v = here ++ getConst (descendS (Const . avTypes) (Visit (Const . scan) (Const . raw)) v)
+      where
+        here = case v of
+          TyApp _ ts -> concatMap at ts
+          Context a _ -> at a
+          Ptr a _ -> at a
+          SInj _ t _ -> [VType t (RProd [])]
+          Null t -> [VType t (RProd [])]
+          Pack t ts _ -> VType t (RProd []) : concatMap at ts
+          NoReuse _ p -> maybe [] (\(Contents _ _ t) -> [t]) p
+          _ -> []
+    raw v = case v of
+      RInj _ t w -> VType (SProd []) t : raw w
+      RTuple vs -> concatMap raw vs
+      _ -> []
     avTypes a = case a of
       Lam ps r e -> r : map (\(_,_,t) -> t) ps ++ et e
       Fold t w -> at t ++ avTypes w

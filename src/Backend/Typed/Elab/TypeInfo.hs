@@ -60,17 +60,17 @@ elabTypeC c nt tp
   = case tp of
       TSyn _ _ t     -> elabTypeC c nt t
       TVar tv | tvarStar tv -> Right (varV (tvarId tv))
-      TFun _ _ _     -> scanV . SPtr <$> elabFunTypeC c nt tp
+      TFun _ _ _     -> (`VType` RProd []) . SPtr <$> elabFunTypeC c nt tp
       TForall tvs rho | not (any tvarStar tvs) -> elabTypeC c nt rho
       TForall tvs rho -> do t <- elabTypeC c nt rho
                             case t of
                               _ | not (any (`elem` map tvarId tvs) (ftv t)) -> Right t
-                              VType (SPtr a) (RProd []) -> Right (scanV (SPtr (forallA (map tvarId (filter tvarStar tvs)) a)))
+                              VType (SPtr a) (RProd []) -> Right (VType (SPtr (forallA (map tvarId (filter tvarStar tvs)) a)) (RProd []))
                               _ -> Left ("quantification over a non-pointer type: " ++ show t)
       TCon tc        -> elabCon nt (typeconName tc) []
       TApp (TCon tc) args -> elabCon nt (typeconName tc) args
       TApp (TSyn _ _ t) args -> elabType nt (TApp t args)
-      TApp (TVar tv) args | tvarStar tv -> scanV . SPtr . AApp (tvarId tv) <$> elabArgsK nt (fst (extractKindFun (typevarKind tv))) args
+      TApp (TVar tv) args | tvarStar tv -> (`VType` RProd []) . SPtr . AApp (tvarId tv) <$> elabArgsK nt (fst (extractKindFun (typevarKind tv))) args
       _              -> Left ("unsupported type: " ++ show tp)
 
 -- an argument of a higher kind: a type constructor, possibly partially applied
@@ -100,7 +100,7 @@ elabFunTypeC c nt tp
       TForall tvs rho -> forallA (map tvarId (filter tvarStar tvs)) <$> elabFunTypeC c nt rho
       TFun pars eff res -> let token = c == Uniform || needsToken eff
                                mayNull = c == Uniform || isMonEffect eff
-                           in AFun <$> ((++ [(Owned,scanV SWorld) | token]) <$> mapM (\(_,t) -> (,) Owned <$> elabTypeC c nt t) pars)
+                           in AFun <$> ((++ [(Owned,VType SWorld (RProd [])) | token]) <$> mapM (\(_,t) -> (,) Owned <$> elabTypeC c nt t) pars)
                                    <*> ((if token then withToken else id) . (if mayNull then orNull else id) <$> elabTypeC c nt res)
       _ -> do t <- elabTypeC c nt tp
               case t of
@@ -131,16 +131,16 @@ dataInfoOf nt name
 
 elabCon :: Newtypes -> Name -> [Type] -> Tr VType
 elabCon nt name [a,b] | name == nameTpCCtxx
-  = scanV <$> (SContext MaybeEmpty <$> elabArg nt kindStar a <*> elabArg nt kindStar b)
+  = (`VType` RProd []) <$> (SContext MaybeEmpty <$> elabArg nt kindStar a <*> elabArg nt kindStar b)
 elabCon _ name [] | name == nameTpAny
-  = Right (scanV (SPtr AAny))
+  = Right (VType (SPtr AAny) (RProd []))
 elabCon _ name [] | Just p <- primType name
-  = Right (scanV (SPtr (APrim p)))
+  = Right (VType (SPtr (APrim p)) (RProd []))
 elabCon nt name args
   = do info  <- dataInfoOf nt name
        vargs <- elabArgs nt (dataInfoParams info) args
        if isValueInfo info then valueBody nt info vargs
-                           else Right (scanV (SPtr (ACon (toLidar name) vargs)))
+                           else Right (VType (SPtr (ACon (toLidar name) vargs)) (RProd []))
 
 -- the datatypes that are builtin IR types
 primType :: Name -> Maybe Prim

@@ -24,7 +24,7 @@ import Lidar.Types( Sort(..), sortOf, scanPart, rawPart, rawV, viewSum, widthBit
 
 -- The leaves of a type in source order, with all scan leaves before the raw leaves.
 leaves :: VType -> [VType]
-leaves t = map scanV (scanLeaves (scanPart t)) ++ map rawV (rawLeaves (rawPart t))
+leaves t = map (`VType` RProd []) (scanLeaves (scanPart t)) ++ map rawV (rawLeaves (rawPart t))
   where
     scanLeaves s = case s of
       SProd fs -> concatMap (scanLeaves . snd) fs
@@ -89,9 +89,9 @@ shapeIsHeap _ = Nothing
 layout :: VType -> CT
 layout t
   = case t of
-      VType (SExists _ b) (RProd []) -> layout (scanV b)
-      VType (SOrNull b) (RProd []) -> layout (scanV b)
-      VType (SSum ts) (RProd []) -> CSum BoxedTag (map (altLayout . scanV . snd) ts)
+      VType (SExists _ b) (RProd []) -> layout (VType b (RProd []))
+      VType (SOrNull b) (RProd []) -> layout (VType b (RProd []))
+      VType (SSum ts) (RProd []) -> CSum BoxedTag (map (altLayout . (`VType` RProd []) . snd) ts)
       VType (SProd []) (RSum ts) | isEnum t -> CEnum (enumSize (length ts))
                                  | otherwise -> CSum (RawTag (enumSize (length ts))) (map (altLayout . rawV . snd) ts)
       VType (SProd []) (RRaw r) -> CPrim r

@@ -11,7 +11,7 @@
 module Lidar.Build where
 
 import Lidar.Syntax
-import Lidar.Traversal( child, bindAt )
+import Lidar.Traversal( varPath, whole, child, bindAt )
 import Lidar.Types( Sort(..), Types(alphaEq), partFields, rawPart, scanPart, sortOf, withToken, rawOnly, viewRaw
                   , sortedProd )
 
@@ -125,12 +125,12 @@ mixedInj alts i (VVal s r) = VVal scan raw
 
 -- The product of fields in source order, split as in Types.prodFields.
 packFields :: [(Field,VType)] -> [VVal] -> VVal
-packFields _ [] = UnitV
+packFields _ [] = VVal SUnit RUnit
 packFields _ [v] = v
 packFields fs vs
   = case sortedProd fs of
-      Just t | rawOnly t -> rawVal (RTuple (map rawField fields))
-      Just _ -> scanVal (STuple [s | VVal s _ <- vs])
+      Just t | rawOnly t -> VVal SUnit (RTuple (map rawField fields))
+      Just _ -> VVal (STuple [s | VVal s _ <- vs]) RUnit
       Nothing -> VVal (prodScan [s | (VVal s _,_) <- partFields Scan fields])
                       (prodRaw [r | (VVal _ r,_) <- partFields Raw fields])
   where
@@ -143,8 +143,8 @@ packFields fs vs
 -- Project the fields of a product that is not already a tuple.
 projectFields :: Monad m => (String -> m Path) -> [Field] -> Val -> m (K,[Path])
 projectFields fresh fs v
-  = do let field (i,f) = case v of
-                           PartVar z -> return (child z (SField i f))
+  = do let field (i,f) = case varPath (whole v) of
+                           Just z -> return (child z (SField i f))
                            _ -> fresh "field"
        xs <- mapM field (zip [0..] fs)
        return (compose (zipWith (Proj v) [0..] xs), xs)
@@ -153,8 +153,8 @@ projectFields fresh fs v
 padFields :: [VType] -> [VVal] -> [VVal]
 padFields fields vs = vs ++ map zero (drop (length vs) fields)
   where
-    zero (VType (SProd []) (RRaw RFloat64)) = Lit (LitFloat 0)
-    zero _ = Lit (LitChar '\0')
+    zero (VType (SProd []) (RRaw RFloat64)) = VVal SUnit (RLit (LitFloat 0))
+    zero _ = VVal SUnit (RLit (LitChar '\0'))
 
 -- Integers that every runtime holds in an `int*` without an allocation (on 32-bit platforms
 -- too).

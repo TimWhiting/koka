@@ -147,7 +147,7 @@ takeToken
 takeTokenIf :: Bool -> E (K,[VVal])
 takeTokenIf False = return (id,[])
 takeTokenIf True = do (k,v) <- takeToken
-                      return (k,[scanVal v])
+                      return (k,[VVal v RUnit])
 
 -- an elaboration with the current token `k`, after which the token is what it was before;
 -- without one, the current token stays in scope (`stOuter`)

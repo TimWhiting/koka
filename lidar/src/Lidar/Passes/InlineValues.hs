@@ -41,7 +41,7 @@ import Data.Functor.Identity( runIdentity )
 import Data.Maybe( fromMaybe )
 import Lidar.Syntax
 import Lidar.Types( posField )
-import Lidar.Traversal( Visit(..), bindersE, descendA, descendAll, descendE, fvV, lamsV, visitVal, child, scrutVar
+import Lidar.Traversal( varPath, tupleValues, injection, Visit(..), bindersE, descendA, descendAll, descendE, fvV, lamsV, visitVal, child, scrutVar
                       , subexprs, visitV, descendS, descendR, root, bindTys, bindParts, whole )
 import Lidar.Passes.Common( mapAll, belowAny, borrowedOf, letGlobs, defGamma, descendTyped, defScope, perBody, Replacement(..), Subst, replacementFree, substEIn, substVars, substVType, trivialTy, valueAt )
 import Lidar.Env( Env, envOf, M, ask, evalM, liftE, local )
@@ -127,15 +127,15 @@ resolved vals x = case known vals x of
                     _ -> x
 
 structural :: VVal -> Bool
-structural v
-  = case v of
-      Var _ -> True
-      Pair s r -> structural s && structural r
-      Tuple ws -> all structural ws
-      Inj _ _ w -> structural w
-      UnitV -> True
-      Lit _ -> True
-      Small _ -> True
+structural (VVal s _) = scan s
+  where
+    -- All raw values are structural.
+    scan v = case v of
+      SVar _ -> True
+      STuple ws -> all scan ws
+      SInj _ _ w -> scan w
+      SUnit -> True
+      SLit _ -> True
       _ -> False
 
 valuesE :: VExpr -> (M.Map Path (Ty,Val),S.Set Path,S.Set Path,S.Set Path)
@@ -202,8 +202,12 @@ inlineE :: Values -> VExpr -> VExpr
 inlineE vals expr
   = case expr of
       Let x _ (Ret v) e | structural v, all ((`M.member` vals) . fst) (bindParts x v) -> inlineE vals e
-      Proj (PartVar z) _ _ e | Just (Replace v) <- known vals z, Tuple{} <- whole v -> inlineE vals e
-      CaseV (PartVar z) alts | Just (Replace v) <- known vals z, Inj i _ _ <- whole v, (e:_) <- [e | (j,_,e) <- alts, j == i] -> inlineE vals e
+      Proj p _ _ e
+        | Just z <- varPath (whole p), Just (Replace v) <- known vals z
+        , Just _ <- tupleValues (whole v) -> inlineE vals e
+      CaseV p alts
+        | Just z <- varPath (whole p), Just (Replace v) <- known vals z
+        , Just i <- injection v, (e:_) <- [e | (j,_,e) <- alts, j == i] -> inlineE vals e
       _ -> mapAll (\_ -> inlineE vals) expr
 
 -- The enum facts are local to a branch, unlike the structural lets above.
@@ -215,7 +219,7 @@ reuseE expr
   = do (env,g,facts) <- ask
        let under g' = local (const (env,g',facts)) . reuseE
        case expr of
-         CaseV (PartVar z) alts | Right (R r) <- inferVar g z, enumType r
+         CaseV p alts | Just z <- varPath (whole p), Right (R r) <- inferVar g z, enumType r
            -> CaseV (RV (RVar z)) <$> sequence [(,,) i x <$> local (const (env,M.insert x (S (SProd [])) g,M.insert z (RInj i r RUnit) facts)) (reuseE e)
                                            | (i,x,e) <- alts]
          _ -> descendTyped env g reuseV under expr
@@ -235,7 +239,7 @@ reuseA val
                       t <- liftE (inferVar g r)
                       return (BoxAt r (case t of
                         S (SReuse _ _ (Just (Contents _ (Just (VVal SUnit old)) _)))
-                          | VVal SUnit new <- v' -> rawVal (restore g facts old new)
+                          | VVal SUnit new <- v' -> VVal SUnit (restore g facts old new)
                         _ -> v'))
       Lam ps r e -> Lam ps r <$> local (\(env,g,_) -> (env,lamGamma ps e g,M.empty)) (reuseE e)
       _ -> descendA pure reuseA reuseV val

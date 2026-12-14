@@ -19,7 +19,6 @@
   is left as it is, with a message: for example, without the definition of an imported datatype
   its body is unknown, and so are the types of the binders of an `[unfold]` of its values.
 -}
-{-# LANGUAGE PatternSynonyms #-}
 module Lidar.Annotate( annotateProgram ) where
 
 import qualified Data.Map as M
@@ -116,9 +115,9 @@ annE c expr w
                         Just (tvs,ps) | length tvs == length ts && length ps == length vs
                           -> Jump j ts <$> zipWithM (checkV c) vs (map (inst tvs ts) ps)
                         _ -> unknown ("jump to an unknown join point " ++ show j) () >> (Jump j ts <$> mapM (synthOrKeep c) vs)
-      CaseLit v alts def -> CaseLit <$> keep (rawVal v) v (synthRaw c v) <*> mapM (\(l,e) -> (,) l <$> annE c e w) alts <*> annE c def w
+      CaseLit v alts def -> CaseLit <$> keep (VVal SUnit v) v (synthRaw c v) <*> mapM (\(l,e) -> (,) l <$> annE c e w) alts <*> annE c def w
       Gen tvs e -> case w of
-                     VType (SPtr (AForall bs a)) (RProd []) | length bs == length tvs -> Gen tvs <$> annE c e (scanV (SPtr (inst bs (map AVar tvs) a)))
+                     VType (SPtr (AForall bs a)) (RProd []) | length bs == length tvs -> Gen tvs <$> annE c e (VType (SPtr (inst bs (map AVar tvs) a)) (RProd []))
                      _ -> unknown ("generalization at " ++ ppr w) expr
       Drop x e -> Drop x <$> annE c e w
       Free r e -> Free r <$> annE c e w
@@ -145,7 +144,7 @@ annE c expr w
                            JoinRec t' ds' <$> annE c' e w
       Plug k v -> case synthS c k of
                     Just (VType (SContext _ _ b) (RProd []), mk) -> Plug <$> mk <*> checkS c v (SPtr b)
-                    _ -> unknown ("plugging " ++ ppr (scanVal k) ++ " of an unknown type") () >> (Plug k <$> synthOrKeepS c v)
+                    _ -> unknown ("plugging " ++ ppr (VVal k RUnit) ++ " of an unknown type") () >> (Plug k <$> synthOrKeepS c v)
       Append k d -> case (synthS c k, synthS c d, w) of
                       (Just (VType (SContext _ _ b) (RProd []), mk), _, VType (SContext f _ t) (RProd [])) -> Append <$> mk <*> checkS c d (SContext f b t)
                       (_, Just (VType (SContext f b _) (RProd []), md), VType (SContext _ a _) (RProd [])) -> Append <$> checkS c k (SContext f a b) <*> md
@@ -154,7 +153,7 @@ annE c expr w
       Memoize k d i v -> case synthS c k of
                            Just (tk, mk) | Just a <- target tk, Right (l,s) <- lazySides env a, Just (ABox t) <- lookup i (case d of { Whnf -> s; Delay -> l })
                              -> Memoize <$> mk <*> pure d <*> pure i <*> checkV c v t
-                           _ -> unknown ("memoizing into " ++ ppr (scanVal k) ++ " of an unknown type") expr
+                           _ -> unknown ("memoizing into " ++ ppr (VVal k RUnit) ++ " of an unknown type") expr
       -- destructurings, handled above
       _ -> return expr
   where
@@ -188,7 +187,7 @@ annAlts c expr mt alts w
 -- a value checked against the type that its position expects
 checkV :: Ctx -> VVal -> VType -> An VVal
 -- An injection of units can first acquire its raw sort from the expected type.
-checkV _ v (VType (SProd []) t) | t /= RProd [], Just r <- parsedRaw v = rawVal <$> checkR r t
+checkV _ v (VType (SProd []) t) | t /= RProd [], Just r <- parsedRaw v = VVal SUnit <$> checkR r t
 checkV c (VVal s r) (VType a b) = VVal <$> checkS c s a <*> checkR r b
 
 checkS :: Ctx -> SVal -> SType -> An SVal
@@ -202,17 +201,17 @@ checkS c val t
       (Some v, SOrNull s) -> Some <$> checkS c v s
       (Null _, SOrNull s) -> return (Null s)
       (NoReuse n p, _) -> NoReuse n <$> traverse (annContents c) p
-      _ | not (annotated (scanVal val)) -> return val
+      _ | not (annotated (VVal val RUnit)) -> return val
         | Just (_,mv) <- synthS c val -> mv
-        | otherwise -> unknown ("cannot annotate " ++ ppr (scanVal val) ++ " at " ++ ppr (scanV t)) val
+        | otherwise -> unknown ("cannot annotate " ++ ppr (VVal val RUnit) ++ " at " ++ ppr (VType t (RProd []))) val
 
 checkR :: RVal -> RType -> An RVal
 checkR val t
   = case (val,t) of
       (RInj i _ v, RSum ts) | 0 <= i, i < length ts -> RInj i t <$> checkR v (snd (ts !! i))
       (RTuple vs, RProd fs) | length vs == length fs -> RTuple <$> zipWithM checkR vs (map snd fs)
-      _ | not (annotated (rawVal val)) -> return val
-        | otherwise -> unknown ("cannot annotate " ++ ppr (rawVal val) ++ " at " ++ ppr (rawV t)) val
+      _ | not (annotated (VVal SUnit val)) -> return val
+        | otherwise -> unknown ("cannot annotate " ++ ppr (VVal SUnit val) ++ " at " ++ ppr (rawV t)) val
 
 -- the type of a value where nothing is expected, if it follows from the value, and the value
 -- annotated
@@ -226,9 +225,9 @@ synthRaw c r = do t <- synthR c r
 
 synthV :: Ctx -> VVal -> Maybe (VType, An VVal)
 synthV c (VVal s RUnit) = do (t,ms) <- synthS c s
-                             Just (t, scanVal <$> ms)
+                             Just (t, (`VVal` RUnit) <$> ms)
 synthV c (VVal SUnit r) = do t <- synthR c r
-                             Just (t, return (rawVal r))
+                             Just (t, return (VVal SUnit r))
 synthV c (VVal s r) = do (a,ms) <- synthS c s
                          b <- synthR c r
                          t <- either (const Nothing) Just (pairType a b)
@@ -251,20 +250,20 @@ synthS c val
       SUnit -> done (VType (SProd []) (RProd []))
       SLit _ -> done vtInt
       Hole -> M.lookup nameHole (ctxGamma c) >>= varType >>= done
-      NoReuse n p -> Just (scanV (SReuse MaybeEmpty n p), NoReuse n <$> traverse (annContents c) p)
+      NoReuse n p -> Just (VType (SReuse MaybeEmpty n p) (RProd []), NoReuse n <$> traverse (annContents c) p)
       STuple vs -> do rs <- mapM (synthS c) vs
                       t <- sortedProd (zip (map posField [0..]) (map fst rs))
                       Just (t, STuple <$> mapM snd rs)
       Ptr _ a -> do (t,ma) <- synthA c a
-                    Just (scanV (SPtr t), Ptr t <$> ma)
+                    Just (VType (SPtr t) (RProd []), Ptr t <$> ma)
       TyApp v ts -> do
                       (VType (SPtr (AForall bs a)) (RProd []),mv) <- synthS c v
                       if length bs == length ts
-                        then Just (scanV (SPtr (inst bs ts a)), (`TyApp` ts) <$> mv)
+                        then Just (VType (SPtr (inst bs ts a)) (RProd []), (`TyApp` ts) <$> mv)
                         else Nothing
       Some v -> do (t,mv) <- synthS c v
                    Just (orNull t, Some <$> mv)
-      Up v -> Just (scanV (SPtr atAny), Up <$> synthOrKeepS c v)
+      Up v -> Just (VType (SPtr atAny) (RProd []), Up <$> synthOrKeepS c v)
       Null{} -> Nothing
       SInj{} -> Nothing
       Pack{} -> Nothing
@@ -277,7 +276,7 @@ synthOrKeep :: Ctx -> VVal -> An VVal
 synthOrKeep c v = keep v v (synthV c v)
 
 synthOrKeepS :: Ctx -> SVal -> An SVal
-synthOrKeepS c v = keep (scanVal v) v (synthS c v)
+synthOrKeepS c v = keep (VVal v RUnit) v (synthS c v)
 
 keep :: VVal -> a -> Maybe (VType, An a) -> An a
 keep _ _ (Just (_,mv)) = mv
@@ -288,11 +287,12 @@ keep v x Nothing | annotated v = unknown ("cannot annotate " ++ ppr v) x
 annotated :: VVal -> Bool
 annotated val
   = case val of
-      Inj{} -> True
-      VPtr{} -> True
-      VPack{} -> True
-      VContext{} -> True
-      VNull{} -> True
+      VVal SInj{} RUnit -> True
+      VVal SUnit RInj{} -> True
+      VVal Ptr{} RUnit -> True
+      VVal Pack{} RUnit -> True
+      VVal Context{} RUnit -> True
+      VVal Null{} RUnit -> True
       _ -> getAny (getConst (descendV (const (Const (Any True))) (Inspect (Any . annotated)) val))
 
 checkA :: Ctx -> AVal -> AType -> An AVal

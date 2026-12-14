@@ -11,7 +11,7 @@
 module Backend.Typed.CGen.ReuseSlots( keptLeaves ) where
 
 import Lidar.Syntax
-import Lidar.Traversal( child, fieldsAt, valAt )
+import Lidar.Traversal( varPath, tupleValues, child, fieldsAt, valAt )
 import Lidar.Types( collapse, viewProd )
 import Lidar.Layout( layout, leaves, scanOf )
 import Backend.Typed.CGen.Layout( leafSlots )
@@ -39,8 +39,8 @@ keptLeaves rt t v
 leafValues :: VType -> VVal -> [(VVal,Int)]
 leafValues t v
   = case (t,v) of
-      (_, Tuple ws) | Just fs <- viewProd t -> concat (zipWith leafValues (map snd fs) ws)
-      (_, Var x) | Just _ <- viewProd t -> concat [leafValues s (valAt s y) | (y,_,s) <- fieldsAt x t]
-      (VType (SExists _ s) (RProd []), VPack _ _ w) -> leafValues (scanV s) (scanVal w)
-      (VType (SExists _ s) (RProd []), Var x) -> leafValues (scanV s) (VVal (SVar (child x SPack)) RUnit)
+      _ | Just ws <- tupleValues v, Just fs <- viewProd t -> concat (zipWith leafValues (map snd fs) ws)
+      _ | Just x <- varPath v, Just _ <- viewProd t -> concat [leafValues s (valAt s y) | (y,_,s) <- fieldsAt x t]
+      (VType (SExists _ s) (RProd []), VVal (Pack _ _ w) RUnit) -> leafValues (VType s (RProd [])) (VVal w RUnit)
+      (VType (SExists _ s) (RProd []), _) | Just x <- varPath v -> leafValues (VType s (RProd [])) (VVal (SVar (child x SPack)) RUnit)
       _ -> [(collapse v,i) | i <- [0 .. length (leaves t) - 1]]

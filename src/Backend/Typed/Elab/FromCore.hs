@@ -31,7 +31,7 @@ import Lidar.Syntax
 import Backend.Typed.LidarName( toLidar )
 import qualified Lidar.Name as L
 import Lidar.Build( K, compose, padFields, packFields, bindToken, retToken, intLit, stringLit )
-import Lidar.Traversal( child, bindAt, valAt, scanBind, bindVal, onePart )
+import Lidar.Traversal( varPath, whole, tupleValues, child, bindAt, valAt, scanBind, bindVal, onePart )
 import Backend.Typed.Elab.Types( typeDefs )
 import Backend.Typed.Elab.TypeInfo
 import Lidar.Types
@@ -130,7 +130,7 @@ elabFunDef inl def pars body
 tokenBinder :: [(Mode,VType)] -> E ([(Bind,Mode,VType)],Maybe Path)
 tokenBinder ps
   | snd (tokenParam ps) = do k <- fresh "k"
-                             return ([(scanBind k,Owned,scanV SWorld)], Just k)
+                             return ([(scanBind k,Owned,VType SWorld (RProd []))], Just k)
   | otherwise = return ([], Nothing)
 
 elabValDef :: C.Def -> E (Def,Sig)
@@ -210,7 +210,7 @@ funTypeOf nt isExt n tp = adjust <$> elabFunType nt tp
   where
     adjust a = case a of
                  AForall tvs b -> AForall tvs (adjust b)
-                 AFun ps r -> let (ps',r') = if isFlagTest n && not (snd (tokenParam ps)) then (ps ++ [(Owned,scanV SWorld)], withToken r) else (ps,r)
+                 AFun ps r -> let (ps',r') = if isFlagTest n && not (snd (tokenParam ps)) then (ps ++ [(Owned,VType SWorld (RProd []))], withToken r) else (ps,r)
                               in AFun [(m, if i `elem` nullParams n then orNull t else t) | (i,(m,t)) <- zip [0 :: Int ..] ps']
                                       (if isExt && n `notElem` yieldPrims then noNull r' else r')
                  _ -> a
@@ -318,7 +318,7 @@ elabJoin expr
 -- (and its jumps pass it). The binder and the token in the body of a join point.
 joinToken :: E ([(Bind,Mode,VType)],Maybe Path)
 joinToken = do r <- result
-               if isJust (unToken r) then tokenBinder [(Owned,scanV SWorld)] else return ([],Nothing)
+               if isJust (unToken r) then tokenBinder [(Owned,VType SWorld (RProd []))] else return ([],Nothing)
 
 -- a value of type `t` at the type `result`, with the current token if that is token-threaded
 retAt :: VType -> VVal -> E VExpr
@@ -554,7 +554,7 @@ elabGen tvs e tp
        case target of
          VType (SPtr (AForall tvs' a)) (RProd [])
            -> do let a' = inst tvs (map AVar tvs') a
-                 Gen tvs' <$> withTVars tvs' (tokenIn Nothing (elabExprAt (scanV (SPtr a')) e))
+                 Gen tvs' <$> withTVars tvs' (tokenIn Nothing (elabExprAt (VType (SPtr a') (RProd [])) e))
          _ -> failE ("type abstraction at the monomorphic type " ++ ppr target)
 
 isConApp :: C.Expr -> Bool
@@ -577,7 +577,7 @@ elabApp f args resTp
   | isPrim nameCCtxEmpty f
   = do t <- vt resTp
        b <- holeType t
-       retAt t (VContext b Hole)
+       retAt t (VVal (Context b Hole) RUnit)
   | isPrim nameCCtxCreate f, [res,addr] <- args
   = elabCtx Nothing res addr resTp >>= atResult resTp
   | isPrim nameCCtxExtend f, [acc,res,addr] <- args
@@ -591,7 +591,7 @@ elabApp f args resTp
            plug [c,VVal v RUnit] = do (k,c') <- ctxCopy shared t c
                                       return (k (Plug c' v))
            plug _ = failE "expected a context and a pointer for plugging"
-       callWith coerceExpr plug [t, scanV (SPtr b)] (scanV (SPtr a)) args
+       callWith coerceExpr plug [t, VType (SPtr b) (RProd [])] (VType (SPtr a) (RProd [])) args
   | isPrim nameCCtxCompose f
   = do t <- vt resTp
        ts@[tc,td] <- mapM (vt . typeOf) args
@@ -805,7 +805,7 @@ splitForall tp
 elabValAt :: VType -> C.Expr -> E (K,VVal)
 elabValAt expect@(VType (SPtr a@(AFun qs _)) (RProd [])) (C.Lam pars _ body) | length (fst (tokenParam qs)) == length pars
   = do (k,lam) <- captureFields body (elabLam expect pars body)
-       return (k, VPtr a lam)
+       return (k, VVal (Ptr a lam) RUnit)
 elabValAt expect expr
   = do (k1,v,t) <- elabValT expr
        (k2,v') <- coerce t expect v
@@ -841,11 +841,11 @@ elabValOf expr
   = case expr of
       C.Var (TName x tp) _ | x == nameUnreachable -> Just (unreachable Nothing tp)
       _ | Just msg <- impossibleMessage expr -> Just (unreachable (Just msg) (typeOf expr))
-      C.App f [] | isPrim nameCCtxHoleCreate f -> Just (return (id, VHole))
+      C.App f [] | isPrim nameCCtxHoleCreate f -> Just (return (id, VVal Hole RUnit))
       C.Var (TName x tp) info -> Just (elabVar x tp info [])
       C.TypeApp (C.Var (TName x tp) info) tys -> Just (elabVar x tp info tys)
       C.Lit lit -> Just (return (id, elabLit lit))
-      _ | Just l <- rawLiteral expr -> Just (return (id, Lit l))
+      _ | Just l <- rawLiteral expr -> Just (return (id, VVal SUnit (RLit l)))
       _ | isConApp expr -> Just $ case expandSyn (typeOf expr) of
                                     TFun pars eff _ -> etaCon expr pars eff
                                     TForall tvs _ -> generalize [typevarId tv | tv <- tvs, tvarStar tv] (elabCon expr []) (typeOf expr)
@@ -929,7 +929,7 @@ lamParam (p,(m,q))
                  return ((y,m,q), k . Let (bindAt t (rootOf (getName p))) t (Ret v))
 
 stripForallV :: VType -> VType
-stripForallV (VType (SPtr (AForall _ a)) (RProd [])) = scanV (SPtr a)
+stripForallV (VType (SPtr (AForall _ a)) (RProd [])) = VType (SPtr a) (RProd [])
 stripForallV t = t
 
 -- the conversion of an integer literal to a raw type, in its range, is a raw literal
@@ -951,8 +951,8 @@ elabLit :: C.Lit -> VVal
 elabLit lit
   = case lit of
       C.LitInt i    -> intLit i
-      C.LitFloat d  -> Lit (LitFloat d)
-      C.LitChar c   -> Lit (LitChar c)
+      C.LitFloat d  -> VVal SUnit (RLit (LitFloat d))
+      C.LitChar c   -> VVal SUnit (RLit (LitChar c))
       C.LitString s -> stringLit s
 
 -- a literal of a raw type, as a pattern of `CaseLit`
@@ -986,9 +986,9 @@ elabNamed e x tp info tys
                  case sig of
                    SigFun tvs ps _ r _ -> do (tysD,params,res) <- instFun x sig tp tys
                                              let a = AFun [(Owned,p) | (_,p) <- params] res
-                                             f <- if any ((/= Owned) . fst) ps then VPtr a <$> etaOwned x tysD params res
+                                             f <- if any ((/= Owned) . fst) ps then (`VVal` RUnit) . Ptr a <$> etaOwned x tysD params res
                                                                                else return (tapp (Ptr (forallA tvs (AFun ps r)) (Fun (toLidar x))) tysD)
-                                             coerceInst (scanV (SPtr a)) expect f
+                                             coerceInst (VType (SPtr a) (RProd [])) expect f
                    SigVal _ _     -> do (tysD,t) <- instVal x sig tp tys
                                         (y,yv) <- freshAt "g" t
                                         (k,w) <- coerceInst t expect yv
@@ -1010,8 +1010,8 @@ instValue v _ [] _ = return (id,v)
 instValue (VVal v RUnit) tp tys' expect
   = do a <- ptrType tp
        case a of
-         AForall tvs b -> coerceInst (scanV (SPtr (inst tvs tys' b))) expect (VTyApp v tys')
-         _             -> coerceInst (scanV (SPtr a)) expect (scanVal v)
+         AForall tvs b -> coerceInst (VType (SPtr (inst tvs tys' b)) (RProd [])) expect (VVal (TyApp v tys') RUnit)
+         _             -> coerceInst (VType (SPtr a) (RProd [])) expect (VVal v RUnit)
 instValue _ _ _ _ = failE "expected a scan value at type application"
 
 ptrType :: Type -> E AType
@@ -1058,7 +1058,7 @@ elabOpenCon info vargs cname scheme args
   = do recordOpenSig info cname scheme
        fields <- schemeFields vargs scheme
        (ks,vs) <- unzip <$> mapM (\(t,arg) -> elabValAt t arg) (zip fields args)
-       return (compose ks, VPtr (ACon (toLidar (dataInfoName info)) vargs) (OpenCon (toLidar cname) vargs vs))
+       return (compose ks, VVal (Ptr (ACon (toLidar (dataInfoName info)) vargs) (OpenCon (toLidar cname) vargs vs)) RUnit)
 
 recordOpenSig :: DataInfo -> Name -> Type -> E ()
 recordOpenSig info cname scheme
@@ -1124,7 +1124,7 @@ elabCtx mbAcc res addr resTp
        b <- holeType t
        case mbAcc of
          Nothing -> do (k1,VVal v RUnit) <- elabVal res
-                       return (k1 (Ret (VContext b v)))
+                       return (k1 (Ret (VVal (Context b v) RUnit)))
          Just (linear,acc)
            -> do (k0,c) <- elabVal acc
                  (k1,VVal v RUnit) <- elabVal res
@@ -1139,7 +1139,7 @@ callGlobal g tys params vs
   = do (ks,args) <- unzip <$> sequence [argument m t v | ((m,t),v) <- zip params vs]
        return (compose ks (Call (toLidar g) tys args))
   where
-    argument Unique t v = fmap scanVal <$> ctxCopy True t v
+    argument Unique t v = fmap (`VVal` RUnit) <$> ctxCopy True t v
     argument _ _ v = return (id,v)
 
 -- Copy a shared context before using it as a unique operand.
@@ -1219,8 +1219,8 @@ elabLitCase tl t v brs
                      maybe (failE ("no signature for " ++ show eq)) return (M.lookup eq (envSigs e))
            recordSig eq sig
            tbool <- vt typeBool
-           (bind,s) <- case v of
-                         Var _ -> return (id, v)
+           (bind,s) <- case varPath v of
+                         Just _ -> return (id, v)
                          _ -> do (s,sv) <- freshAt "s" t
                                  return (Let s t (Ret v), sv)
            let test (l,b) rest
@@ -1411,13 +1411,13 @@ subBinder _              = Nothing
 -- of a variable is its path, which names the field (`Traversal.projStep`).
 destructure :: [(Maybe TName,Field,VType)] -> Either VVal [VVal] -> E [(Name,(K,VVal),Maybe VType)]
 destructure [(x,_,s)] (Left v) = bindField x s (id,v)
-destructure fields (Left (Tuple vs)) = destructure fields (Right vs)
+destructure fields (Left v) | Just vs <- tupleValues v = destructure fields (Right vs)
 destructure fields (Right vs)
   = concat <$> sequence [bindField x s (id,v) | ((x,_,s),v) <- zip fields vs]
 destructure fields (Left v)
   | Just p <- onePart v
-  = concat <$> sequence [do y <- case p of
-                                   PartVar z -> return (child z (SField i f))
+  = concat <$> sequence [do y <- case varPath (whole p) of
+                                   Just z -> return (child z (SField i f))
                                    _     -> fresh "field"
                             bindField x s (Proj p i y,valAt s y)
                         | (i,(x,f,s)) <- zip [0..] fields]

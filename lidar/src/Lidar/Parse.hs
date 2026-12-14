@@ -37,7 +37,7 @@ import Lidar.Elab.Representation( viewMixedSum )
 import Lidar.Syntax
 import Lidar.Build( intLit, constVal )
 import Lidar.Pretty( ppr, reserved )
-import Lidar.Traversal( child, restStep, root, hasRaw )
+import Lidar.Traversal( varPath, child, restStep, root, hasRaw )
 import Lidar.Types( pairType, orNull, rawV, sortedProd, sortedSum, existsV, prodLabels, rawName, allRaws, tagCon
                   , posField, allPasses )
 
@@ -49,7 +49,7 @@ unknownS :: SType
 unknownS = SPtr unknownA
 
 unknownV :: VType
-unknownV = scanV unknownS
+unknownV = VType unknownS (RProd [])
 
 --------------------------------------------------------------------------
 -- Tokens
@@ -258,7 +258,7 @@ constantP = tokenP (\t -> case t of
 -- a literal value: an immediate, or a pointer to a constant, printed as the bare constant
 -- (`Pretty.prettyVal`)
 litValP :: P VVal
-litValP = (intLit <$> tokenP (\t -> case t of { TInt i -> Just i; _ -> Nothing })) <|> try (Lit <$> litP) <|> (constVal <$> constantP)
+litValP = (intLit <$> tokenP (\t -> case t of { TInt i -> Just i; _ -> Nothing })) <|> try (VVal SUnit . RLit <$> litP) <|> (constVal <$> constantP)
 
 modeP :: P Mode
 modeP = option Owned ((Unique <$ sym "!") <|> (Borrowed <$ sym "^"))
@@ -322,8 +322,8 @@ localValue x = do
 -- Injections of units carry no sort until their enclosing value is known.
 parsedRaw :: MonadFail m => VVal -> m RVal
 parsedRaw (VVal SUnit r) = return r
-parsedRaw (Inj i _ v) = RInj i (RSum []) <$> parsedRaw v
-parsedRaw (Tuple vs) = RTuple <$> mapM parsedRaw vs
+parsedRaw (VVal (SInj i _ v) RUnit) = RInj i (RSum []) <$> parsedRaw (VVal v RUnit)
+parsedRaw (VVal (STuple vs) RUnit) = RTuple <$> mapM (parsedRaw . (`VVal` RUnit)) vs
 parsedRaw _ = fail "expected a raw value"
 
 parsedScan :: VVal -> P SVal
@@ -344,9 +344,9 @@ rootBinder raw@(r,ps)
 -- the last part of the binder
 childBinder :: VVal -> (String -> Step) -> RawPath -> P Path
 childBinder v step raw@(_,ps)
-  = case (v,ps) of
+  = case (varPath v,ps) of
       (_,[]) -> rootBinder raw
-      (Var z,_) -> bind raw (child z (step (last ps)))
+      (Just z,_) -> bind raw (child z (step (last ps)))
       _ -> fail ("a binder with steps of a value that is not a variable: " ++ showRaw raw)
 
 data Use = Local Path | Global Name
@@ -414,7 +414,7 @@ tyP :: P PTy
 tyP = choice
         [ do kw "forall"; vs <- many1 tvarP; sym "."; PA . AForall vs <$> aP
         , do t <- baseTyP
-             t' <- (sym "*" >> (PV . scanV . SPtr <$> asA t)) <|> return t
+             t' <- (sym "*" >> (PV . (`VType` RProd []) . SPtr <$> asA t)) <|> return t
              nullable t' ]
   where
     nullable t = (sym "?" >> (asV t >>= nullable . PV . orNull)) <|> return t
@@ -427,12 +427,12 @@ baseTyP
       , PA AUnit <$ tokenP (\t -> if t == TInt 1 then Just () else Nothing)
       , do (s,r) <- pairP vP; PV <$> either fail return (pairType s r)
       , PV (VType (SProd []) (RProd [])) <$ kw "I"
-      , PV (scanV SWorld) <$ kw "World"
+      , PV (VType SWorld (RProd [])) <$ kw "World"
       , PV . rawV . RRaw <$> rawP
       , do (f,n) <- (do kw "reuse"; sym "!"; n <- intP; return (Full,n)) <|> ((,) MaybeEmpty <$> numbered "reuse")
-           PV . scanV . SReuse f n <$> optionMaybe contentsP
-      , do kw "ctx"; f <- option MaybeEmpty (Full <$ sym "+"); sym "<"; a <- aP; sym ","; b <- aP; sym ">"; return (PV (scanV (SContext f a b)))
-      , do n <- numbered "cell"; PV . scanV . SCell n <$> anglesP aP
+           PV . (`VType` RProd []) . SReuse f n <$> optionMaybe contentsP
+      , do kw "ctx"; f <- option MaybeEmpty (Full <$ sym "+"); sym "<"; a <- aP; sym ","; b <- aP; sym ">"; return (PV (VType (SContext f a b) (RProd [])))
+      , do n <- numbered "cell"; PV . (`VType` RProd []) . SCell n <$> anglesP aP
       , do v <- tvarP; mts <- optionMaybe (anglesP (commaSep aP)); return (PA (maybe (AVar v) (AApp v) mts))
       , PA AAny <$ kw "any"
       , PA (APrim PInt) <$ kw "int"
@@ -462,7 +462,7 @@ parenTyP
   = choice
       [ do kw "exists"; vs <- many1 tvarP; sym "."; b <- vP; sym ")"
            case b of
-             VType s (RProd []) -> return (PV (scanV (SExists vs s)))
+             VType s (RProd []) -> return (PV (VType (SExists vs s) (RProd [])))
              _ -> fail ("an existential over a type that is not a scan type: " ++ ppr b)
       , do sym "\\"; vs <- many1 tvarP; sym "."; b <- aP; sym ")"; return (PA (ALam vs b))
       , sym ")" >> funTail []
@@ -496,19 +496,19 @@ valP :: P VVal
 valP
   = choice
       [ do i <- numbered "inj"; v <- atomValP
-           if hasRaw v then rawVal . RInj i (RSum []) <$> parsedRaw v
-                       else scanVal . SInj i unknownS <$> parsedScan v
-      , kw "ptr" >> (VPtr unknownA <$> atomAValP)
-      , kw "pack" >> (do ts <- tyArgsP; VPack unknownS ts <$> (atomValP >>= parsedScan))
-      , kw "up" >> (VUp <$> (atomValP >>= parsedScan))
-      , kw "ctx" >> (VContext unknownA <$> (atomValP >>= parsedScan))
-      , kw "some" >> (VSome <$> (atomValP >>= parsedScan))
+           if hasRaw v then VVal SUnit . RInj i (RSum []) <$> parsedRaw v
+                       else (`VVal` RUnit) . SInj i unknownS <$> parsedScan v
+      , kw "ptr" >> ((`VVal` RUnit) . Ptr unknownA <$> atomAValP)
+      , kw "pack" >> (do ts <- tyArgsP; (`VVal` RUnit) . Pack unknownS ts <$> (atomValP >>= parsedScan))
+      , kw "up" >> ((`VVal` RUnit) . Up <$> (atomValP >>= parsedScan))
+      , kw "ctx" >> ((`VVal` RUnit) . Context unknownA <$> (atomValP >>= parsedScan))
+      , kw "some" >> ((`VVal` RUnit) . Some <$> (atomValP >>= parsedScan))
       , atomValP ]
 
 atomValP :: P VVal
 atomValP = baseValP >>= tyApps
   where
-    tyApps v = (do ts <- try tyArgsP; s <- parsedScan v; tyApps (VTyApp s ts)) <|> return v
+    tyApps v = (do ts <- try tyArgsP; s <- parsedScan v; tyApps (VVal (TyApp s ts) RUnit)) <|> return v
 
 -- a value without type applications after it
 baseValP :: P VVal
@@ -516,21 +516,21 @@ baseValP
   = choice
       [ litValP
       , do (s,r) <- pairP valP; VVal <$> parsedScan s <*> parsedRaw r
-      , VHole <$ kw "hole"
-      , VNull unknownS <$ kw "null"
-      , do n <- numbered "no-reuse"; VNoReuse n <$> optionMaybe contentsP
+      , VVal Hole RUnit <$ kw "hole"
+      , VVal (Null unknownS) RUnit <$ kw "null"
+      , do n <- numbered "no-reuse"; (`VVal` RUnit) . NoReuse n <$> optionMaybe contentsP
       , do raw <- pathP
            u <- useP raw
            case u of
              Local x -> localValue x
              Global n -> globalValue n
-      , sym "(" >> ((UnitV <$ sym ")")
+      , sym "(" >> ((VVal SUnit RUnit <$ sym ")")
                     <|> (do v <- valP
                             (v <$ sym ")") <|> (do sym ","; vs <- commaSep valP; sym ")"; tuple (v:vs)))) ]
 
   where
-    tuple vs | any hasRaw vs = rawVal . RTuple <$> mapM parsedRaw vs
-             | otherwise = scanVal . STuple <$> mapM parsedScan vs
+    tuple vs | any hasRaw vs = VVal SUnit . RTuple <$> mapM parsedRaw vs
+             | otherwise = (`VVal` RUnit) . STuple <$> mapM parsedScan vs
 
 argsP :: P [VVal]
 argsP = parensP (commaSep valP)
@@ -704,8 +704,8 @@ altP cons v tags
     openBinders c raws
       = case raws of
           [raw] -> sequence [childBinder v (const (SOpen c)) raw]
-          _ -> sequence [case (v,ps) of
-                           (Var z,_:_) -> bind raw (child (child z (SOpen c)) (SField i (Field (labelName (last ps)))))
+          _ -> sequence [case (varPath v,ps) of
+                           (Just z,_:_) -> bind raw (child (child z (SOpen c)) (SField i (Field (labelName (last ps)))))
                            _ -> rootBinder raw
                         | (i,raw@(_,ps)) <- zip [0..] raws]
 
@@ -718,8 +718,8 @@ caseOf v as
   | Just alts <- mapM altOpen (init as), AltRest Nothing e <- last as = scrut >>= \z -> return (CaseOpen z alts e)
   | otherwise = fail "inconsistent alternatives"
   where
-    scrut = case v of
-              Var z -> return z
+    scrut = case varPath v of
+              Just z -> return z
               _ -> fail ("a case on a value that is not a variable: " ++ ppr v)
     altV a = case a of { AltV i x e -> Just (i,x,e); _ -> Nothing }
     altA a = case a of { AltA i x e -> Just (i,x,e); _ -> Nothing }
@@ -934,9 +934,9 @@ valueBodyP tname
     oneField = do sym "("; f <- labelP; sym ":"; v <- vP; sym "("; kw "x"; sym ")"; sym ")"
                   return ([Field (labelName f)],v)
     unlabel v = case v of
-                  VType (SProd [(_,t)]) (RProd []) -> scanV t
+                  VType (SProd [(_,t)]) (RProd []) -> VType t (RProd [])
                   VType (SProd []) (RProd [(_,t)]) -> rawV t
-                  VType (SExists vs b) (RProd []) -> existsV vs (unlabel (scanV b))
+                  VType (SExists vs b) (RProd []) -> existsV vs (unlabel (VType b (RProd [])))
                   _ -> v
 
 bodyP :: P Body

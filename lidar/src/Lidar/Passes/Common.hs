@@ -154,38 +154,41 @@ mentionedE :: VExpr -> [Path]
 mentionedE e = annotations ++ getConst (descendE (Const . (:[])) (Inspect mentionedV) (\xs body -> Const (xs ++ mentionedE body)) e)
   where annotations = case e of
           Let _ t _ _ -> mentionedT t
-          LetGlob _ _ ts _ -> concatMap (mentionedT . scanV . SPtr) ts
+          LetGlob _ _ ts _ -> concatMap (mentionedT . (`VType` RProd []) . SPtr) ts
           CastEv u t _ -> mentionedT u ++ mentionedT t
           Unreachable _ t -> mentionedT t
-          Call _ ts _ -> concatMap (mentionedT . scanV . SPtr) ts
-          Jump _ ts _ -> concatMap (mentionedT . scanV . SPtr) ts
-          LetCast _ b _ _ -> mentionedT (scanV (SPtr b))
+          Call _ ts _ -> concatMap (mentionedT . (`VType` RProd []) . SPtr) ts
+          Jump _ ts _ -> concatMap (mentionedT . (`VType` RProd []) . SPtr) ts
+          LetCast _ b _ _ -> mentionedT (VType (SPtr b) (RProd []))
           Join _ _ ps _ _ -> concatMap mentionedT [t | (_,_,t) <- ps]
           JoinRec t ds _ -> concatMap mentionedT (t : [t' | d <- ds, (_,_,t') <- joinParams d])
           _ -> []
 
 mentionedV :: VVal -> [Path]
-mentionedV v = annotations ++ getConst (descendV (Const . mentionedA) (Inspect mentionedV) v)
-  where annotations = case v of
-          Var x -> [x]
-          Inj _ t _ -> mentionedT t
-          VPtr a _ -> mentionedT (scanV (SPtr a))
-          VPack t ts _ -> mentionedT (scanV t) ++ concatMap (mentionedT . scanV . SPtr) ts
-          VTyApp _ ts -> concatMap (mentionedT . scanV . SPtr) ts
-          VContext a _ -> mentionedT (scanV (SPtr a))
-          VNull t -> mentionedT (scanV t)
-          VNoReuse _ p -> case p of Nothing -> []; Just (Contents _ w t) -> foldMap mentionedV w ++ mentionedT t
-          _ -> []
+mentionedV (VVal s r) = scan s ++ rawVars r
+  where
+    scan v = annotations v ++ getConst (descendS (Const . mentionedA) (Visit (Const . scan) (Const . rawVars)) v)
+    boxed a = mentionedT (VType (SPtr a) (RProd []))
+    annotations v = case v of
+      SVar x -> [x]
+      SInj _ t _ -> mentionedT (VType t (RProd []))
+      Ptr a _ -> boxed a
+      Pack t ts _ -> mentionedT (VType t (RProd [])) ++ concatMap boxed ts
+      TyApp _ ts -> concatMap boxed ts
+      Context a _ -> boxed a
+      Null t -> mentionedT (VType t (RProd []))
+      NoReuse _ p -> maybe [] (\(Contents _ w t) -> foldMap mentionedV w ++ mentionedT t) p
+      _ -> []
 
 mentionedA :: AVal -> [Path]
 mentionedA a = case a of
   Lam ps t e -> paramPaths ps ++ concatMap (mentionedT . (\(_,_,s) -> s)) ps ++ mentionedT t ++ mentionedE e
   _ -> annotations ++ getConst (descendA (Const . (:[])) (Const . mentionedA) (Inspect mentionedV) a)
   where annotations = case a of
-          InjA _ t _ -> mentionedT (scanV (SPtr t))
-          Fold t _ -> mentionedT (scanV (SPtr t))
-          InjLazy _ t _ -> mentionedT (scanV (SPtr t))
-          OpenCon _ ts _ -> concatMap (mentionedT . scanV . SPtr) ts
+          InjA _ t _ -> mentionedT (VType (SPtr t) (RProd []))
+          Fold t _ -> mentionedT (VType (SPtr t) (RProd []))
+          InjLazy _ t _ -> mentionedT (VType (SPtr t) (RProd []))
+          OpenCon _ ts _ -> concatMap (mentionedT . (`VType` RProd []) . SPtr) ts
           _ -> []
 
 -- Discard an owned value by destructuring it down to boxed operands and credits.
@@ -203,14 +206,14 @@ dropValue trivial fresh scope x t e
         SPtr _ -> do let y = child x SDeref
                      return (reuseChildren scope (Deref (SVar x) y (Drop y e)))
         SProd (_:_)
-          -> do let fields = [(y,i,s') | (y,i,VType s' (RProd [])) <- fieldsAt x (scanV s), not (trivial (S s'))]
+          -> do let fields = [(y,i,s') | (y,i,VType s' (RProd [])) <- fieldsAt x (VType s (RProd [])), not (trivial (S s'))]
                     inner = bindScope [y | (y,_,_) <- fields] scope
                 body <- foldM (\rest (y,_,s') -> dropValue trivial fresh inner y (S s') rest) e (reverse fields)
-                return (projectAll scope x [(y,i,scanV s') | (y,i,s') <- fields] body)
+                return (projectAll scope x [(y,i,VType s' (RProd [])) | (y,i,s') <- fields] body)
         SSum ts
           -> do u <- fresh
                 let dropAlt (i,(c,s')) = do let y = child x (SInjV i c)
-                                            body <- dropValue trivial fresh (bindScope [y] scope) y (S s') (Ret UnitV)
+                                            body <- dropValue trivial fresh (bindScope [y] scope) y (S s') (Ret (VVal SUnit RUnit))
                                             return (i,y,body)
                 alts <- mapM dropAlt (zip [0..] ts)
                 -- A continuation can bind roots. Keep it outside the case,
@@ -221,17 +224,17 @@ dropValue trivial fresh scope x t e
                 u <- fresh
                 -- Keep the continuation outside the existential's scope.
                 -- Use printable IDs and avoid capture by binders in the payload.
-                let used = S.fromList (tvs ++ allTVars (scanV s'))
+                let used = S.fromList (tvs ++ allTVars (VType s' (RProd [])))
                     bs = take (length tvs) (filter (`S.notMember` used) [0..])
                     s'' = inst tvs (map AVar bs) s'
-                body <- dropValue trivial fresh (bindPack y bs scope) y (S s'') (Ret UnitV)
+                body <- dropValue trivial fresh (bindPack y bs scope) y (S s'') (Ret (VVal SUnit RUnit))
                 return (Let (scanBind u) (VType (SProd []) (RProd [])) (reuseChildren scope (Unpack (SVar x) bs y body)) e)
         -- the null is not dropped: it may have a garbage tag
         SOrNull s'
           -> do let y = child x SSome
                 u <- fresh
-                body <- dropValue trivial fresh (bindScope [y] scope) y (S s') (Ret UnitV)
-                return (Let (scanBind u) (VType (SProd []) (RProd [])) (reuseChildren scope (IsNull (SVar x) (Ret UnitV) (y,body))) e)
+                body <- dropValue trivial fresh (bindScope [y] scope) y (S s') (Ret (VVal SUnit RUnit))
+                return (Let (scanBind u) (VType (SProd []) (RProd [])) (reuseChildren scope (IsNull (SVar x) (Ret (VVal SUnit RUnit)) (y,body))) e)
         SReuse _ _ _ -> return (Free x e)
         SContext _ _ _ -> return (Drop x e)
         -- a cell is linear and never dropped, which `Check` rejects
@@ -261,7 +264,7 @@ tupleField (RV (RTuple ws)) i | i < length ws = Just (RV (ws !! i))
 tupleField _ _ = Nothing
 
 project :: Val -> [Step] -> Maybe Replacement
-project (PartVar x) ss = Just (Rename (foldl child x ss))
+project v ss | Just x <- varPath (whole v) = Just (Rename (foldl child x ss))
 project v [] = Just (Replace v)
 project v (s:ss)
   = case (v,s) of
@@ -469,7 +472,7 @@ substVWith renameRoot recur scope sub = go
   where
     go = substVars sub (Visit goS (descendR go))
     goA = Identity . substAWith renameRoot recur scope sub
-    ty = scanPart . substVType sub . scanV
+    ty = scanPart . substVType sub . (`VType` RProd [])
     goS v = descendS goA go (annotate v)
     annotate = mapAnnotations ty (substAType sub) (substContents sub)
 
@@ -492,7 +495,7 @@ substContents :: Subst -> Contents -> Contents
 substContents sub (Contents k p t) = Contents k (substV sub <$> p) (substVType sub t)
 
 substAType :: Subst -> AType -> AType
-substAType sub a = case substVType sub (scanV (SPtr a)) of
+substAType sub a = case substVType sub (VType (SPtr a) (RProd [])) of
                      VType (SPtr b) (RProd []) -> b
                      _ -> a
 
@@ -675,7 +678,7 @@ renameA :: M.Map Path Path -> AVal -> AVal
 renameA = substA . renaming
 
 renameV :: M.Map Path Path -> Visit Identity
-renameV ren = Visit (\s -> visitS (go (scanVal s)) s) (\r -> visitR (go (rawVal r)) r)
+renameV ren = Visit (\s -> visitS (go (VVal s RUnit)) s) (\r -> visitR (go (VVal SUnit r)) r)
   where
     sub = renaming ren
     go v = substVWith id substEIn (scopeFor sub (fvV v)) sub
@@ -741,7 +744,7 @@ subTypes w expr
       CastEv u _ _ -> [u]
       Total _ _ -> [withToken w]
       Gen tvs _ -> case w of
-                     VType (SPtr (AForall tvs' a)) (RProd []) -> [scanV (SPtr (inst tvs' (map AVar tvs) a))]
+                     VType (SPtr (AForall tvs' a)) (RProd []) -> [VType (SPtr (inst tvs' (map AVar tvs) a)) (RProd [])]
                      _ -> error ("Lidar.Passes.Common.subTypes: a generalization of type " ++ ppr w)
       _ -> map (const w) (subexprs expr)
 
@@ -801,7 +804,7 @@ outside bound = filter (`S.notMember` bound)
 tvarsE :: S.Set TVar -> VExpr -> [TVar]
 tvarsE bound expr
   = case expr of
-      Unpack v tvs _ e  -> tvarsV bound (scanVal v) ++ tvarsE (with tvs) e
+      Unpack v tvs _ e  -> tvarsV bound (VVal v RUnit) ++ tvarsE (with tvs) e
       Gen tvs e           -> tvarsE (with tvs) e
       Join _ tvs ps e1 e2 -> joinDef tvs ps e1 ++ tvarsE bound e2
       JoinRec t ds e -> outside bound (ftv t) ++ concat [joinDef tvs ps e1 | JoinDef _ tvs ps e1 <- ds] ++ tvarsE bound e
@@ -820,18 +823,19 @@ tvarsE bound expr
       _                  -> []
 
 tvarsV :: S.Set TVar -> VVal -> [TVar]
-tvarsV bound val
-  = outside bound annotations ++ getConst (descendV (Const . tvarsA bound) (Inspect (tvarsV bound)) val)
+tvarsV bound (VVal s _) = scan s
   where
-    annotations = case val of
-      Inj _ t _   -> ftv t
-      VPtr a _     -> ftv a
-      VPack t ts _ -> ftv t ++ concatMap ftv ts
-      VTyApp _ ts  -> concatMap ftv ts
-      VContext b _ -> ftv b
-      VNull t      -> ftv t
-      VNoReuse _ c -> maybe [] (\(Contents _ p t) -> foldMap (tvarsV bound) p ++ ftv t) c
-      _           -> []
+    -- Raw types contain no type variables.
+    scan v = outside bound (annotations v) ++ getConst (descendS (Const . tvarsA bound) (Visit (Const . scan) (const (Const []))) v)
+    annotations v = case v of
+      SInj _ t _ -> ftv t
+      Ptr a _ -> ftv a
+      Pack t ts _ -> ftv t ++ concatMap ftv ts
+      TyApp _ ts -> concatMap ftv ts
+      Context b _ -> ftv b
+      Null t -> ftv t
+      NoReuse _ c -> maybe [] (\(Contents _ p t) -> foldMap (tvarsV bound) p ++ ftv t) c
+      _ -> []
 
 tvarsA :: S.Set TVar -> AVal -> [TVar]
 tvarsA bound val

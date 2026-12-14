@@ -86,7 +86,7 @@ untagged :: Path -> VType -> X VType
 untagged x t
   = do u <- gets snd
        return (case t of
-                 VType (SReuse f n (Just (Contents _ v s))) (RProd []) | S.member x u -> scanV (SReuse f n (Just (Contents Nothing v s)))
+                 VType (SReuse f n (Just (Contents _ v s))) (RProd []) | S.member x u -> VType (SReuse f n (Just (Contents Nothing v s))) (RProd [])
                  _ -> t)
 
 exE :: Full -> VExpr -> X VExpr
@@ -175,8 +175,8 @@ merge full expr (r,m,t,stmt,us)
                  return (Join j [] [(scanBind x,m,t)] e (IfFull r (jumps id) slow))
   where
     tagOf v = case v of
-                VContext _ k -> tagOf (scanVal k)
-                VPtr _ a -> tagA a
+                VVal (Context _ k) RUnit -> tagOf (VVal k RUnit)
+                VVal (Ptr _ a) RUnit -> tagA a
                 _ -> Nothing
     tagA a = case a of
                Fold _ b -> tagA b
@@ -218,9 +218,9 @@ hoist :: VVal -> X (VVal,[(Path,VType,VVal)])
 hoist u = runStateT (descendV hoistA hoistV u) []
   where
     hoistV = Visit hoistS pure
-    hoistS v@(Ptr a c) | holes (scanVal v) == 0 && allocates c
+    hoistS v@(Ptr a c) | holes (VVal v RUnit) == 0 && allocates c
       = do y <- lift (root <$> fresh "alloc")
-           modify (++ [(y,scanV (SPtr a),scanVal v)])
+           modify (++ [(y,VType (SPtr a) (RProd []),VVal v RUnit)])
            return (SVar y)
     hoistS v = descendS hoistA hoistV v
     hoistA = descendA pure hoistA hoistV
@@ -249,7 +249,7 @@ replace :: VVal -> SVal -> VExpr -> VExpr
 replace u x = runIdentity . descendE pure replaceV (\_ e -> Identity e)
   where
     replaceV = Visit replaceS pure
-    replaceS v | scanVal v == u = pure x
+    replaceS v | VVal v RUnit == u = pure x
                | otherwise = descendS (Identity . replaceA) replaceV v
     replaceA = mapA id replaceA replaceV
 
@@ -260,9 +260,9 @@ pick :: (Path -> Bool) -> VExpr -> Maybe (VVal,Mode,VType)
 pick may stmt = getFirst (foldMap (First . pickV) (values stmt))
   where
     pickV v = case v of
-                VContext b k@(Ptr a _) -> pickV (scanVal k) <|> self Unique (scanV (SContext Full a b))
-                VPtr a c | holes v == 0, Just r <- boxCredit c, may r
-                  -> inner <|> self Owned (scanV (SPtr a))
+                VVal (Context b k@(Ptr a _)) RUnit -> pickV (VVal k RUnit) <|> self Unique (VType (SContext Full a b) (RProd []))
+                VVal (Ptr a c) RUnit | holes v == 0, Just r <- boxCredit c, may r
+                  -> inner <|> self Owned (VType (SPtr a) (RProd []))
                 _ -> inner
       where
         self m t = if any may (credits v) then Just (v,m,t) else Nothing

@@ -202,7 +202,7 @@ renV global ren = go
     goS v = descendS (renA global ren) go (mapAnnotations tyS tyA contents v)
     sub = described global ren
     contents (Contents k p t) = substContents sub (Contents k (fmap (substTypesV (renTypes ren)) p) (renameType ren t))
-    tyS = scanPart . substVType sub . scanV . renameType ren
+    tyS = scanPart . substVType sub . (`VType` RProd []) . renameType ren
     tyA = substAType sub . renameType ren
 
 renA :: Global -> Ren -> AVal -> R AVal

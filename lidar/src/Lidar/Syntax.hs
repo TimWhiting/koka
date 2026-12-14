@@ -5,7 +5,6 @@
 -- terms of the Apache License, Version 2.0. A copy of the License can be
 -- found in the LICENSE file at the root of this distribution.
 -----------------------------------------------------------------------------
-{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 
 {- The typed intermediate language.
@@ -200,7 +199,7 @@ data AType = ABox VType                 -- Box V
            | ALam [TVar] AType          -- λā. A, a partially applied type
            deriving (Eq,Ord,Show)
 
--- the builtin abstract reference types, the types of literals (`Lit`)
+-- the builtin abstract reference types, the types of literals (`SLit` and `RLit`)
 data Prim = PInt | PString
           deriving (Eq,Ord,Show)
 
@@ -217,7 +216,7 @@ data Side = Whnf | Delay
 --   types, and sums, products, existentials and named types of trivial types.
 -- - Every unboxed type is a pair ⟨S | R⟩ of a *scan type* S (pointers, linear resources, and
 --   sums and products of them) and a *raw type* R (raw values, enumerations, and sums and
---   products of them). A part that is 𝟙 is the empty product of its sort: `scanV S` is
+--   products of them). A part that is 𝟙 is the empty product of its sort: `VType S (RProd [])` is
 --   ⟨S | 𝟙⟩ and `Types.rawV R` is ⟨𝟙 | R⟩. A tree of units is spelled as a scan type (`Types.rawV`),
 --   so a type is of the raw sort if its scan part is 𝟙 and its raw part is not (`Types.rawOnly`),
 --   and of one sort if one of its parts is 𝟙 (`Types.viewScan`, `Types.viewRaw`). The pair is the only
@@ -263,10 +262,6 @@ data RType = RRaw Raw
            | RProd [(Field,RType)]      -- ⊗ᵢ fᵢ: Rᵢ
            | RSum [(Con,RType)]         -- ⊕ᵢ Rᵢ, including enumerations
            deriving (Eq,Ord,Show)
-
--- ⟨S | 𝟙⟩
-scanV :: SType -> VType
-scanV s = VType s (RProd [])
 
 -- raw types: unboxed primitive values, named by their C type (Koka's `TypeInfo.rawType`; the
 -- unsigned integer types wider than `uint8` are only Lean's)
@@ -648,92 +643,6 @@ data SVal
   -- `⟨null[S] | d⟩` with the raw dummy d (`Build.nullVal`).
   | Null SType
   deriving (Eq,Ord,Show)
-
--- Embeddings of single-sort values. Passes that visit an operand of
--- either sort use these to share their recursion.
-scanVal :: SVal -> VVal
-scanVal s = VVal s RUnit
-
-rawVal :: RVal -> VVal
-rawVal r = VVal SUnit r
-
-varPathOf :: VVal -> Maybe Path
-varPathOf (VVal (SVar x) RUnit) = Just x
-varPathOf (VVal SUnit (RVar x)) = Just x
-varPathOf _ = Nothing
-
-pattern Var :: Path -> VVal
-pattern Var x <- (varPathOf -> Just x)
-
-partPath :: Val -> Maybe Path
-partPath (SV (SVar x)) = Just x
-partPath (RV (RVar x)) = Just x
-partPath _ = Nothing
-
-pattern PartVar :: Path -> Val
-pattern PartVar x <- (partPath -> Just x)
-
-pattern UnitV :: VVal
-pattern UnitV = VVal SUnit RUnit
-
-pattern Lit :: RLit -> VVal
-pattern Lit l = VVal SUnit (RLit l)
-
-pattern Small :: SLit -> VVal
-pattern Small l = VVal (SLit l) RUnit
-
-pattern VPtr :: AType -> AVal -> VVal
-pattern VPtr a v = VVal (Ptr a v) RUnit
-
-pattern VHole :: VVal
-pattern VHole = VVal Hole RUnit
-
-pattern VNoReuse :: Int -> Maybe Contents -> VVal
-pattern VNoReuse n p = VVal (NoReuse n p) RUnit
-
-pattern VNull :: SType -> VVal
-pattern VNull t = VVal (Null t) RUnit
-
-pattern VPack :: SType -> [AType] -> SVal -> VVal
-pattern VPack t ts v = VVal (Pack t ts v) RUnit
-
-pattern VTyApp :: SVal -> [AType] -> VVal
-pattern VTyApp v ts = VVal (TyApp v ts) RUnit
-
-pattern VUp :: SVal -> VVal
-pattern VUp v = VVal (Up v) RUnit
-
-pattern VContext :: AType -> SVal -> VVal
-pattern VContext t v = VVal (Context t v) RUnit
-
-pattern VSome :: SVal -> VVal
-pattern VSome v = VVal (Some v) RUnit
-
-tupleValues :: VVal -> Maybe [VVal]
-tupleValues (VVal (STuple vs) RUnit) = Just (map scanVal vs)
-tupleValues (VVal SUnit (RTuple vs)) = Just (map rawVal vs)
-tupleValues _ = Nothing
-
-pattern Tuple :: [VVal] -> VVal
-pattern Tuple vs <- (tupleValues -> Just vs)
-
-injection :: VVal -> Maybe (Int,VType,VVal)
-injection (VVal (SInj i t v) RUnit) = Just (i,scanV t,scanVal v)
-injection (VVal SUnit (RInj i t v)) = Just (i,VType (SProd []) t,rawVal v)
-injection _ = Nothing
-
-pattern Inj :: Int -> VType -> VVal -> VVal
-pattern Inj i t v <- (injection -> Just (i,t,v))
-
-mixedValue :: VVal -> Maybe (VVal,VVal)
-mixedValue (VVal SUnit _) = Nothing
-mixedValue (VVal _ RUnit) = Nothing
-mixedValue (VVal s r) = Just (scanVal s,rawVal r)
-
-pattern Pair :: VVal -> VVal -> VVal
-pattern Pair s r <- (mixedValue -> Just (s,r))
-
-{-# COMPLETE Var, UnitV, Lit, Small, Inj, Tuple, Pair, VPtr, VHole, VNoReuse, VNull, VPack, VTyApp, VUp, VContext, VSome #-}
 
 -- A recursive join point `j⟨ā⟩(x̄ :q̄ V̄) = e` of a group (`[join-rec]`).
 data JoinDef = JoinDef{ joinName :: Name, joinTVars :: [TVar], joinParams :: [(Bind,Mode,VType)], joinBody :: VExpr }

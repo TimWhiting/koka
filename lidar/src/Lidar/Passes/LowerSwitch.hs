@@ -38,7 +38,7 @@ import Data.List( sortOn )
 import Data.Maybe( listToMaybe )
 import Data.Functor.Identity( Identity(..) )
 import Lidar.Syntax
-import Lidar.Traversal( TestSide(..), child, descendE, failingTo, fvE, testSides, within, bindPaths, paramPaths )
+import Lidar.Traversal( varPath, whole, TestSide(..), child, descendE, failingTo, fvE, testSides, within, bindPaths, paramPaths )
 import Lidar.Passes.Common( mapAll, mapLams, defGamma, typedChildren, Scope, bindAlt, bindScope, defScope, knownAlt, nameChildren, perDef, renameE, restrictScope, reuseChildren )
 import Lidar.Env( Env, envOf, M, ask, evalM, liftE )
 import Lidar.Query( Gamma, inferVar )
@@ -154,7 +154,7 @@ op isTest build xs = Op isTest build xs (fvE (build (Unreachable Nothing (VType 
 readStep :: VExpr -> Maybe ([Path],VExpr -> VExpr,VExpr)
 readStep expr
   = case expr of
-      Proj v@(PartVar _) i x b -> Just ([x],Proj v i x,b)
+      Proj v i x b | Just _ <- varPath (whole v) -> Just ([x],Proj v i x,b)
       Deref v@(SVar _) x b -> Just ([x],Deref v x,b)
       Unfold v x b -> Just ([x],Unfold v x,b)
       Unbox v x b -> Just (bindPaths x,Unbox v x,b)

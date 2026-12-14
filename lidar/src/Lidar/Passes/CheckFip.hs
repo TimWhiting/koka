@@ -55,7 +55,7 @@ import Control.Monad( unless, when )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Types( fipAlloc, isFipTop, fipSubsumes, fipOf )
-import Lidar.Traversal( Visit(..), descendA, descendAll, descendE, descendV, destructAOf, destructVOf, dsAlts, dsScrut
+import Lidar.Traversal( varPath, Visit(..), descendA, descendAll, descendE, descendV, destructAOf, destructVOf, dsAlts, dsScrut
                       , canonical, globalsE, within, keep, bindTys, nameHole )
 import Lidar.Pretty( ppr )
 import Lidar.Passes.Common( recGroups, trivialTy )
@@ -118,7 +118,7 @@ checkFip prog
 unexceptional :: VExpr -> VExpr
 unexceptional expr
   = case expr of
-      Exceptional _ -> Exceptional (Ret UnitV)
+      Exceptional _ -> Exceptional (Ret (VVal SUnit RUnit))
       _ -> runIdentity (descendAll (\_ e -> Identity (unexceptional e)) expr)
 
 allocMsg :: Fip -> Cost -> [String]
@@ -189,8 +189,8 @@ isFull r
 -- whether a value is a full credit
 fullV :: VVal -> F Bool
 fullV v
-  = case v of
-      Var r -> isFull r
+  = case varPath v of
+      Just r -> isFull r
       _     -> return False
 
 -- values that need no reference counting, and `int`, which the frontend assumes to be small
@@ -249,7 +249,7 @@ fipE expr
               unless b (require mayDealloc ("owned calls to functions require deallocation: " ++ show f))
               return (mconcat cs,False)
       CaseLit v alts def
-        -> do c <- fipV (rawVal v)
+        -> do c <- fipV (VVal SUnit v)
               alive <- alivePaths
               (c',full) <- branches [fipE e | e <- map snd alts ++ [def], alive e]
               return (c <> c',full)
@@ -325,9 +325,9 @@ fipE expr
       Exceptional _ -> return (mempty,False)
       -- the operations on contexts cost what their operands do, and memoization writes over the
       -- block of its cell: it neither allocates nor frees
-      Append c d -> operands (map scanVal [c,d])
-      Plug c v -> operands (map scanVal [c,v])
-      CtxCopy c -> operands [scanVal c]
+      Append c d -> operands ([VVal c RUnit,VVal d RUnit])
+      Plug c v -> operands ([VVal c RUnit,VVal v RUnit])
+      CtxCopy c -> operands [VVal c RUnit]
       Memoize _ _ _ w -> operands [w]
       _ -> fail ("unexpected expression: " ++ ppr expr)
   where
@@ -410,8 +410,8 @@ call f
 fipV :: VVal -> F Cost
 fipV v
   = case v of
-      VPtr t a -> fipA (Just t) a
-      VContext b k -> bind [(nameHole,S (SPtr b))] (fipV (scanVal k))
+      VVal (Ptr t a) RUnit -> fipA (Just t) a
+      VVal (Context b k) RUnit -> bind [(nameHole,S (SPtr b))] (fipV (VVal k RUnit))
       _ -> mconcat <$> sequence (getConst (descendV (\a -> Const [fipA Nothing a]) (Inspect (pure . fipV)) v))
 
 -- the cost of a boxed value, given the type of the pointer to it unless it is the payload of a

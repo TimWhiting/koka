@@ -74,7 +74,7 @@ uniqueScope env ps body
 isCtx :: VType -> Bool
 isCtx t = case t of
             VType SContext{} (RProd []) -> True
-            VType (SOrNull s) (RProd []) -> isCtx (scanV s)
+            VType (SOrNull s) (RProd []) -> isCtx (VType s (RProd []))
             _ -> False
 
 -- what flows into a binder: a value, the result of a call, a unique context (of `[ctx-append]`
@@ -162,18 +162,26 @@ unique env fs = fixpoint (M.keysSet (M.filter id (M.intersectionWith (==) cands 
 
 -- a unique value given the unique binders (`CheckLinear.uniqueV`)
 uniq :: S.Set Path -> VVal -> Bool
-uniq u val
-  = case val of
-      Var x -> S.member (canonical x) u
-      UnitV -> True
-      Inj _ _ w -> uniq u w
-      Pair s _ -> uniq u s
-      Tuple vs -> all (uniq u) vs
-      VPack _ _ w -> uniq u (scanVal w)
-      VContext _ _ -> True
-      VSome w -> uniq u (scanVal w)
-      VNull _ -> True
-      VUp w -> uniq u (scanVal w)
+uniq u (VVal SUnit r) = raw r
+  where
+    raw v = case v of
+      RVar x -> S.member (canonical x) u
+      RUnit -> True
+      RInj _ _ w -> raw w
+      RTuple vs -> all raw vs
+      RLit _ -> False
+uniq u (VVal s _) = scan s
+  where
+    scan v = case v of
+      SVar x -> S.member (canonical x) u
+      SUnit -> True
+      SInj _ _ w -> scan w
+      STuple vs -> all scan vs
+      Pack _ _ w -> scan w
+      Context _ _ -> True
+      Some w -> scan w
+      Null _ -> True
+      Up w -> scan w
       _ -> False
 
 -- a unique result given the unique binders
@@ -205,10 +213,10 @@ rewrite u expr
             = do c <- state (freshPathFrom "copy")
                  return (Let (scanBind c) (inst tvs tys t) (CtxCopy s), VVal (SVar c) RUnit)
             | otherwise = return (id,v)
-      CtxCopy v | uniq u (scanVal v) -> pure (Ret (scanVal v))
+      CtxCopy v | uniq u (VVal v RUnit) -> pure (Ret (VVal v RUnit))
       -- Rewrite with the facts about x before substituting v: a dup of x may
       -- have demoted it even though v was unique at the copy.
-      Let x _ (CtxCopy v) e | uniq u (scanVal v) -> replaceE (M.singleton (bindScan x) (SV v)) <$> rewrite u e
+      Let x _ (CtxCopy v) e | uniq u (VVal v RUnit) -> replaceE (M.singleton (bindScan x) (SV v)) <$> rewrite u e
       _ -> descendE pure keep (\_ e -> rewrite u e) expr
   where
     params ps = [(x,if S.member (bindScan x) u then Unique else m,t) | (x,m,t) <- ps]

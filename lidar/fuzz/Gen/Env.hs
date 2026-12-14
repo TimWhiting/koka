@@ -11,7 +11,7 @@
   Datatypes and signatures are generated before the definitions, so that definitions can call
   each other (also mutually recursively) and datatypes can refer to each other. Types contain no
   credits, cells, tokens or lazy sums (see `Plan/FUZZ-PLAN.md`), and no `?` inside a heap
-  block. VContext types `ctx⟨A,B⟩` come from a pool of closed types, in which B is mostly the
+  block. Context types `ctx⟨A,B⟩` come from a pool of closed types, in which B is mostly the
   type of a field that a context of A can have its hole in (`holeTypes`).
 
   The IR has no kinds: the generator keeps them apart by number. The type parameters of
@@ -116,12 +116,12 @@ sumOfAlts ts = maybe (mixedSum [(c,s,r) | (c,t) <- ts, let (s,r) = partType Scan
 -- An unboxed type with a valid layout; `?` only at the top if `nullable`.
 genVType :: TyScope -> Bool -> Int -> Gen VType
 genVType sc nullable d
-  = do t <- (`suchThat` validLayout) $ frequency ([ (4, rawV . RRaw <$> genRaw), (5, scanV . SPtr <$> genAType sc d), (1, return (VType (SProd []) (RProd []))) ]
+  = do t <- (`suchThat` validLayout) $ frequency ([ (4, rawV . RRaw <$> genRaw), (5, (`VType` RProd []) . SPtr <$> genAType sc d), (1, return (VType (SProd []) (RProd []))) ]
                        ++ [ (2, genProd) | d > 0 ]
                        ++ [ (2, genSum) | d > 0 ]
                        ++ [ (1, genExists) | d > 0 ]
                        ++ [ (1, genPoly) | d > 0 ]
-                       ++ [ (1, (\(a,b) -> scanV (SContext MaybeEmpty a b)) <$> elements (tsCtxs sc)) | d > 0, not (null (tsCtxs sc)) ])
+                       ++ [ (1, (\(a,b) -> VType (SContext MaybeEmpty a b) (RProd [])) <$> elements (tsCtxs sc)) | d > 0, not (null (tsCtxs sc)) ])
        frequency [(5, return t), (if nullable then 1 else 0, return (orNull t))]
   where
     genProd = do n <- choose (1,3)
@@ -138,7 +138,7 @@ genVType sc nullable d
     -- a pointer to a polymorphic function, as Koka passes polymorphic functions
     genPoly = do let b = 2000 + d
                  f <- genFun sc{ tsVars = b : tsVars sc } (d-1)
-                 return (scanV (SPtr (AForall [b] f)))
+                 return (VType (SPtr (AForall [b] f)) (RProd []))
     -- the labels of the components of a sum or product: mostly by position, as in elaboration
     labels n def mk = oneof [ return (map def [0 .. n-1])
                             , map (mk . newName) <$> distinctStems n labelStems ]

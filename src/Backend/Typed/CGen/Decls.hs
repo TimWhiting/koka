@@ -127,7 +127,7 @@ valueDecls source (d,v)
   = case v of
       -- (a single constructor whose only field is a sum is that sum, see `conFields`)
       VType (SProd []) (RSum ts) | length ts == length labels, isEnum v -> enumDecls ts ++ dupDrop ++ [enumBox]
-      VType (SSum ss) (RProd []) | length ss == length labels, let ts = map (fmap scanV) ss
+      VType (SSum ss) (RProd []) | length ss == length labels, let ts = map (fmap (`VType` RProd [])) ss
                                  , Just alts <- mapM altFields (zip ts labels) -> sumDecls ts alts ++ dupDrop
       _ | length labels > 1 -> structural ++ dupDrop
       _ | [lbl] <- labels, not (null (leaves v)), Just fs <- fieldTypes lbl, Just fields <- namedFields lbl fs ct
@@ -246,7 +246,7 @@ payloadFields lbl v
       (_,t) | Just fs <- viewProd t -> map snd fs
       (_,t) -> [t]
   where
-    unpacked (VType (SExists _ b) (RProd [])) = unpacked (scanV b)
+    unpacked (VType (SExists _ b) (RProd [])) = unpacked (VType b (RProd []))
     unpacked t = t
 
 -- the fields of a constructor with their types and declared types
@@ -284,7 +284,7 @@ kokaFieldType decl t
   = case (decl,t) of
       (Just n,_) -> kokaKType (KCon n)
       (_,VType (SPtr a) (RProd [])) -> ptrType a
-      (_,VType (SExists _ b) (RProd [])) -> kokaFieldType Nothing (scanV b)
+      (_,VType (SExists _ b) (RProd [])) -> kokaFieldType Nothing (VType b (RProd []))
       _ -> ctName (layout t)
   where
     ptrType a = case a of

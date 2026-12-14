@@ -106,7 +106,7 @@ import Control.Monad( unless, when, forM_, foldM )
 import Data.Functor.Const( Const(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( Visit(..), child, descendV, destructAOf, destructVOf, dsAlts, dsScrut, fieldsAt, fvA
+import Lidar.Traversal( varPath, Visit(..), child, descendV, destructAOf, destructVOf, dsAlts, dsScrut, fieldsAt, fvA
                       , joinCaptures, joinRecCaptures, sameBlock, sibling, stepsFrom, within, owning, bindPaths, bindTys
                       , paramPaths )
 import Lidar.Types( checkDupType, prodV, scanPart, varType )
@@ -197,7 +197,7 @@ destructed :: Gamma -> Path -> [(Path,Ty)] -> Maybe (Path,VType)
 destructed g z@(Path _ zs) bs
   = case (M.lookup z g >>= varType, [(c,s) | (Path _ ss,S s) <- bs, SOpen c : _ : _ <- [drop (length zs) ss]]) of
       (Just t, _) -> Just (z,t)
-      (_, fs@((c,_):_)) -> Just (child z (SOpen c), prodV [scanV s | (_,s) <- fs])
+      (_, fs@((c,_):_)) -> Just (child z (SOpen c), prodV [VType s (RProd []) | (_,s) <- fs])
       _ -> Nothing
 
 -- references
@@ -537,25 +537,8 @@ readVar env g = useVar env g Borrowed 0 False
 
 ownedV :: Env -> Gamma -> VVal -> L Use
 ownedV env g val
-  = case val of
-      Var x -> consume env g x
-      UnitV -> return noUse
-      Lit _ -> return noUse
-      Small _ -> return noUse
-      VNoReuse _ _ -> return noUse
-      Inj _ _ _ -> children
-      Pair _ _ -> children
-      Tuple _ -> children
-      VPtr _ _ -> children
-      VPack _ _ _ -> children
-      VTyApp _ _ -> children
-      VUp _ -> children
-      VHole -> return noUse
-      VContext _ k -> ownedV env g (scanVal k)
-      VSome v -> ownedV env g (scanVal v)
-      VNull _ -> return noUse
-  where
-    children = uses (getConst (descendV (\a -> Const [ownedA env g a]) (Inspect (pure . ownedV env g)) val))
+  | Just x <- varPath val = consume env g x
+  | otherwise = uses (getConst (descendV (\a -> Const [ownedA env g a]) (Inspect (pure . ownedV env g)) val))
 
 ownedA :: Env -> Gamma -> AVal -> L Use
 ownedA env g val
@@ -574,28 +557,37 @@ ownedA env g val
       InjLazy _ _ v -> ownedA env g v
       Box v -> ownedV env g v
       Constant _ -> return noUse
-      Scalar v -> ownedV env g (rawVal v)
+      Scalar v -> ownedV env g (VVal SUnit v)
       OpenCon _ _ vs -> uses (map (ownedV env g) vs)
       -- the value is evaluated before the block is written
       BoxAt r v -> uses [ownedV env g v, consume env g r]
 
 -- a unique value is a unique variable, a fresh context, or a structural value of unique values
 uniqueV :: Env -> Gamma -> VVal -> L Use
-uniqueV env g val
-  = case val of
-      Var x -> uniqueName env g x
-      UnitV -> return noUse
-      Lit _ -> return noUse
-      Small _ -> return noUse
-      Inj _ _ w -> uniqueV env g w
-      Pair s r -> uses [uniqueV env g s, ownedV env g r]
-      Tuple vs -> uses (map (uniqueV env g) vs)
-      VPack _ _ w -> uniqueV env g (scanVal w)
-      VContext _ k -> ownedV env g (scanVal k)
-      VSome w -> uniqueV env g (scanVal w)
-      VNull _ -> return noUse
-      VUp w -> uniqueV env g (scanVal w)
-      _ -> fail ("unique use of a value that is not unique: " ++ show val)
+uniqueV env g (VVal SUnit r) = raw r
+  where
+    raw v = case v of
+      RVar x -> uniqueName env g x
+      RUnit -> return noUse
+      RLit _ -> return noUse
+      RInj _ _ w -> raw w
+      RTuple vs -> uses (map raw vs)
+uniqueV env g (VVal s r) = case r of
+  RUnit -> scan s
+  _ -> uses [scan s, ownedV env g (VVal SUnit r)]
+  where
+    scan v = case v of
+      SVar x -> uniqueName env g x
+      SUnit -> return noUse
+      SLit _ -> return noUse
+      SInj _ _ w -> scan w
+      STuple vs -> uses (map scan vs)
+      Pack _ _ w -> scan w
+      Context _ k -> ownedV env g (VVal k RUnit)
+      Some w -> scan w
+      Null _ -> return noUse
+      Up w -> scan w
+      _ -> fail ("unique use of a value that is not unique: " ++ show (VVal v RUnit))
 
 borrowedV :: Env -> Gamma -> VVal -> L Use
 borrowedV env g val
@@ -736,20 +728,20 @@ checkE env g js q expr
               u <- consume env g z
               before (return u{ uNet = M.empty }) (checkE env g' js q e)
       -- appending and copying give a unique context, plugging and memoizing an owned value
-      Append c d -> uses [uniqueV env g (scanVal c), uniqueV env g (scanVal d)]
-      CtxCopy c -> ownedV env g (scanVal c)
+      Append c d -> uses [uniqueV env g (VVal c RUnit), uniqueV env g (VVal d RUnit)]
+      CtxCopy c -> ownedV env g (VVal c RUnit)
       CastEv _ _ e -> ownedResult expr >> checkE env g M.empty Owned e
       -- the region makes its token, which its body consumes
       Exceptional e -> checkE env g M.empty q e
       Total k e -> do ownedResult expr
                       leave [(k,Owned)] =<< withOwners [(k,Owned)] (checkE env (M.insert k (S SWorld) g) M.empty Owned e)
-      Plug c v -> ownedResult expr >> uses [uniqueV env g (scanVal c), ownedV env g (scanVal v)]
+      Plug c v -> ownedResult expr >> uses [uniqueV env g (VVal c RUnit), ownedV env g (VVal v RUnit)]
       -- after `Passes.LazyUpdate`, only a cell is memoized (not `[memoize-ptr]`)
-      Memoize c _ _ v -> do tc <- liftE (inferV env g (scanVal c))
+      Memoize c _ _ v -> do tc <- liftE (inferV env g (VVal c RUnit))
                             case tc of
-                              VType SCell{} (RProd []) -> ownedResult expr >> uses [ownedV env g v, ownedV env g (scanVal c)]
+                              VType SCell{} (RProd []) -> ownedResult expr >> uses [ownedV env g v, ownedV env g (VVal c RUnit)]
                               _ -> fail ("memoizing into a non-cell: " ++ show c)
-      CaseLit v alts def -> before (borrowedV env g (rawVal v)) (branches =<< mapM (checkE env g js q) (def : map snd alts))
+      CaseLit v alts def -> before (borrowedV env g (VVal SUnit v)) (branches =<< mapM (checkE env g js q) (def : map snd alts))
       _ -> fail "unexpected destructuring form"
   where
     ownedResult e = when (q == Unique) (fail ("unique result of an expression without one: " ++ show e))
@@ -785,8 +777,8 @@ checkE env g js q expr
 -- holds no references, so it is trivial there.
 destruct :: Env -> Gamma -> Joins -> Mode -> Bool -> VVal -> [([(Path,Ty)],VExpr)] -> L Use
 destruct env g js q nulls v alts
-  = case v of
-      Var z -> do zc <- keyOf z
+  = case varPath v of
+     Just z -> do zc <- keyOf z
                   rs <- sequence [alt zc bs e | (bs,e) <- alts]
                   tr <- get
                   let mark (whole,u)
@@ -816,5 +808,5 @@ destruct env g js q nulls v alts
                            tr' <- get
                            let views = S.fromList [child z s | (b,_) <- bs, s:_ <- [stepsFrom z b], alternative s]
                            return (whole, u{ uNet = rollUp tr' (uNet u), uTrivial = rollUp tr' (uTrivial u), uPeak = foldr (liftPeak tr') (uPeak u) views })
-      -- the binders borrow the variables of the scrutinee for the whole alternative
-      _ -> uses [borrowedV env g v, branches =<< sequence [roots env Borrowed bs (checkE env (bindAll bs g) js q e) | (bs,e) <- alts], borrowedV env g v]
+     -- the binders borrow the variables of the scrutinee for the whole alternative
+     _ -> uses [borrowedV env g v, branches =<< sequence [roots env Borrowed bs (checkE env (bindAll bs g) js q e) | (bs,e) <- alts], borrowedV env g v]

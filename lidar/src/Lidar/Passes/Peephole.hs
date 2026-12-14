@@ -13,7 +13,7 @@ import Data.Maybe( listToMaybe, mapMaybe )
 import qualified Data.Set as S
 import Lidar.Syntax
 import Lidar.Passes.Common( defGamma, descendTyped, NameSupply, freshFor, freshPathFrom, perBody )
-import Lidar.Traversal( fvA, fvE, lamsV, usedIn, bindAt )
+import Lidar.Traversal( varPath, whole, fvA, fvE, lamsV, usedIn, bindAt )
 import Lidar.Env( Env, envOf, M, ask, evalM, liftE, state )
 import Lidar.Query( Gamma, inferV, lamGamma )
 
@@ -26,16 +26,16 @@ expr :: S.Set Path -> Gamma -> VExpr -> H VExpr
 expr captures g e
   | Just (v,mk) <- hoistDeep e = do
       env <- ask
-      t <- liftE (inferV env g (scanVal v))
+      t <- liftE (inferV env g (VVal v RUnit))
       x <- state (freshPathFrom "hoist")
       let b = bindAt t x
-      expr captures g (Let b t (Ret (scanVal v)) (mk (SVar (bindScan b))))
+      expr captures g (Let b t (Ret (VVal v RUnit)) (mk (SVar (bindScan b))))
   | otherwise = do
       env <- ask
       e' <- descendTyped env g (lamsV lam) (expr captures) e
       return $ case e' of
         -- Removing the last use of a capture changes what closure creation consumes.
-        Proj (PartVar y) _ x b | let free = fvE b, not (usedIn x free)
+        Proj p _ x b | Just y <- varPath (whole p), let free = fvE b, not (usedIn x free)
                            , S.notMember y captures || S.member y free -> b
         _ -> e'
   where
@@ -69,7 +69,7 @@ children [] = Nest 0 Nothing
 children ns = Nest (1 + maximum (map depth ns)) (listToMaybe (mapMaybe hoist ns))
 
 nestV :: Int -> VVal -> Nest VVal
-nestV d (VVal s RUnit) = rebuild scanVal (nestS d s)
+nestV d (VVal s RUnit) = rebuild (`VVal` RUnit) (nestS d s)
 nestV _ (VVal SUnit r) = Nest (depthR r) Nothing
 nestV d (VVal s r) = children [rebuild (`VVal` r) (nestS (d+1) s), Nest (depthR r) Nothing]
 

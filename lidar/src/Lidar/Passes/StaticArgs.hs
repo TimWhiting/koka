@@ -61,7 +61,7 @@ import Data.Functor.Identity( Identity(..) )
 import Lidar.Name( Name )
 import Lidar.Syntax
 import Lidar.Types( Types(..) )
-import Lidar.Traversal( bindersE, descendAll, descendE, fvE, fvV, joinCaptures, joinRecCaptures, jumpArgs, lamsV, within
+import Lidar.Traversal( varPath, whole, bindersE, descendAll, descendE, fvE, fvV, joinCaptures, joinRecCaptures, jumpArgs, lamsV, within
                       , bindVal, bindParts, paramPaths )
 import Lidar.Passes.Common( mapAll, belowAny, borrowedOf, letGlobs, Scope(..), bindAlt, bindScope, defScope, inScope, restrictScope, scopeOf, substEIn, substJump, valueAt )
 
@@ -123,8 +123,8 @@ jaE decl joins outer borrowed scope expr
                e0' = jaE decl (M.insert j caps joins) outer borrowed scope e0
                args0 = transpose (jumpArgs j e0') ++ repeat []
                -- the reads of fields that every jump passes to an owned parameter
-               hoisted = [(y,p,i) | ((_,Owned,_),arg@(Var y) : vs) <- zip ps args0, all (== arg) vs, not (inScope y scope)
-                                  , y `notElem` bindersE e1', rs@((p@(PartVar z),i):_) <- [readsOf y e0'], all (== (p,i)) rs
+               hoisted = [(y,p,i) | ((_,Owned,_),arg : vs) <- zip ps args0, Just y <- [varPath arg], all (== arg) vs, not (inScope y scope)
+                                  , y `notElem` bindersE e1', rs@((p,i):_) <- [readsOf y e0'], Just z <- [varPath (whole p)], all (== (p,i)) rs
                                   , length rs == length (filter (== y) (bindersE e0')), inScope z scope]
                e2' = unread (S.fromList [y | (y,_,_) <- hoisted]) e0'
                scope' = bindScope [y | (y,_,_) <- hoisted] scope
@@ -140,13 +140,11 @@ jaE decl joins outer borrowed scope expr
                -- the description of every credit that the jumps pass to a credit without one
                describe (x,m,VType (SReuse f n Nothing) (RProd [])) vs
                  | (p:qs) <- [descOf v | v <- vs, not (isNoReuse v)], all (== p) qs, Just d <- p, described d
-                 = (x,m,scanV (SReuse f n (Just d)))
+                 = (x,m,VType (SReuse f n (Just d)) (RProd []))
                describe p _ = p
-               descOf v = case v of
-                            Var y -> M.findWithDefault Nothing y (dCredits decl)
-                            _ -> Nothing
+               descOf v = varPath v >>= \y -> M.findWithDefault Nothing y (dCredits decl)
                isNoReuse v = case v of
-                               VNoReuse _ _ -> True
+                               VVal (NoReuse _ _) RUnit -> True
                                _ -> False
                described (Contents _ v _) = all (`inScope` scope') (foldMap fvV v)
                (ps',body) = capture scope' (zipWith describe ps args) ys e1'
@@ -169,8 +167,8 @@ jaE decl joins outer borrowed scope expr
 varsOf :: VVal -> Maybe [Path]
 varsOf v
   = case v of
-      Var y -> Just [y]
-      Pair (Var y) (Var y') -> Just [y,y']
+      _ | Just y <- varPath v -> Just [y]
+      VVal (SVar y) (RVar y') -> Just [y,y']
       _ -> Nothing
 
 -- the join body captures the value `v` (variables) instead of each parameter with `Just v`,
@@ -200,7 +198,7 @@ readsOf :: Path -> VExpr -> [(Val,Int)]
 readsOf y expr = here ++ getConst (descendAll (\_ e -> Const (readsOf y e)) expr)
   where
     here = case expr of
-             Proj p@(PartVar _) i x _ | x == y -> [(p,i)]
+             Proj p i x _ | Just _ <- varPath (whole p), x == y -> [(p,i)]
              _ -> []
 
 -- remove the `[proj]`s that bind the variables `ys`

@@ -36,7 +36,7 @@ contifyProgram prog = perBody (\d -> evalM (contifyE (envOf prog) (defGamma d) (
 contifyE :: Env -> Gamma -> VExpr -> P VExpr
 contifyE env g expr
   = case expr of
-      Let f0 _ (Ret (VPtr _ lam@(Lam ps _ body))) rest
+      Let f0 _ (Ret (VVal (Ptr _ lam@(Lam ps _ body)) RUnit)) rest
         | let f = bindScan f0
         , tailOnly f rest
         , not (hasRegion body && any tokenTy (M.elems g))   -- no `[total]` region in token-threaded code

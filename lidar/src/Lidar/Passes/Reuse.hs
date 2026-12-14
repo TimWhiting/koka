@@ -118,7 +118,7 @@ typeOfName x = asks reGamma >>= liftE . (`inferVar` x)
 
 ruE :: VExpr -> R VExpr
 ruE expr
-  | Just result <- destructVWith (rewrite whole (visitVal ruV)) (rewrite scanVal (visitS ruV)) expr
+  | Just result <- destructVWith (rewrite whole (visitVal ruV)) (rewrite (`VVal` RUnit) (visitS ruV)) expr
   = result
   where
     rewrite wrap visit ds = do
@@ -165,7 +165,7 @@ ruE expr
                                   Just (S (SReuse _ _ d)) -> [d]
                                   _ -> [Nothing]
               modify (\s -> s{ rsPassed = M.insertWith (zipWith (++)) j (map (maybe [] described) rs) (rsPassed s) })
-              return (Jump j ts (vs' ++ [maybe (VNoReuse n Nothing) (\x -> VVal (SVar x) RUnit) r | (r,n) <- zip rs ns]))
+              return (Jump j ts (vs' ++ [maybe (VVal (NoReuse n Nothing) RUnit) (\x -> VVal (SVar x) RUnit) r | (r,n) <- zip rs ns]))
       CaseLit v alts def
         -> do es <- branches [([],e) | e <- map snd alts ++ [def]]
               return (CaseLit v (zip (map fst alts) es) (last es))
@@ -264,7 +264,7 @@ finishJoin j tvs ps body rs entry
        let describe d = case nub d of
                           [Just c@(Contents _ v _)] | all (`M.member` g) (foldMap fvV v) -> Just c
                           _ -> Nothing
-       return (Join j tvs (ps ++ [(scanBind r,Owned,scanV (SReuse MaybeEmpty n (describe d))) | ((r,n),d) <- zip rs (ds ++ repeat [])]) body entry')
+       return (Join j tvs (ps ++ [(scanBind r,Owned,VType (SReuse MaybeEmpty n (describe d)) (RProd [])) | ((r,n),d) <- zip rs (ds ++ repeat [])]) body entry')
 
 -- `drop x; e` as `let r = reuse x in drop x.contents; e` (reading the contents first)
 reuseDrop :: Path -> Path -> VExpr -> R VExpr
@@ -339,7 +339,7 @@ emptyE es expr
       _ -> runIdentity (descendE pure (emptyV es) (\_ e -> Identity (emptyE es e)) expr)
   where
     isNoReuse v = case v of
-                    VNoReuse _ _ -> True
+                    VVal (NoReuse _ _) RUnit -> True
                     _ -> False
 
 emptyV :: M.Map Path VType -> Visit Identity

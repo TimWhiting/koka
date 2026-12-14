@@ -7,11 +7,10 @@
 -----------------------------------------------------------------------------
 
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
-{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
 module Lidar.Types( Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents, collapse
                           , isPtr, forallA, scanPart, rawPart, mapScan, traverseScan, prodV, prodFields, pairType
                           , Sort(..), sortOf, partType, partFields
-                          , checkDupType, isShape, containsLinear, wellNull, eraseEv, castEvTypes, pattern Nullable, orNull, unNull, underNull
+                          , checkDupType, isShape, containsLinear, wellNull, eraseEv, castEvTypes, nullable, orNull, unNull, underNull
                           , withToken, unToken, isToken, holdsToken, tokenParam
                           , applyA, atAny, vtInt, vtString, vtChar, vtFloat
                           , rawV, pairV, rawOnly, viewScan, viewRaw, viewProd, viewSum, sortedProd, sortedSum
@@ -53,7 +52,7 @@ instance Types Ty where
   subst sub (S t) = S (substS sub t)
   subst _ (R r) = R r
   ftv (A a) = ftvA a
-  ftv (S t) = ftvV (scanV t)
+  ftv (S t) = ftvV (VType t (RProd []))
   ftv (R _) = []
   alphaEq (A a) (A b) = eqA a b
   alphaEq (S a) (S b) = eqS a b
@@ -147,7 +146,7 @@ partType units t
   = case sortOf t of
       Unit | units == Raw -> (VType (SProd []) (RProd []),t)
       Raw -> (VType (SProd []) (RProd []),t)
-      _ -> (scanV (scanPart t),rawV (rawPart t))
+      _ -> (VType (scanPart t) (RProd []),rawV (rawPart t))
 
 -- Fields of one part of a mixed product, in source order. Keep units on the scan side.
 partFields :: Sort -> [(a,VType)] -> [(a,VType)]
@@ -162,8 +161,8 @@ atAny :: AType
 atAny = AAny
 
 vtInt, vtString, vtChar, vtFloat :: VType
-vtInt    = scanV (SPtr (APrim PInt))
-vtString = scanV (SPtr (APrim PString))
+vtInt    = VType (SPtr (APrim PInt)) (RProd [])
+vtString = VType (SPtr (APrim PString)) (RProd [])
 vtChar   = rawV (RRaw RChar)
 vtFloat  = rawV (RRaw RFloat64)
 
@@ -319,13 +318,17 @@ eqContentsMaybe _ _ = False
 eqContents :: VVal -> VVal -> Bool
 eqContents p0 q0 = go (collapse p0) (collapse q0)
   where
-    go p q = case (p,q) of
-      (Inj i t x, Inj j u y) -> i == j && eqV t u && go x y
-      (Pair s r, Pair t u) -> go s t && go r u
-      (Tuple as, Tuple bs) -> length as == length bs && and (zipWith go as bs)
-      (VPack t ts x, VPack u us y) -> eqS t u && eqAs ts us && go (scanVal x) (scanVal y)
-      (VTyApp x ts, VTyApp y us) -> go (scanVal x) (scanVal y) && eqAs ts us
-      (VUp x, VUp y) -> go (scanVal x) (scanVal y)
+    go (VVal s r) (VVal t u) = goS s t && goR r u
+    goS p q = case (p,q) of
+      (SInj i t x, SInj j u y) -> i == j && eqS t u && goS x y
+      (STuple as, STuple bs) -> eqList goS as bs
+      (Pack t ts x, Pack u us y) -> eqS t u && eqAs ts us && goS x y
+      (TyApp x ts, TyApp y us) -> goS x y && eqAs ts us
+      (Up x, Up y) -> goS x y
+      _ -> p == q
+    goR p q = case (p,q) of
+      (RInj i t x, RInj j u y) -> i == j && eqR t u && goR x y
+      (RTuple as, RTuple bs) -> eqList goR as bs
       _ -> p == q
 
 -- The normal form of a description: a value built from the children of a variable is that
@@ -334,21 +337,25 @@ collapse :: VVal -> VVal
 collapse (VVal s r) = VVal (goS s) (goR r)
   where
     goS v = case v of
-      STuple ws -> tuple SVar STuple scanVal (map goS ws)
-      SInj i t w -> let w' = goS w in maybe (SInj i t w') SVar (parentAt (SInjV i (tagCon i)) (scanVal w'))
-      Pack t ts w -> let w' = goS w in maybe (Pack t ts w') SVar (parentAt SPack (scanVal w'))
+      STuple ws -> tuple SVar STuple scanPath (map goS ws)
+      SInj i t w -> let w' = goS w in maybe (SInj i t w') SVar (parentAt (SInjV i (tagCon i)) (scanPath w'))
+      Pack t ts w -> let w' = goS w in maybe (Pack t ts w') SVar (parentAt SPack (scanPath w'))
       TyApp w ts -> TyApp (goS w) ts
       Up w -> Up (goS w)
       _ -> v
     goR v = case v of
-      RTuple ws -> tuple RVar RTuple rawVal (map goR ws)
-      RInj i t w -> let w' = goR w in maybe (RInj i t w') RVar (parentAt (SInjV i (tagCon i)) (rawVal w'))
+      RTuple ws -> tuple RVar RTuple rawPath (map goR ws)
+      RInj i t w -> let w' = goR w in maybe (RInj i t w') RVar (parentAt (SInjV i (tagCon i)) (rawPath w'))
       _ -> v
-    tuple var build embed ws
-      = case sequence [parentAt (SField i (posField i)) (embed w) | (i,w) <- zip [0..] ws] of
+    tuple var build path ws
+      = case sequence [parentAt (SField i (posField i)) (path w) | (i,w) <- zip [0..] ws] of
           Just (x:xs) | all (== x) xs -> var x
           _ -> build ws
-    parentAt step (Var (Path x ss@(_:_))) | last ss == step = Just (Path x (init ss))
+    scanPath (SVar x) = Just x
+    scanPath _ = Nothing
+    rawPath (RVar x) = Just x
+    rawPath _ = Nothing
+    parentAt step (Just (Path x ss@(_:_))) | last ss == step = Just (Path x (init ss))
     parentAt _ _ = Nothing
 
 eqVs :: [VType] -> [VType] -> Bool
@@ -472,9 +479,6 @@ wellNull ty
 
 -- `V?` is the type V with `?` on the scan part, also when that part is 𝟙 (see "Nullable
 -- values" in `Lidar.Syntax`)
-pattern Nullable :: VType -> VType
-pattern Nullable t <- (nullable -> Just t)
-
 nullable :: VType -> Maybe VType
 nullable t
   = case t of
@@ -485,17 +489,17 @@ nullable t
 orNull :: VType -> VType
 orNull t
   = case t of
-      Nullable _ -> t
+      VType SOrNull{} _ -> t
       VType s r -> VType (SOrNull s) r
 
 -- the type `V` of `V?`, or the type itself
 unNull :: VType -> VType
-unNull (Nullable t) = unNull t
+unNull v | Just t <- nullable v = unNull t
 unNull t = t
 
 -- a function applied to `V` in `V?`, or to the type itself
 underNull :: (VType -> VType) -> VType -> VType
-underNull f (Nullable t) = orNull (f t)
+underNull f v | Just t <- nullable v = orNull (f t)
 underNull f t = f t
 
 -- the types `A*?` and `A*` of a `[cast-ev]`, also as the results `A*? ⊗ World` and `A* ⊗ World`
@@ -503,7 +507,7 @@ underNull f t = f t
 castEvTypes :: VType -> VType -> Bool
 castEvTypes u t
   = case (u,t) of
-      (VType (SOrNull p@(SPtr _)) (RProd []), VType (SPtr _) (RProd [])) -> alphaEq (scanV p) t
+      (VType (SOrNull p@(SPtr _)) (RProd []), VType (SPtr _) (RProd [])) -> alphaEq (VType p (RProd [])) t
       _ | Just u0 <- unToken u, Just t0 <- unToken t -> castEvTypes u0 t0
       _ -> False
 
@@ -641,7 +645,7 @@ eqList eq xs ys = length xs == length ys && and (zipWith eq xs ys)
 
 -- ⟨𝟙 | R⟩, spelled as a scan type if R is a tree of units
 rawV :: RType -> VType
-rawV r = maybe (VType (SProd []) r) scanV (unitTree r)
+rawV r = maybe (VType (SProd []) r) (`VType` RProd []) (unitTree r)
   where
     unitTree (RProd fs) = SProd <$> traverse (traverse unitTree) fs
     unitTree _ = Nothing
@@ -673,20 +677,20 @@ viewRaw _ = Nothing
 -- The fields of a product of one sort, for `[proj]`.
 viewProd :: VType -> Maybe [(Field,VType)]
 viewProd (VType (SProd []) (RProd [])) = Nothing
-viewProd (VType (SProd fs) (RProd [])) = Just (map (fmap scanV) fs)
+viewProd (VType (SProd fs) (RProd [])) = Just (map (fmap (`VType` RProd [])) fs)
 viewProd (VType (SProd []) (RProd fs)) = Just (map (fmap rawV) fs)
 viewProd _ = Nothing
 
 -- The alternatives of a sum, for `[inj]` and `[case-v]`.
 viewSum :: VType -> Maybe [(Con,VType)]
-viewSum (VType (SSum ts) (RProd [])) = Just (map (fmap scanV) ts)
+viewSum (VType (SSum ts) (RProd [])) = Just (map (fmap (`VType` RProd [])) ts)
 viewSum (VType (SProd []) (RSum ts)) = Just (map (fmap rawV) ts)
 viewSum _ = Nothing
 
 -- the product of fields of one sort (a tree of units is a scan product)
 sortedProd :: [(Field,VType)] -> Maybe VType
 sortedProd fs
-  | Just ss <- traverse (traverse viewScan) fs = Just (scanV (SProd ss))
+  | Just ss <- traverse (traverse viewScan) fs = Just (VType (SProd ss) (RProd []))
   | Just rs <- traverse (traverse viewRaw) fs = Just (rawV (RProd rs))
   | otherwise = Nothing
 
@@ -694,7 +698,7 @@ sortedProd fs
 sortedSum :: [(Con,VType)] -> Maybe VType
 sortedSum ts
   | Just rs <- traverse (traverse viewRaw) ts = Just (rawV (RSum rs))
-  | Just ss <- traverse (traverse viewScan) ts = Just (scanV (SSum ss))
+  | Just ss <- traverse (traverse viewScan) ts = Just (VType (SSum ss) (RProd []))
   | otherwise = Nothing
 
 -- `∃ā. V`, which binds the variables in the scan part
@@ -706,12 +710,12 @@ existsV tvs t@(VType s r)
 
 -- the type S of `S?`, for `[is-null]` (a pair is tested by its scan part)
 viewOrNull :: VType -> Maybe VType
-viewOrNull (VType (SOrNull s) (RProd [])) = Just (scanV s)
+viewOrNull (VType (SOrNull s) (RProd [])) = Just (VType s (RProd []))
 viewOrNull _ = Nothing
 
 -- the binders and body of `∃ā. S`, for `[unpack]`
 viewExists :: VType -> Maybe ([TVar],VType)
-viewExists (VType (SExists vs s) (RProd [])) = Just (vs,scanV s)
+viewExists (VType (SExists vs s) (RProd [])) = Just (vs,VType s (RProd []))
 viewExists _ = Nothing
 
 -- the labels of the fields of a product of one sort, also under an existential
@@ -759,7 +763,7 @@ widthBits w = case w of { W8 -> 8; W16 -> 16; W32 -> 32; W64 -> 64; WSize -> 64;
 varType :: Ty -> Maybe VType
 varType t
   = case t of
-      S s -> Just (scanV s)
+      S s -> Just (VType s (RProd []))
       R r -> Just (rawV r)
       A _ -> Nothing
 

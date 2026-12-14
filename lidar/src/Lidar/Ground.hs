@@ -96,8 +96,8 @@ groundBody constEval sigs globals body
                         Just ((x,inst tvs tys t,GGlob g tys) : b2, r2)
                 -- a cast binds its scrutinee at the target type
                 LetCast v b x e' -> do (b2,r2) <- chain e'
-                                       let t = scanV (SPtr b)
-                                       Just ((bindAt t x,t,GValue (scanVal v)) : b2, r2)
+                                       let t = VType (SPtr b) (RProd [])
+                                       Just ((bindAt t x,t,GValue (VVal v RUnit)) : b2, r2)
                 Dup _ _ e' -> chain e'
                 _ -> Nothing
     -- each binding uses only the variables bound before it
@@ -111,23 +111,28 @@ groundBody constEval sigs globals body
 groundV :: S.Set Path -> VVal -> Bool
 groundV bound = gv
   where
-    gv val = case val of
-               Var x -> S.member x bound
-               UnitV -> True
-               Small _ -> True
-               Lit lit -> groundLit lit
-               Inj _ _ v -> gv v
-               Pair s r -> gv s && gv r
-               Tuple vs -> all gv vs
-               VPtr _ a -> ga a
-               VPack _ _ v -> gv (scanVal v)
-               VTyApp v _ -> gv (scanVal v)
-               VUp v -> gv (scanVal v)
-               VSome v -> gv (scanVal v)
-               VHole -> False
-               VContext _ _ -> False
-               VNoReuse _ _ -> False
-               VNull _ -> False
+    gv (VVal s r) = gs s && gr r
+    gs val = case val of
+      SVar x -> S.member x bound
+      SUnit -> True
+      SLit _ -> True
+      SInj _ _ v -> gs v
+      STuple vs -> all gs vs
+      Ptr _ a -> ga a
+      Pack _ _ v -> gs v
+      TyApp v _ -> gs v
+      Up v -> gs v
+      Some v -> gs v
+      Hole -> False
+      Context _ _ -> False
+      NoReuse _ _ -> False
+      Null _ -> False
+    gr val = case val of
+      RVar x -> S.member x bound
+      RUnit -> True
+      RLit lit -> groundLit lit
+      RInj _ _ v -> gr v
+      RTuple vs -> all gr vs
     ga a = case a of
              Fun _ -> True
              UnitA -> True

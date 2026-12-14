@@ -39,7 +39,7 @@ import qualified Data.Map as M
 import Lidar.Syntax
 import Lidar.Types( scanPart )
 import Lidar.Build( compose )
-import Lidar.Traversal( child, fieldsAt, scrutVar, stepsFrom, subexprs, within, scanBind, bindTys )
+import Lidar.Traversal( varPath, whole, child, fieldsAt, scrutVar, stepsFrom, subexprs, within, scanBind, bindTys )
 import Lidar.Passes.Common( trivialTy, defGamma, typedChildren, NameSupply, freshFor, freshNameFrom, perBody, projectAll, scopeOf )
 import Lidar.Env( Env, envOf, boxContents, M, ask, evalM, liftE, local, state )
 import Lidar.Query( Gamma, bindAll, inferAVar, reuseCredit, reuseBoxGamma, reuseDef )
@@ -97,7 +97,7 @@ reuseBox t r = reads False []
       = case expr of
           Free r' e | r' == r, not plain -> reads True ds e
           Deref (SVar x) _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
-          Proj (PartVar x) _ _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
+          Proj v _ _ _ | Just x <- varPath (whole v), Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
           LetCast (SVar x) _ _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
           Unfold x _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
           Drop y e | Just f <- fieldOf y -> reads plain (ds ++ [(Drop y,f)]) e
@@ -109,15 +109,15 @@ reuseBox t r = reads False []
            s <- liftE (inferAVar g t >>= boxContents)
            t'@(VType (SReuse _ n desc) (RProd [])) <- liftE (reuseCredit g t)
            g' <- liftE (reuseBoxGamma g t r)
-           let passed = dupExcept env g (map snd ds) p (scanV (scanPart s))
+           let passed = dupExcept env g (map snd ds) p (VType (scanPart s) (RProd []))
                dropped = compose (map fst ds)
            body <- withGamma (if plain then M.delete r g' else g') (dsE e)
            if null ds && not plain then liftE (reuseDef g t r body)
-           else if plain && drops (dropped (Ret UnitV)) > dropsPerPassed * dups (passed (Ret UnitV)) then return (passed (Drop t body))
+           else if plain && drops (dropped (Ret (VVal SUnit RUnit))) > dropsPerPassed * dups (passed (Ret (VVal SUnit RUnit))) then return (passed (Drop t body))
            else do j <- state (freshNameFrom "dsj")
                    let (ps,give,giveNone)
                          | plain = ([],Free (child t SCredit) (Jump j [] []),Jump j [] [])
-                         | otherwise = ([(scanBind r,Owned,t')],Jump j [] [VVal (SVar (child t SCredit)) RUnit],Jump j [] [VNoReuse n desc])
+                         | otherwise = ([(scanBind r,Owned,t')],Jump j [] [VVal (SVar (child t SCredit)) RUnit],Jump j [] [VVal (NoReuse n desc) RUnit])
                    return (Join j [] ps body (IfUnique t (Destruct t (dropped give)) (passed (Drop t giveNone))))
 
 -- Duplicate `v : t` except for its fields `xs`, which the unique branch drops.

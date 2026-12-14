@@ -22,7 +22,7 @@ import Type.Type( lazyName, conInfoName )
 import Lidar.Syntax
 import Backend.Typed.LidarName( toLidar )
 import Lidar.Env( Env(..), LazyInfo(..), reuseSize, lazySides )
-import Lidar.Traversal( descendAll, fvE, bindPaths, bindVar )
+import Lidar.Traversal( varPath, descendAll, fvE, bindPaths, bindVar )
 import Backend.Typed.Elab.TypeInfo( conFieldTypes, lazyIndirectIndex )
 import Backend.Typed.Elab.Monad( E, fresh )
 
@@ -69,7 +69,7 @@ whnfTests expr
     -- the test of `x`, after the lets of its tag argument
     whnfTest e
       = case e of
-          Call f [_] [Var x, _] | f `elem` map toLidar [nameLazyIsWhnf, nameLazyPtrIsWhnf] -> Just (x,id)
+          Call f [_] [v, _] | Just x <- varPath v, f `elem` map toLidar [nameLazyIsWhnf, nameLazyPtrIsWhnf] -> Just (x,id)
           Let y t e1 e2 -> (\(x,pre) -> (x,Let y t e1 . pre)) <$> whnfTest e2
           _ -> Nothing
     -- the join points before the case on the result of the test

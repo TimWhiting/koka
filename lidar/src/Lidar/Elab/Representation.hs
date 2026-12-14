@@ -25,7 +25,7 @@ import Lidar.Traversal( child )
 
 -- a value at a type variable: `a*`
 varV :: TVar -> VType
-varV v = scanV (SPtr (AVar v))
+varV v = VType (SPtr (AVar v)) (RProd [])
 
 -- The index of an alternative is its position among the constructors. Filtering alternatives
 -- preserves their indices.
@@ -38,7 +38,7 @@ sumOf ts = ASum (sumAlts ts)
 
 -- the boxed type that instantiates a type variable for a Koka type argument of type `V` (Koka's
 -- `box`); a closure there takes and returns `boxrep`s of its types (Koka's `boxedFunType`).
--- `rep` is idempotent (`rep (scanV (SPtr (rep t))) == rep t`), so that
+-- `rep` is idempotent (`rep (VType (SPtr (rep t)) (RProd [])) == rep t`), so that
 -- `list<() -> a>[a := rep float64]` is `list<rep (() -> float64)>` without a deep coercion.
 rep :: VType -> AType
 rep t
@@ -48,7 +48,7 @@ rep t
 
 -- the representation of a value of type `V` at a type variable
 boxrep :: VType -> VType
-boxrep t = scanV (SPtr (rep t))
+boxrep t = VType (SPtr (rep t)) (RProd [])
 
 -- A result that may yield stays one (`boxrep(W)?`), and the token stays a token
 -- (`(boxrep(V), World) -> boxrep(W)? ⊗ World`).
@@ -109,8 +109,8 @@ shapeLeaves t
       _ -> [ABox t]
 
 tapp :: SVal -> [AType] -> VVal
-tapp v []  = scanVal v
-tapp v tys = VTyApp v tys
+tapp v []  = VVal v RUnit
+tapp v tys = VVal (TyApp v tys) RUnit
 
 injA :: [AType] -> Int -> AVal -> AVal
 injA [_] 0 v = v
@@ -132,14 +132,14 @@ caseSum cons shapes a branch
 -- the value of type `t` whose only field (`scalarField`) is `w`; the existentials of `t` do not
 -- occur in its fields, which are units apart from `w`
 withField :: VType -> VVal -> VVal
-withField (VType s (RProd [])) (VVal w RUnit) = scanVal (field s w)
+withField (VType s (RProd [])) (VVal w RUnit) = VVal (field s w) RUnit
   where
     field (SProd []) _ = SUnit
     field (SProd fs) v = STuple [field t (if j == i then v else SUnit) | (j,(_,t)) <- zip [0..] fs]
-      where i = leafField (map (fmap scanV) fs)
+      where i = leafField (map (fmap (`VType` RProd [])) fs)
     field t@(SExists tvs b) v = Pack t (map (const atAny) tvs) (field b v)
     field _ v = v
-withField (VType (SProd []) r) (VVal SUnit w) = rawVal (field r w)
+withField (VType (SProd []) r) (VVal SUnit w) = VVal SUnit (field r w)
   where
     field (RProd []) _ = RUnit
     field (RProd fs) v = RTuple [field t (if j == i then v else RUnit) | (j,(_,t)) <- zip [0..] fs]
@@ -169,8 +169,8 @@ viewMixedSum :: VType -> Maybe [(Con,VType,VType)]
 viewMixedSum t
   = case t of
       VType (SSum ss) (RSum rs) | conNames ss == conNames rs
-        -> Just [(c,scanV x,rawV y) | ((c,x),(_,y)) <- zip ss rs]
-      VType (SSum ts) (RProd []) -> Just [(c,scanV x,VType (SProd []) (RProd [])) | (c,x) <- ts]
+        -> Just [(c,VType x (RProd []),rawV y) | ((c,x),(_,y)) <- zip ss rs]
+      VType (SSum ts) (RProd []) -> Just [(c,VType x (RProd []),VType (SProd []) (RProd [])) | (c,x) <- ts]
       VType (SProd []) (RSum ts) -> Just [(c,VType (SProd []) (RProd []),rawV y) | (c,y) <- ts]
       _ -> Nothing
   where
@@ -207,12 +207,13 @@ funPair a b
 
 -- a top-level function applied to all its type arguments; as a closure its parameters are owned
 knownFun :: VVal -> [AType] -> Maybe (Name,[AType])
-knownFun v tys
-  = case v of
-      VTyApp w tys'                                           -> knownFun (scanVal w) (tys' ++ tys)
-      VPtr (AForall tvs _) (Fun f) | length tvs == length tys -> Just (f,tys)
-      VPtr (AFun _ _) (Fun f)      | null tys                 -> Just (f,tys)
-      _                                                      -> Nothing
+knownFun (VVal s RUnit) tys = go s tys
+  where
+    go (TyApp w ts) args = go w (ts ++ args)
+    go (Ptr (AForall tvs _) (Fun f)) args | length tvs == length args = Just (f,args)
+    go (Ptr (AFun _ _) (Fun f)) [] = Just (f,[])
+    go _ _ = Nothing
+knownFun _ _ = Nothing
 
 -- The value of the constructor with index i of the datatype `T⟨B̄⟩`, given its fields `v` (a
 -- value of its field types, padded, in scan/raw order for a mixed alternative) and the types of their existentials: an injection into
@@ -229,7 +230,7 @@ conValue tdefs tname args i exSub v
                               t -> return (pack t)
              BodyRef b -> do let t = ACon tname args
                              w <- inj (inst tvs args b)
-                             return (VPtr t (Fold t w))
+                             return (VVal (Ptr t (Fold t w)) RUnit)
              _ -> fail ("constructing a value of the datatype " ++ show tname ++ ", which has no constructors")
       _ -> fail ("unknown datatype " ++ show tname)
   where

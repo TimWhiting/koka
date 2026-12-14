@@ -56,7 +56,7 @@ import Data.Monoid( Any(..), All(..) )
 import Control.Monad.State
 import Lidar.Syntax
 import Lidar.Types( collapse )
-import Lidar.Traversal( Visit(..), child, descendA, descendAll, descendE, descendV, fvE, fvV, bindPaths, bindVal
+import Lidar.Traversal( varPath, tupleValues, Visit(..), child, descendA, descendAll, descendE, descendV, fvE, fvV, bindPaths, bindVal
                       , contentsOf )
 import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, substJump )
 
@@ -78,7 +78,7 @@ fillE expr
                   s' = substJump j (\ts vs -> Jump j ts [if k == i then VVal (SVar c) RUnit else v | (k,v) <- zip [0..] vs]) s
               Join j tvs ps' <$> fillE e <*> (IfUnique z <$> fillE u <*> (fill <$> fillE s'))
       -- the definition of `reuse` (`reuseDef`)
-      Let r (VType (SReuse MaybeEmpty n p) (RProd [])) (IfUnique z u (Dup 1 y (Drop z' (Ret VNoReuse{})))) e
+      Let r (VType (SReuse MaybeEmpty n p) (RProd [])) (IfUnique z u (Dup 1 y (Drop z' (Ret (VVal NoReuse{} RUnit))))) e
         | y == child z SScan, z' == z, describes z p, consumed (bindScan r) e
         -> do c <- state (freshPathFrom "fc")
               u' <- fillE u
@@ -98,8 +98,8 @@ describes z p
 -- keep a field of it, and a fresh block with its header otherwise
 filled :: Path -> Path -> Int -> Maybe Contents -> VExpr -> Path -> (VType,VExpr -> VExpr)
 filled z r n p e c
-  | keepsField z r e = (scanV (SReuse Full n p),CopyCredit z c)
-  | otherwise = (scanV (SReuse Full n (forget <$> p)),AllocCredit z c)
+  | keepsField z r e = (VType (SReuse Full n p) (RProd []),CopyCredit z c)
+  | otherwise = (VType (SReuse Full n (forget <$> p)) (RProd []),AllocCredit z c)
   where forget (Contents k _ s) = Contents k Nothing s
 
 -- whether some allocation in the credit `r` keeps a field of the block of `z`: its payload is
@@ -110,12 +110,13 @@ keepsField :: Path -> Path -> VExpr -> Bool
 keepsField z r = any keeps . allocsE
   where
     keeps v = any (keepsPart (collapse v)) (bindPaths (contentsOf z))
-    keepsPart v zc = case v of
-                       Var y -> y == zc
-                       Tuple ws -> or (zipWith (isField zc) [0..] ws)
-                       _ -> False
-    isField zc i (Var (Path x ss)) | (SField j _ : rs) <- reverse ss = j == i && Path x (reverse rs) == zc
-    isField _ _ (Inj _ _ UnitV) = True
+    keepsPart v zc
+      | Just y <- varPath v = y == zc
+      | Just ws <- tupleValues v = or (zipWith (isField zc) [0..] ws)
+      | otherwise = False
+    isField zc i v | Just (Path x ss) <- varPath v, (SField j _ : rs) <- reverse ss = j == i && Path x (reverse rs) == zc
+    isField _ _ (VVal (SInj _ _ SUnit) RUnit) = True
+    isField _ _ (VVal SUnit (RInj _ _ RUnit)) = True
     isField _ _ _ = False
     allocsE = getConst . descendE (const (Const [])) (Inspect allocsV) (\_ e -> Const (allocsE e))
     allocsV = getConst . descendV (Const . allocsA) (Inspect allocsV)
@@ -176,8 +177,8 @@ boxesIn r = getAny . getConst . descendV (Const . Any . boxesInA) (Inspect (Any 
 
 -- whether a value uses the credit as a value (and not by allocating in it)
 varIn :: Path -> VVal -> Bool
-varIn r v = case v of
-              Var x -> x == r
-              _ -> getAny (getConst (descendV (Const . Any . varInA) (Inspect (Any . varIn r)) v))
+varIn r v
+  | Just x <- varPath v = x == r
+  | otherwise = getAny (getConst (descendV (Const . Any . varInA) (Inspect (Any . varIn r)) v))
   where
     varInA a = getAny (getConst (descendA (const (Const (Any False))) (Const . Any . varInA) (Inspect (Any . varIn r)) a))

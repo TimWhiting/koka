@@ -69,7 +69,7 @@ import Data.Functor.Identity( Identity(..) )
 import Data.Maybe( fromMaybe, isJust )
 import Lidar.Name( Name )
 import Lidar.Syntax
-import Lidar.Traversal( child, descendAll, descendE, fvE, fvFrom, fvV, hasRegion, jumpArgs, lamsV, stepsFrom, subexprs
+import Lidar.Traversal( varPath, injection, child, descendAll, descendE, fvE, fvFrom, fvV, hasRegion, jumpArgs, lamsV, stepsFrom, subexprs
                       , usedIn, within, visitV, root, bindPaths, bindVal, bindParts, paramPaths, whole )
 import Lidar.Passes.Common( mapAll, NameSupply, SubstExpr, Replacement(..), lookupPrefix, renaming, tupleField, bindSub, cloneE, defGamma, defResult, defScope, descendTyped, freshFor, freshNameFrom, lamsTyped, nonNull, perBody, project, scopeOf, someVal, substEIn, substJump, substJumpM, substV, substStep, subTypes, substTypesE, valueAt, withoutNull, withSubexprs )
 import Lidar.Types( Types(..) )
@@ -156,25 +156,24 @@ selected known expr
       Nothing -> vals
 
 knownValue :: M.Map Path Val -> Val -> Maybe Val
-knownValue vals (PartVar x) = do Replace v <- valueAt vals x
-                                 return v
+knownValue vals w | Just x <- varPath (whole w) = do
+  Replace v <- valueAt vals x
+  return v
 knownValue _ v = Just v
 
 copyE :: SubstExpr
 copyE scope sub expr
   = case expr of
       Let x _ (Ret v) e | parts <- bindParts x (substV sub v), all (copied . snd) parts
-        -> copyE scope (bindSub [(z,y) | (z,PartVar y) <- parts] (units parts)) e
+        -> copyE scope (bindSub [(z,y) | (z,w) <- parts, Just y <- [varPath (whole w)]] (units parts)) e
       _ -> inlineApply (substStep copyE scope sub expr)
   where
-    copied v = case v of
-                 PartVar _ -> True
-                 _ -> unit v
+    copied v = varPath (whole v) /= Nothing || unit v
     -- a part of unit type can still be used after the binder is gone
     units parts p = case [v | (z,v) <- parts, z == p, unit v] of
                       v:_ -> Just (Replace v)
                       [] -> sub p
-    unit v = whole v == UnitV
+    unit v = whole v == VVal SUnit RUnit
 
 -- Copy propagation exposes let-bound adapters that elaboration cannot fuse.
 -- Inline only an immediate, single call, including one whose result is let-bound, and not a
@@ -183,7 +182,7 @@ copyE scope sub expr
 inlineApply :: VExpr -> VExpr
 inlineApply expr
   = case expr of
-      Let f0 _ (Ret (VPtr _ (Lam ps _ body))) rest | not (hasRegion body)
+      Let f0 _ (Ret (VVal (Ptr _ (Lam ps _ body)) RUnit)) rest | not (hasRegion body)
         -> let f = bindScan f0
                apply (Deref (SVar x) g (App h vs))
                  | x == f, g == h, length ps == length vs
@@ -251,7 +250,7 @@ appendFresh x k expr
     appended d e = case e of
                      Let y t e1 e2 | Just e1' <- append d e1, S.notMember d (fvE e2) -> Just (Let y t e1' e2)
                      _ -> append d e
-    append d (Append c (SVar z)) | z == d, S.notMember d (fvV (scanVal c)) = Just (Append c k)
+    append d (Append c (SVar z)) | z == d, S.notMember d (fvV (VVal c RUnit)) = Just (Append c k)
     append _ _ = Nothing
 
 -- bindings whose results are all `some`, without their null test (`nonNull`)
@@ -304,7 +303,7 @@ decided :: M.Map Path Val -> VExpr -> Maybe (Path,VExpr)
 decided known expr
   = case expr of
       CaseV v alts
-        | Just (Inj i _ _) <- whole <$> knownValue known v
+        | Just i <- knownValue known v >>= injection
         -> alt i alts Nothing
       CaseA v alts def
         | Just (InjA i _ _) <- knownAt known v

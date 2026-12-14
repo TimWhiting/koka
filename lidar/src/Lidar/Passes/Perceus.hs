@@ -78,7 +78,7 @@ import Data.Functor.Identity( runIdentity )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Build( K, compose )
-import Lidar.Traversal( Visit(..), Destructuring(..), child, descendA, descendE, descendV, destructAOf, destructVOf
+import Lidar.Traversal( varPath, Visit(..), Destructuring(..), child, descendA, descendE, descendV, destructAOf, destructVOf
                       , dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpTargets, lamsV, sameBlock, scrutVar
                       , stepsFrom, takesContents, usedIn, within, visitS, visitV, descendS, descendR, destructVWith
                       , owning, bindPaths, bindAt, valAt, scanBind, bindTys, paramTys, bindVal, contentsOf, paramPaths
@@ -146,7 +146,7 @@ prepare pe expr
                   rebind vt = do c <- lift (fresh "c")
                                  prepare pe (Let (bindAt vt c) vt (Ret (valAt vt x)) (inClosures (\_ _ -> renamePath x c)))
               case t of
-                S s -> rebind (scanV s)
+                S s -> rebind (VType s (RProd []))
                 R r -> rebind (rawV r)
                 -- A boxed operand cannot be let-bound. Rebuild one alias at a time
                 -- inside the closure, so that p.deref.fold can share a capture of p.
@@ -187,7 +187,7 @@ prepare pe expr
       Call f tys vs
         | ((i,v):_) <- [(i,v) | (i,(Borrowed,v)) <- zip [0..] (zip (paramModes env f (length vs)) vs), not (borrowable v)]
         -> letVal "a" v (\s t -> Call f tys (take i vs ++ [bindVal s t] ++ drop (i+1) vs))
-      _ | Just result <- destructVWith (prepareScrut whole variable) (prepareScrut scanVal (\s _ -> SVar (bindScan s))) expr
+      _ | Just result <- destructVWith (prepareScrut whole variable) (prepareScrut (`VVal` RUnit) (\s _ -> SVar (bindScan s))) expr
         -> result
       _ -> next expr
   where
@@ -201,7 +201,7 @@ prepare pe expr
     lam ps _ e = lift (prepareClosed pe{ peGamma = lamGamma ps e g, peBorrowed = S.empty } e)
     variable (Bind x y) t = if rawOnly t then RV (RVar y) else SV (SVar x)
     prepareScrut wrap var ds = case wrap (dsScrut ds) of
-      Var _ -> next (nameChildren expr)
+      v | Just _ <- varPath v -> next (nameChildren expr)
       v -> letVal "s" v (\s t -> dsBuild ds (var s t) (map snd (dsAlts ds)))
     letVal prefix v k = do t <- lift (liftE (inferV env g v))
                            s <- bindAt t <$> lift (fresh prefix)
@@ -305,7 +305,7 @@ topmost = tops . S.toAscList
 pointer :: Ty -> Bool
 pointer t
   = case t of
-      S s -> isPtr (scanV s)
+      S s -> isPtr (VType s (RProd []))
       R _ -> False
       A _ -> True
 
@@ -369,8 +369,8 @@ settle :: PEnv -> Live -> Path -> VExpr -> P VExpr
 settle pe live z body
   = do t <- tyOfVar pe z
        case t of
-         S s0 | Just _ <- viewProd (scanV s0) -> do
-           let fields = [f | f@(_,_,s) <- fieldsAt z (scanV s0), not (trivialV (peEnv pe) s)]
+         S s0 | Just _ <- viewProd (VType s0 (RProd [])) -> do
+           let fields = [f | f@(_,_,s) <- fieldsAt z (VType s0 (RProd [])), not (trivialV (peEnv pe) s)]
                missing = [f | f@(y,_,_) <- fields, M.notMember y (peGamma pe)]
            projectAll (scopeOf []) z missing <$> enter (bind pe [(y,S (scanPart s)) | (y,_,s) <- missing]) live [y | (y,_,_) <- fields] (Done body)
          _ | not (pointer t) -> enter pe live (childrenOf pe z) (Done body)
@@ -415,7 +415,7 @@ dropNames pe xs e = foldM (\body x -> step body (longestAlias pe x)) e (reverse 
                        _ -> return ()
                      let discard = dropValue (trivialTy (peEnv pe)) (fresh "d") (scopeOf (M.keys (peGamma pe))) x t body
                      case (t,childrenOf pe x) of
-                       (S s,_) | Just _ <- viewProd (scanV s) -> discard
+                       (S s,_) | Just _ <- viewProd (VType s (RProd [])) -> discard
                        (_,ps@(_:_)) | not (pointer t) -> dropNames pe ps body
                        _ -> discard
 
@@ -456,7 +456,7 @@ readOf expr
 leadingRead :: VExpr -> Bool
 leadingRead expr
   = case expr of
-      Proj (PartVar _) _ _ _ -> True
+      Proj v _ _ _ | Just _ <- varPath (whole v) -> True
       Unbox{} -> True
       Unscalar{} -> True
       Deref (SVar _) x (Unscalar z _ _) -> x == z
@@ -520,7 +520,7 @@ percExpr pe live expr
               (u,e') <- percB pe' live e
               (,) (removeWithin k u) . Total k <$> enter pe' (S.union live u) [k] e'
       CaseLit v alts def
-        -> do (u,es) <- branches pe live (usesOf pe (S.toList (fvV (rawVal v)))) [Branch pe [] [] e | e <- map snd alts ++ [def]] []
+        -> do (u,es) <- branches pe live (usesOf pe (S.toList (fvV (VVal SUnit v)))) [Branch pe [] [] e | e <- map snd alts ++ [def]] []
               return (u,CaseLit v (zip (map fst alts) es) (last es))
       -- `LazyUpdate` frees a unique cell: the cell becomes a credit, which `free` consumes
       IfUnique x e1 e2
@@ -646,7 +646,7 @@ operation pe live operands
 consume :: PEnv -> Live -> Operands a -> P (VarSet,K,a,[Path])
 consume pe live operands
   = do let collect m v = Const [(m,v)]
-           mvs = getConst (operands (\m -> collect m . scanVal) collect)
+           mvs = getConst (operands (\m -> collect m . (`VVal` RUnit)) collect)
            owned = concat [occurrences v | (m,v) <- mvs, owning m]
            borrowed = usesOf pe (concat [occurrences v | (Borrowed,v) <- mvs])
            uses = S.union (usesOf pe owned) borrowed `S.difference` live
@@ -672,8 +672,8 @@ movers pe before during owned
 
 -- Variable occurrences in owned positions; closures capture their free variables.
 occurrences :: VVal -> [Path]
-occurrences val = case val of
-  Var x -> [x]
+occurrences val = case varPath val of
+  Just x -> [x]
   _ -> getConst (descendV (Const . occurrencesA) (Inspect occurrences) val)
 
 occurrencesA :: AVal -> [Path]
@@ -685,7 +685,7 @@ type Use a = StateT (K,Int) (M () NameSupply) a
 
 useVal :: PEnv -> M.Map Path Int -> Mode -> VVal -> Use VVal
 useVal _ _ Borrowed v = pure v
-useVal pe moving Unique (VVal s RUnit) = scanVal <$> useScan pe moving Unique s
+useVal pe moving Unique (VVal s RUnit) = (`VVal` RUnit) <$> useScan pe moving Unique s
 useVal pe moving _ v = visitV (stepV pe moving) v
 
 -- Even the occurrence that moves a context may follow a dup. Give each unique
@@ -698,7 +698,7 @@ useScan pe moving m s
          SVar x | m == Unique, Just (S t@SContext{}) <- M.lookup x (peGamma pe)
            -> do c <- lift (fresh "ctx")
                  (k,i) <- get
-                 put (k . Let (scanBind c) (scanV t) (CtxCopy w),i)
+                 put (k . Let (scanBind c) (VType t (RProd [])) (CtxCopy w),i)
                  return (SVar c)
          _ -> return w
 

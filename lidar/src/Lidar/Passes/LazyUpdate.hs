@@ -50,7 +50,7 @@ import Lidar.Syntax
 import Lidar.Types( posField )
 import Lidar.Build( padFields, packFields )
 import Lidar.Passes.Common( NameSupply, Replacement(Rename), freshFor, freshPathFrom, perDef, substE, substJump )
-import Lidar.Traversal( Visit(..), child, descendE, fvE, fvV, lamsV, visitV, scanBind, contentsOf )
+import Lidar.Traversal( varPath, Visit(..), child, descendE, fvE, fvV, lamsV, visitV, scanBind, contentsOf )
 import Lidar.Pretty( ppr )
 import Lidar.Env( Env(..), LazyInfo(..), envOf, dataBody, reuseSize, lazySides, M, asks, evalM, gets, liftE, local, modify, state )
 
@@ -87,7 +87,7 @@ lazyDef def
            | Just (_,n,_) <- M.lookup f (lzCons info)
            -> case t of
                 VType (SPtr a@(ACon tc _)) (RProd []) | M.member tc (lzIndirect info)
-                  -> (\body' -> def{ defArgs = (x,m,scanV (SCell n a)):ps, defBody = body' }) <$> cellE (M.singleton (bindScan x) (n,a)) body
+                  -> (\body' -> def{ defArgs = (x,m,VType (SCell n a) (RProd [])):ps, defBody = body' }) <$> cellE (M.singleton (bindScan x) (n,a)) body
                 _ -> fail ("a lazy constructor function whose first parameter is not a lazy value: " ++ show x)
            | S.member f (lzLocked info), VType (SPtr a) (RProd []) <- t
            -> (\body' -> def{ defBody = body' }) <$> local (\le -> le{ leLocked = Just (bindScan x,a) }) (cellE M.empty body)
@@ -122,8 +122,8 @@ cellE cs expr
            -> do ind <- indirectOf a
                  if i == ind then visitV cellV v >>= memoize c n a
                    else fail ("memoizing alternative " ++ show i ++ " of a value under evaluation, which is not the indirection")
-         Call f ts (Var c : vs)
-           | Just (k,m,fs) <- M.lookup f cons, Just (n,a) <- M.lookup c cs, M.size cs == 1, S.notMember c (S.unions (map fvV vs))
+         Call f ts (v0 : vs)
+           | Just c <- varPath v0, Just (k,m,fs) <- M.lookup f cons, Just (n,a) <- M.lookup c cs, M.size cs == 1, S.notMember c (S.unions (map fvV vs))
            -> do vs' <- mapM (visitV cellV) vs
                  if m <= n then return (Call f ts (VVal (SVar c) RUnit : vs'))
                    else do let fields = padFields fs (drop 1 vs')   -- without `recurse`
@@ -131,7 +131,7 @@ cellE cs expr
                            con <- conValue a k w
                            indirect c a con
          Jump j ts vs
-           -> do let passed = [(i,c) | (i,Var c) <- zip [0..] vs, M.member c cs]
+           -> do let passed = [(i,c) | (i,v) <- zip [0..] vs, Just c <- [varPath v], M.member c cs]
                  if length passed /= M.size cs || not (S.disjoint (M.keysSet cs) (S.unions [fvV v | (i,v) <- zip [0..] vs, i `notElem` map fst passed]))
                    then fail ("jump to " ++ show j ++ " with a cell that is not a parameter")
                    else do modify (\(ns,js) -> (ns, M.insertWith (M.unionWith min) j (M.fromList [(i,fst (cs M.! c)) | (i,c) <- passed]) js))
@@ -145,7 +145,7 @@ cellE cs expr
            | captured@(_:_) <- filter ((`S.member` fvE e1) . fst) ([(c,a) | (c,(_,a)) <- M.toList cs] ++ maybe [] pure locked)
            -> do params <- mapM (\(c,a) -> (\c' -> (c,c',a)) <$> fresh "cell") captured
                  let rename y = lookup y [(c,Rename c') | (c,c',_) <- params]
-                     ps' = ps ++ [(scanBind c',Owned,scanV (SPtr a)) | (_,c',a) <- params]
+                     ps' = ps ++ [(scanBind c',Owned,VType (SPtr a) (RProd [])) | (_,c',a) <- params]
                      e2' = substJump j (\ts vs -> Jump j ts (vs ++ [VVal (SVar c) RUnit | (c,_,_) <- params])) e2
                  cellE cs (Join j tvs ps' (substE rename e1) e2')
          -- the jumps come first, and give the parameters that are cells
@@ -154,7 +154,7 @@ cellE cs expr
                  sizes <- gets (M.findWithDefault M.empty j . snd)
                  ps' <- mapM (\(i,(x,m,t)) -> case (M.lookup i sizes, t) of
                                                (Nothing,_) -> return (x,m,t)
-                                               (Just n,VType (SPtr a) (RProd [])) -> return (x,m,scanV (SCell n a))
+                                               (Just n,VType (SPtr a) (RProd [])) -> return (x,m,VType (SCell n a) (RProd []))
                                                (Just _,_) -> fail ("a cell passed to a parameter of " ++ show j ++ " that is not a pointer"))
                              (zip [0 :: Int ..] ps)
                  e1' <- cellE (M.fromList [(bindScan x,(n,a)) | (x,_,VType (SCell n a) (RProd [])) <- ps']) e1
@@ -184,7 +184,7 @@ memoize :: Path -> Int -> AType -> VVal -> L VExpr
 memoize c n a v
   = do (thunks,strict) <- sidesOf a
        case v of
-         VPtr _ (Fold _ (InjLazy d _ (InjA k _ (Box w))))
+         VVal (Ptr _ (Fold _ (InjLazy d _ (InjA k _ (Box w))))) RUnit
            | Just (ABox s) <- lookup k (case d of Whnf -> strict; Delay -> thunks), Right m <- reuseSize s, m <= n
            -> return (Memoize (SVar c) d k w)
          _ -> indirect c a v
@@ -196,9 +196,9 @@ indirect c a v
        r <- fresh "r"
        p <- fresh "p"
        let result = VVal (SVar r) RUnit
-       return (Let (scanBind r) (scanV (SPtr a)) (Ret v)
+       return (Let (scanBind r) (VType (SPtr a) (RProd [])) (Ret v)
                 (IfUnique c (Free c (Ret result))
-                            (Let (scanBind p) (scanV (SPtr a)) (Memoize (SVar c) Delay i result) (Ret result))))
+                            (Let (scanBind p) (VType (SPtr a) (RProd [])) (Memoize (SVar c) Delay i result) (Ret result))))
 
 -- the lazy constructor with tag k and fields v̄ at the type of a cell
 conValue :: AType -> Int -> VVal -> L VVal
@@ -208,7 +208,7 @@ conValue a k w
        (thunks,_) <- sidesOf a
        case lookup k thunks of
          Just (ABox (VType SExists{} _)) -> existential
-         Just (ABox _) -> return (VPtr a (Fold a (InjLazy Delay b (InjA k (ASum thunks) (Box w)))))
+         Just (ABox _) -> return (VVal (Ptr a (Fold a (InjLazy Delay b (InjA k (ASum thunks) (Box w))))) RUnit)
          _ -> fail ("no lazy constructor " ++ show k ++ " in " ++ ppr (A a))
 
   where
