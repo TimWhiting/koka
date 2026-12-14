@@ -36,7 +36,7 @@ import Lidar
 import Lidar.Build( intValue )
 import Lidar.Env( Env(..), envOf, dataBody, pointerShape, boxContents, M, runM, liftE, state, modify, get, put )
 import Lidar.Query( Gamma, bindAll, bindParams, sortedTy, globType, inferV, inferVar, altTypes, destructGamma, copyCreditGamma, allocCreditGamma, reuseDef, uniqueGamma )
-import Lidar.Traversal( child, boxTag, fvA, globalsE, subexprs, bindTys, paramTys, bindVal, whole )
+import Lidar.Traversal( varPath, child, boxTag, fvA, globalsE, subexprs, bindTys, paramTys, bindVal, whole )
 import Lidar.Types( isToken, scanPart, viewProd, varType )
 import Lidar.Layout( shapeIsHeap, sumTypes )
 import qualified Lidar.Lean.Dump as D
@@ -165,8 +165,8 @@ shareAlias cx y x
 -- `shareAlias` for a value, whose binder is an alias only of a variable
 shareValAlias :: Ctx -> VVal -> Path -> Ctx
 shareValAlias cx v x
-  = case v of
-      Var y -> shareAlias cx y x
+  = case varPath v of
+      Just y -> shareAlias cx y x
       _ -> cx
 
 -- the object leaves of `x`, and whether each is known to be an object rather than a boxed scalar
@@ -176,7 +176,7 @@ objectLeaves cx x
   = do t <- tyOfName cx x
        lts <- case t of
                 A _ -> return [(LObj, Just t)]
-                S s -> map (fmap (fmap (S . scanPart))) <$> liftQ (leanLeaves (scanV s))
+                S s -> map (fmap (fmap (S . scanPart))) <$> liftQ (leanLeaves (VType s (RProd [])))
                 R _ -> return []
        return [ (n, S.member x (cxShared cx) || maybe False (isObject (cxEnv cx)) u)
               | ((LObj,u),n) <- zip lts (leafNames x (length lts)) ]
@@ -328,29 +328,36 @@ genGlob cx x ls
 
 -- the leaves of a value
 genV :: Ctx -> VVal -> G [String]
-genV cx val
-  = case val of
-      Var x -> do ls <- tyOfName cx x >>= leavesOfTy
-                  return (leafNames x (length ls))
-      UnitV -> return []
-      Small (LitSmallInt n) | n >= 0 -> return [natLit n]
-                            | otherwise -> fail "negative natural"
-      Lit lit -> (:[]) <$> genLit lit
-      VNoReuse _ _ -> return ["NULL"]
-      VTyApp v _ -> genV cx (scanVal v)
-      VUp v -> genV cx (scanVal v)
-      VSome v -> genV cx (scanVal v)
-      VPack _ _ v -> genV cx (scanVal v)
-      Inj i t v ->
-        do l <- liftQ (sumTypes t >>= sumLayout)
-           es <- genV cx v
-           return (("((" ++ cType (LScalar (sumTag l)) ++ ")" ++ show i ++ ")") : injLeaves l i es)
-      Pair s r -> (++) <$> genV cx s <*> genV cx r
-      Tuple vs -> concat <$> mapM (genV cx) vs
-      VPtr _ a -> (:[]) <$> genA cx 0 a
-      VHole -> fail "a constructor context"
-      VContext _ _ -> fail "a constructor context"
-      VNull _ -> fail "the dummy value of a yield"
+genV cx (VVal s r) = (++) <$> scan s <*> raw r
+  where
+    variable x = do ls <- tyOfName cx x >>= leavesOfTy
+                    return (leafNames x (length ls))
+    raw v = case v of
+      RVar x -> variable x
+      RUnit -> return []
+      RLit lit -> (:[]) <$> genLit lit
+      RTuple vs -> concat <$> mapM raw vs
+      RInj i t w -> inj i (VType (SProd []) t) (raw w)
+    scan v = case v of
+      SVar x -> variable x
+      SUnit -> return []
+      SLit (LitSmallInt n) | n >= 0 -> return [natLit n]
+                           | otherwise -> fail "negative natural"
+      NoReuse _ _ -> return ["NULL"]
+      TyApp w _ -> scan w
+      Up w -> scan w
+      Some w -> scan w
+      Pack _ _ w -> scan w
+      SInj i t w -> inj i (VType t (RProd [])) (scan w)
+      STuple vs -> concat <$> mapM scan vs
+      Ptr _ a -> (:[]) <$> genA cx 0 a
+      Hole -> fail "a constructor context"
+      Context _ _ -> fail "a constructor context"
+      Null _ -> fail "the dummy value of a yield"
+    inj i t payload = do
+      l <- liftQ (sumTypes t >>= sumLayout)
+      es <- payload
+      return (("((" ++ cType (LScalar (sumTag l)) ++ ")" ++ show i ++ ")") : injLeaves l i es)
 
 -- A boxed value, with the tag of the alternative that it is an injection into (0 outside a sum).
 genA :: Ctx -> Int -> AVal -> G String
@@ -364,8 +371,8 @@ genA cx tag val
       Constant (ConstInt n) | n >= 0 -> return (natLit n)
       Constant (ConstString s) -> return (strLit s)
       BoxAt r v -> genBox cx tag (Just r) v
-      Scalar v -> do VType (SProd []) (RRaw r) <- tyOf cx (rawVal v)
-                     [e] <- genV cx (rawVal v)
+      Scalar v -> do VType (SProd []) (RRaw r) <- tyOf cx (VVal SUnit v)
+                     [e] <- genV cx (VVal SUnit v)
                      return (boxScalar r e)
       Lam ps r e -> genLam cx ps r e
       InjLazy{} -> fail "a lazy value"
@@ -484,7 +491,7 @@ genLam cx ps r e
            return (stmtExpr (("lean_object* " ++ c ++ " = " ++ call "lean_alloc_closure" ["(void*)" ++ fn, show arity, show (length fixed)] ++ ";")
                            : [call "lean_closure_set" [c, show i, n] ++ ";" | (i,n) <- zip [0 :: Int ..] fixed]) c)
   where
-    isVar v = case v of { Var _ -> True; _ -> False }
+    isVar v = varPath v /= Nothing
 
 ------------------------------------------------------------------------------
 -- Expressions
@@ -607,9 +614,9 @@ genE cx dest expr
            body <- genE (bindLocal cx x ty) dest e
            return (pre ++ declare x us (take (length us) (drop start es)) ++ body)
       Deref v x e ->
-        do VType (SPtr a) (RProd []) <- tyOf cx (scanVal v)
-           [ve] <- genV cx (scanVal v)
-           body <- genE (bindLocal (shareValAlias cx (scanVal v) x) x (A a)) dest e
+        do VType (SPtr a) (RProd []) <- tyOf cx (VVal v RUnit)
+           [ve] <- genV cx (VVal v RUnit)
+           body <- genE (bindLocal (shareValAlias cx (VVal v RUnit) x) x (A a)) dest e
            return (declare x [LObj] [ve] ++ body)
       -- every global is persistent
       LetGlob x g ts e ->
@@ -619,8 +626,8 @@ genE cx dest expr
            body <- genE (bindValueVars cx x t) dest e
            return (declareLeaves ls vs ++ body)
       LetCast v b x e ->
-        do [ve] <- genV cx (scanVal v)
-           body <- genE (bindLocal (shareValAlias cx (scanVal v) x) x (S (SPtr b))) dest e
+        do [ve] <- genV cx (VVal v RUnit)
+           body <- genE (bindLocal (shareValAlias cx (VVal v RUnit) x) x (S (SPtr b))) dest e
            return (declare x [LObj] [ve] ++ body)
       Unfold v x e ->
         do A t <- tyOfName cx v
@@ -705,8 +712,8 @@ genE cx dest expr
 bindValue :: Ctx -> VVal -> [Leaf] -> G ([C],[String])
 bindValue cx v ls
   = do es <- genV cx v
-       case v of
-         Var _ -> return ([],es)
+       case varPath v of
+         Just _ -> return ([],es)
          _ -> do xs <- mapM (const (fresh "v")) es
                  return ([text (cType l ++ " " ++ x ++ " = " ++ e ++ ";") | (l,x,e) <- zip3 ls xs es], xs)
 

@@ -44,7 +44,7 @@ import Lidar.Env( M, evalM, asks, local, get, put )
 import Lidar.Types( Types(alphaEq), Sort(..), partFields, vtInt, vtString, withToken, unToken, tokenParam, rawV
                   , intRange, posField )
 import Lidar.Layout( isEnum )
-import Lidar.Traversal( child, restStep, within, fvV, root, bindAt, valAt, scanBind, bindVal, contentsOf )
+import Lidar.Traversal( varPath, child, restStep, within, fvV, root, bindAt, valAt, scanBind, bindVal, contentsOf )
 import Lidar.Elab.Representation( boxA, shapeLeaves, injA, caseSum, conValue )
 import qualified Lidar.Lean.Dump as D
 import Lidar.Lean.Decls
@@ -83,7 +83,7 @@ elabDecl x
              Just (SigVal _ t) -> Just . DefVal name [] AtLoad t <$> elabCode t code
              Just (SigFun _ ps _ r _) ->
                do let (ps',token) = tokenParam ps
-                      args = [(p,varPath (D.paramVar p) (D.paramName p),m,t) | (p,(m,t)) <- zip (D.declParams x) ps']
+                      args = [(p,localPath (D.paramVar p) (D.paramName p),m,t) | (p,(m,t)) <- zip (D.declParams x) ps']
                   (tparam,withTok) <- tokenBinder token
                   body <- local (\c -> c{ cBorrowed = borrowedLocals (S.fromList [D.paramVar p | (p,_,Borrowed,_) <- args]) code })
                             (withLocals [(D.paramVar p,(v,t)) | (p,v,_,t) <- args]
@@ -99,8 +99,8 @@ elabDecl x
 ------------------------------------------------------------------------------
 
 -- the root of a local
-varPath :: D.Var -> D.Name -> Path
-varPath x n = root (varName x n)
+localPath :: D.Var -> D.Name -> Path
+localPath x n = root (varName x n)
 
 -- the name of a local: its user name (made an identifier) and the number of its `FVarId`
 varName :: D.Var -> D.Name -> Name
@@ -121,14 +121,14 @@ withLocals xs = local (\c -> c{ cLocals = M.union (M.fromList xs) (cLocals c) })
 
 bindLocal :: D.Var -> D.Name -> VType -> (Path -> E a) -> E a
 bindLocal x n t k = withLocals [(x,(v,t))] (k v)
-  where v = varPath x n
+  where v = localPath x n
 
 -- the token parameter of an action (if it is one), and the elaboration of its body with that
 -- token
 tokenBinder :: Bool -> E ([(Bind,Mode,VType)], E a -> E a)
 tokenBinder False = return ([], tokenIn Nothing)
 tokenBinder True = do k <- fresh "k"
-                      return ([(scanBind k,Owned,scanV SWorld)], tokenIn (Just k))
+                      return ([(scanBind k,Owned,VType SWorld (RProd []))], tokenIn (Just k))
 
 tokenIn :: Maybe Path -> E a -> E a
 tokenIn k = local (\c -> c{ cToken = k })
@@ -142,7 +142,7 @@ worlds :: [D.Param] -> E VExpr -> E VExpr
 worlds ps m = foldr world m ps
   where
     world p k = let t = VType (SProd []) (RProd [])
-                in bindLocal (D.paramVar p) (D.paramName p) t $ \v -> Let (scanBind v) t (Ret UnitV) <$> k
+                in bindLocal (D.paramVar p) (D.paramName p) t $ \v -> Let (scanBind v) t (Ret (VVal SUnit RUnit)) <$> k
 
 inds :: E (M.Map D.Name D.Inductive)
 inds = asks (dInductives . cDecls)
@@ -179,16 +179,16 @@ toAny t v
       VType (SProd []) (RSum ts) | isEnum t, VVal SUnit w <- v ->
         do r <- fresh "box"
            alts <- mapM (\i -> do y <- fresh "e"
-                                  return (i, y, Ret (VUp (Ptr (boxA t) (injA (shapeLeaves t) i UnitA))))) [0 .. length ts - 1]
+                                  return (i, y, Ret (VVal (Up (Ptr (boxA t) (injA (shapeLeaves t) i UnitA))) RUnit))) [0 .. length ts - 1]
            return (Let (bindAt anyT r) anyT (CaseV (RV w) alts), SVar r)
       _ -> fail ("cannot convert a value of type " ++ ppr t ++ " to any*")
 
 fromAny :: VType -> SVal -> E (K,VVal)
 fromAny t a
   = case t of
-      VType (SPtr AAny) (RProd []) -> return (id, scanVal a)
+      VType (SPtr AAny) (RProd []) -> return (id, VVal a RUnit)
       VType (SPtr b) (RProd []) -> fmap (\x -> VVal (SVar x) RUnit) <$> castTo b a
-      VType (SProd []) (RProd []) -> return (id, UnitV)
+      VType (SProd []) (RProd []) -> return (id, VVal SUnit RUnit)
       VType (SProd []) (RRaw r) ->
         do (k,s) <- castTo (AScalar r) a
            x <- fresh "x"
@@ -198,7 +198,7 @@ fromAny t a
         do (k,s) <- castTo (boxA t) a
            r <- fresh "e"
            let d = child s SDeref
-           body <- caseSum (map fst ts) (shapeLeaves t) d (\i _ -> return (Ret (rawVal (RInj i sumTy RUnit))))
+           body <- caseSum (map fst ts) (shapeLeaves t) d (\i _ -> return (Ret (VVal SUnit (RInj i sumTy RUnit))))
            return (k . Deref (SVar s) d . Let (bindAt t r) t body, valAt t r)
       _ -> fail ("cannot convert any* to " ++ ppr t)
 
@@ -278,7 +278,7 @@ elabCode res code
       D.Jp f k ->
         do let own = [(D.paramVar p, D.paramName p, D.paramType p) | p <- D.funParams f]
            ts <- mapM (\(_,_,t) -> irT t) own
-           (captured,params,body) <- closedJoin res [(varPath x n, (x,t)) | ((x,n,_),t) <- zip own ts] (D.funBody f)
+           (captured,params,body) <- closedJoin res [(localPath x n, (x,t)) | ((x,n,_),t) <- zip own ts] (D.funBody f)
            let j = varName (D.funVar f) (D.funName f)
            cont <- local (\c -> c{ cJoins = M.insert (D.funVar f) (j,captured,ts) (cJoins c) }) (elabCode res k)
            return (Join j [] params body cont)
@@ -351,7 +351,7 @@ elabValue action t v
       D.VLit (D.LNat n) -> return (id, Ret (intLit n), vtInt)
       D.VLit (D.LStr s) -> return (id, Ret (stringLit s), vtString)
       D.VLit l | Just (n,t) <- rawLit l, let (lo,hi) = intRange t, lo <= n, n <= hi
-               -> return (id, Ret (Lit (LitInt t n)), rawV (RRaw (RInt t)))
+               -> return (id, Ret (VVal SUnit (RLit (LitInt t n))), rawV (RRaw (RInt t)))
       -- out of the range that the IR gives the type on every platform (a big `USize`)
       D.VLit l | Just (n,t) <- rawLit l, Just f <- rawOfNat (RInt t)
                -> return (id, Call (leanName f) [] [intLit n], rawV (RRaw (RInt t)))
@@ -385,7 +385,7 @@ elabValue action t v
 apply :: Bool -> VVal -> [D.Arg] -> E (K,VExpr,VType)
 apply action (VVal fv RUnit) as
   = do let ts = [anyT | _ <- as]
-           (ts',r) | action = (init ts ++ [scanV SWorld], withToken anyT)
+           (ts',r) | action = (init ts ++ [VType SWorld (RProd [])], withToken anyT)
                    | otherwise = (ts, anyT)
        (k,vs) <- args as ts'
        let ft = AFun [(Owned,t) | t <- ts'] r
@@ -457,7 +457,7 @@ elabLam (D.FunDecl _ _ ps t b)
                         | y <- S.toList (S.difference (freeVars b) (S.fromList (map D.paramVar ps)))
                         , Just (p,s) <- [M.lookup y ls], isScalarRep s ]
        xs <- mapM (const (fresh "a")) own
-       let vs = [varPath (D.paramVar p) (D.paramName p) | p <- own]
+       let vs = [localPath (D.paramVar p) (D.paramName p) | p <- own]
        cs <- zipWithM (\x (_,s) -> coerce anyT s (valAt anyT x)) xs ts
        (tparam,withTok) <- tokenBinder token
        body <- local (\c -> c{ cRests = M.empty, cBorrowed = borrowedLocals S.empty b })
@@ -482,7 +482,7 @@ capture t v
        (ko,a) <- coerce t anyT v
        (ki,w) <- coerce anyT t (valAt anyT c)
        return (ko . Let (bindAt anyT c) anyT (Ret a), ki, w)
-  | Var _ <- v = return (id, id, v)
+  | Just _ <- varPath v = return (id, id, v)
   | otherwise
   = do c <- fresh "capture"
        return (Let (bindAt t c) t (Ret v), id, valAt t c)
@@ -497,7 +497,7 @@ isScalarRep t
 
 -- a closure with parameters and result, as a value of type `any*`
 lambda :: [(Bind,Mode,VType)] -> VType -> VExpr -> VVal
-lambda ps r e = VUp (Ptr (AFun [(m,t) | (_,m,t) <- ps] r) (Lam ps r e))
+lambda ps r e = VVal (Up (Ptr (AFun [(m,t) | (_,m,t) <- ps] r) (Lam ps r e))) RUnit
 
 -- an expression with type `r` as one with type `anyResult r`
 resultAny :: VType -> VExpr -> E VExpr
@@ -566,8 +566,8 @@ unfoldLocal :: D.Var -> D.Name -> (Path -> E VExpr) -> E VExpr
 unfoldLocal x tname k
   = do t <- irT (D.TConst tname)
        (kx,v) <- localVal x t
-       (bind,s) <- case v of
-                     Var p -> return (id, p)
+       (bind,s) <- case varPath v of
+                     Just p -> return (id, p)
                      _ -> do s <- fresh "p"
                              return (Let (bindAt t s) t (Ret v), s)
        let d = child s SDeref

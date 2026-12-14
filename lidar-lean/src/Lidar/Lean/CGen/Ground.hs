@@ -143,7 +143,7 @@ writeValue x t (Ground binds res)
       = do v <- binding ty b
            vs <- case bindVar y ty of
                    Just x' -> return [(x',v)]
-                   Nothing -> do ls <- liftE (leanLeaves (scanV scan))
+                   Nothing -> do ls <- liftE (leanLeaves (VType scan (RProd [])))
                                  let (ss,rs) = splitAt (length ls) (valLeaves v)
                                  return [(bindScan y,leavesOnly ss),(bindRaw y,leavesOnly rs)]
            modify (\st -> st{ stLocals = M.union (M.fromList vs) (stLocals st)
@@ -163,29 +163,43 @@ tagged :: Integer -> String
 tagged n = "((lean_object*)(((size_t)(" ++ show n ++ ") << 1) | 1))"
 
 genVal :: VVal -> G s Val
-genVal val
-  = case val of
-      Var x -> do v <- gets (M.lookup x . stLocals)
-                  maybe (fail ("unbound " ++ show x)) return v
-      UnitV -> return (leavesOnly [])
-      Small (LitSmallInt n) | n >= 0 -> return (leavesOnly [GObj (tagged n)])
-      Lit (LitInt _ n) | n >= 0 -> return (leavesOnly [GScalar n])
-      Lit (LitChar c) -> return (leavesOnly [GScalar (toInteger (ord c))])
-      Inj i t UnitV | Right [_] <- leanLeaves t -> return (leavesOnly [GScalar (toInteger i)])
-      Inj{} -> fail "a static value sum with payloads"
-      Pair s r -> leavesOnly . concatMap valLeaves <$> mapM genVal [s,r]
-      Tuple vs -> leavesOnly . concatMap valLeaves <$> mapM genVal vs
-      VPtr _ (Constant (ConstString s)) -> do
-                                             o <- stringObject s
-                                             return (Val [GObj o] (Just s) Nothing)
-      VPtr _ a -> do
-                    o <- genObj 0 a
+genVal val@(VVal s r) = case (s,r) of
+  (_,RUnit) -> scan s
+  (SUnit,_) -> raw r
+  _ -> fields [scan s,raw r]
+  where
+    fields = fmap (leavesOnly . concatMap valLeaves) . sequence
+    variable :: Path -> G s Val
+    variable x = do v <- gets (M.lookup x . stLocals)
+                    maybe (fail ("unbound " ++ show x)) return v
+    invalid = fail ("not a static value: " ++ show val)
+    payload = fail "a static value sum with payloads"
+    raw v = case v of
+      RVar x -> variable x
+      RUnit -> return (leavesOnly [])
+      RLit (LitInt _ n) | n >= 0 -> return (leavesOnly [GScalar n])
+      RLit (LitChar c) -> return (leavesOnly [GScalar (toInteger (ord c))])
+      RInj i t RUnit | Right [_] <- leanLeaves (VType (SProd []) t) -> return (leavesOnly [GScalar (toInteger i)])
+      RInj{} -> payload
+      RTuple vs -> fields (map raw vs)
+      _ -> invalid
+    scan v = case v of
+      SVar x -> variable x
+      SUnit -> return (leavesOnly [])
+      SLit (LitSmallInt n) | n >= 0 -> return (leavesOnly [GObj (tagged n)])
+      SInj i t SUnit | Right [_] <- leanLeaves (VType t (RProd [])) -> return (leavesOnly [GScalar (toInteger i)])
+      SInj{} -> payload
+      STuple vs -> fields (map scan vs)
+      Ptr _ (Constant (ConstString str)) -> do
+        o <- stringObject str
+        return (Val [GObj o] (Just str) Nothing)
+      Ptr _ a -> do o <- genObj 0 a
                     return (leavesOnly [GObj o])
-      VTyApp v _ -> genVal (scanVal v)
-      VUp v -> genVal (scanVal v)
-      VSome v -> genVal (scanVal v)
-      VPack _ _ v -> genVal (scanVal v)
-      _ -> fail ("not a static value: " ++ show val)
+      TyApp w _ -> scan w
+      Up w -> scan w
+      Some w -> scan w
+      Pack _ _ w -> scan w
+      _ -> invalid
 
 -- an object with the tag of the alternative that it is an injection into
 genObj :: Int -> AVal -> G s String

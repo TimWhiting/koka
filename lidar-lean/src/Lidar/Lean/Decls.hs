@@ -79,7 +79,7 @@ leanName :: D.Name -> Name
 leanName = newName
 
 anyT :: VType
-anyT = scanV (SPtr AAny)
+anyT = VType (SPtr AAny) (RProd [])
 
 -- | The result type of a closure for a function with result @r@: @any*@, beside the token for
 -- an action.
@@ -148,7 +148,7 @@ isBuiltinType n = n `elem` map fst rawTypes || n `elem` map fst builtinTypes
 -- the constructors of builtin types that mono code applies, as functions of the runtime
 -- (@lean_nat_to_int@ and @lean_int_neg_succ_of_nat@ consume their argument)
 builtinCtorSigs :: [(D.Name,Sig)]
-builtinCtorSigs = [ (c, SigFun [] [(Owned,vtInt)] Owned (scanV (SPtr (ACon (leanName "Int") []))) (NoFip False))
+builtinCtorSigs = [ (c, SigFun [] [(Owned,vtInt)] Owned (VType (SPtr (ACon (leanName "Int") [])) (RProd [])) (NoFip False))
                   | c <- ["Int.ofNat","Int.negSucc"] ]
 
 -- the unsigned integer types, whose literals are converted from Nat
@@ -199,10 +199,10 @@ irType inds t
     named n = case typeKind inds n of
                 KRaw r -> rawV (RRaw r)
                 KPrim v -> v
-                KAbstract -> scanV (SPtr (ACon (leanName n) []))
+                KAbstract -> VType (SPtr (ACon (leanName n) [])) (RProd [])
                 KTrivial f _ -> irType inds f
                 KEnum cs -> enumType cs
-                KRef -> scanV (SPtr (ACon (leanName n) []))
+                KRef -> VType (SPtr (ACon (leanName n) [])) (RProd [])
 
 -- | The IR types of the parameters and the result of a function with parameters and result of
 -- the given mono types. An action takes the token for its last parameter, the state of the
@@ -210,7 +210,7 @@ irType inds t
 funTypes :: M.Map D.Name D.Inductive -> [D.Type] -> D.Type -> ([VType],VType)
 funTypes inds ps r
   = case reverse ps of
-      D.TConst "lcVoid" : rest | takesWorld inds r -> (map (irType inds) (reverse rest) ++ [scanV SWorld], withToken (irType inds r))
+      D.TConst "lcVoid" : rest | takesWorld inds r -> (map (irType inds) (reverse rest) ++ [VType SWorld (RProd [])], withToken (irType inds r))
       _ -> (map (irType inds) ps, irType inds r)
 
 -- whether a mono type is an inductive type whose constructors take the state of the world
