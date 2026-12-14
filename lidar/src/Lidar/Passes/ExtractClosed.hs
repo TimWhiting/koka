@@ -371,16 +371,20 @@ operandType v = case v of
 keptLets :: Grounds -> M.Map Path Name -> VExpr -> S.Set Path
 keptLets gs names body = go S.empty (S.toList used)
   where
-    used = S.filter (`M.member` gs) (S.map rootOf (fvE (strip body)))
+    (parts,rest) = strip body
+    owners = M.fromList parts
+    used = S.filter (`M.member` gs) (S.map (owner . rootOf) (fvE rest))
+    owner x = M.findWithDefault x x owners
     go seen [] = seen
     go seen (x:xs)
       | S.member x seen = go seen xs
       | M.member x names = go (S.insert x seen) xs
       | otherwise = go (S.insert x seen) (depsOf gs x ++ xs)
-    -- the body without its closed lets
+    -- Strip closed lets, remembering that even a use of the unit part keeps the let.
     strip e = case e of
-                Let x t _ e2 | Just y <- bindVar x t, M.member y gs -> strip e2
-                _ -> runIdentity (descendAll (\_ e' -> Identity (strip e')) e)
+                Let x t _ e2 | Just y <- bindVar x t, M.member y gs ->
+                  let (ps,e') = strip e2 in ([(p,y) | p <- bindPaths x, p /= y] ++ ps,e')
+                _ -> descendAll (\_ e' -> strip e') e
 
 -- The body of a `let glob` that binds `x` in place of an owned variable: without the dups and
 -- drops of `x` and of the variables below it with its blocks, which are persistent, and with each
