@@ -660,7 +660,9 @@ movers :: PEnv -> Live -> Live -> [Path] -> M.Map Path Int
 movers pe before during owned
   = M.fromList [xi | (z,xi) <- M.toList candidates, held pe before z, S.notMember z during]
   where
-    candidates = M.fromListWith later [(aliased pe x,(x,i)) | (i,x) <- zip [0::Int ..] owned]
+    -- A cast to a trivial type cannot consume its pointer's reference. Keep
+    -- its occurrence in the numbering used by the second traversal.
+    candidates = M.fromListWith later [(aliased pe x,(x,i)) | (i,x) <- zip [0::Int ..] owned, not (trivialVar pe x)]
     later new@(x,_) old@(y,_) = if depth y < depth x then old else new
     depth (Path _ ss) = length ss
 
