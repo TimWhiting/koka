@@ -87,7 +87,7 @@ eraseV val
       UnitV -> val
       Small _ -> val
       Lit _ -> val
-      Inj i _ v -> Inj i (if hasRaw val then VRaw (RSum []) else unknownV) (eraseV v)
+      Inj i _ v -> Inj i (if hasRaw val then rawV (RSum []) else unknownV) (eraseV v)
       Pair s r -> Pair (eraseV s) (eraseV r)
       Tuple vs -> Tuple (map eraseV vs)
       VPtr (APrim p) v@(Constant _) -> VPtr (APrim p) v
@@ -95,8 +95,8 @@ eraseV val
       VPack _ ts v -> VPack unknownV (map at ts) (eraseV v)
       VTyApp v ts -> VTyApp (eraseV v) (map at ts)
       VUp v -> VUp (eraseV v)
-      VNoReuse n p -> case vt (VScan (SReuse MaybeEmpty n p)) of
-                       VScan (SReuse _ _ p') -> VNoReuse n p'
+      VNoReuse n p -> case vt (scanV (SReuse MaybeEmpty n p)) of
+                       VType (SReuse _ _ p') (RProd []) -> VNoReuse n p'
                        _ -> val
       VHole -> val
       VContext _ v -> VContext unknownA (eraseV v)

@@ -48,7 +48,7 @@ instance Types Ty where
   subst sub (S t) = S (substS sub t)
   subst _ (R r) = R r
   ftv (A a) = ftvA a
-  ftv (S t) = ftvV (VScan t)
+  ftv (S t) = ftvV (scanV t)
   ftv (R _) = []
   alphaEq (A a) (A b) = eqA a b
   alphaEq (S a) (S b) = eqS a b
@@ -98,30 +98,20 @@ forallA tvs a = AForall tvs a
 
 -- the scan part S of ⟨S | R⟩
 scanPart :: VType -> SType
-scanPart t
-  = case t of
-      VScan s -> s
-      VPair s _ -> s
-      VRaw _ -> unitS
+scanPart (VType s _) = s
 
 -- the raw part R of ⟨S | R⟩
 rawPart :: VType -> RType
-rawPart t
-  = case t of
-      VRaw r -> r
-      VPair _ r -> r
-      VScan _ -> RProd []   -- a tree of units is in the scan part, so that `pairV (scanPart t) (rawPart t) == t`
+rawPart (VType _ r) = r
 
 -- a function applied to the scan part of a type
 mapScan :: (SType -> SType) -> VType -> VType
 mapScan f = runIdentity . traverseScan (Identity . f)
 
 traverseScan :: Applicative f => (SType -> f SType) -> VType -> f VType
-traverseScan f t
-  = case t of
-      VScan s -> VScan <$> f s
-      VPair s r -> (`pairV` r) <$> f s
-      VRaw _ -> pure t
+traverseScan f t@(VType s r)
+  | rawOnly t = pure t
+  | otherwise = (`pairV` r) <$> f s
 
 -- the product of fields named by their position (`prodFields`)
 prodV :: [VType] -> VType
@@ -152,7 +142,7 @@ partType units t
   = case sortOf t of
       Unit | units == Raw -> (unitV,t)
       Raw -> (unitV,t)
-      _ -> (VScan (scanPart t),rawV (rawPart t))
+      _ -> (scanV (scanPart t),rawV (rawPart t))
 
 -- Fields of one part of a mixed product, in source order. Keep units on the scan side.
 partFields :: Sort -> [(a,VType)] -> [(a,VType)]
@@ -167,10 +157,10 @@ atAny :: AType
 atAny = AAny
 
 vtInt, vtString, vtChar, vtFloat :: VType
-vtInt    = VScan (SPtr (APrim PInt))
-vtString = VScan (SPtr (APrim PString))
-vtChar   = VRaw (RRaw RChar)
-vtFloat  = VRaw (RRaw RFloat64)
+vtInt    = scanV (SPtr (APrim PInt))
+vtString = scanV (SPtr (APrim PString))
+vtChar   = rawV (RRaw RChar)
+vtFloat  = rawV (RRaw RFloat64)
 
 substV :: Sub -> VType -> VType
 substV sub = mapScan (substS sub)
@@ -262,7 +252,7 @@ tvarsA bind a
 isPtr :: VType -> Bool
 isPtr t
   = case t of
-      VScan (SPtr _) -> True
+      VType (SPtr _) (RProd []) -> True
       _ -> False
 
 -- The sort of a value: scanned (pointers and linear resources, which Perceus and CheckLinear
@@ -273,12 +263,10 @@ data Sort = Unit | Scan | Raw | Mixed
 -- A sum takes the sort of its alternatives, and keeps a boxed tag if it is a scan sum. A sum of
 -- units is an enumeration, so it is raw. A tree of units has the sort `Unit`.
 sortOf :: VType -> Sort
-sortOf t
-  = case t of
-      VScan s | units s -> Unit
-              | otherwise -> Scan
-      VRaw _ -> Raw
-      VPair _ _ -> Mixed
+sortOf t@(VType s r)
+  | r == unitR = if units s then Unit else Scan
+  | rawOnly t = Raw
+  | otherwise = Mixed
   where
     units s = case s of
       SProd fs -> all (units . snd) fs
@@ -287,12 +275,7 @@ sortOf t
       _ -> False
 
 eqV :: VType -> VType -> Bool
-eqV s t
-  = case (s,t) of
-      (VScan a, VScan b)     -> eqS a b
-      (VRaw a, VRaw b)       -> eqR a b
-      (VPair a b, VPair c d) -> eqS a c && eqR b d
-      _                      -> False
+eqV (VType a b) (VType c d) = eqS a c && eqR b d
 
 -- Contents are descriptions, so only their structural forms need type substitution.
 substContents :: Sub -> Contents -> Contents
@@ -486,8 +469,7 @@ pattern Nullable t <- (nullable -> Just t)
 nullable :: VType -> Maybe VType
 nullable t
   = case t of
-      VScan (SOrNull s) -> Just (VScan s)
-      VPair (SOrNull s) r -> Just (pairV s r)
+      VType (SOrNull s) r -> Just (pairV s r)
       _ -> Nothing
 
 -- `V?`, where `V??` is `V?`
@@ -495,9 +477,7 @@ orNull :: VType -> VType
 orNull t
   = case t of
       Nullable _ -> t
-      VScan s -> VScan (SOrNull s)
-      VRaw r -> VPair (SOrNull unitS) r
-      VPair s r -> VPair (SOrNull s) r
+      VType s r -> VType (SOrNull s) r
 
 -- the type `V` of `V?`, or the type itself
 unNull :: VType -> VType
@@ -514,7 +494,7 @@ underNull f t = f t
 castEvTypes :: VType -> VType -> Bool
 castEvTypes u t
   = case (u,t) of
-      (VScan (SOrNull p@(SPtr _)), VScan (SPtr _)) -> alphaEq (VScan p) t
+      (VType (SOrNull p@(SPtr _)) (RProd []), VType (SPtr _) (RProd [])) -> alphaEq (scanV p) t
       _ | Just u0 <- unToken u, Just t0 <- unToken t -> castEvTypes u0 t0
       _ -> False
 
@@ -560,7 +540,7 @@ eraseEv t = pairV (eraseS (scanPart t)) (eraseR (rawPart t))
 isToken :: VType -> Bool
 isToken t
   = case t of
-      VScan SWorld -> True
+      VType SWorld (RProd []) -> True
       _ -> False
 
 -- whether a value of a type holds a token (not behind a pointer)
@@ -576,23 +556,23 @@ holdsToken = go . scanPart
 
 -- the result `V` of a token-threaded function as `V ⊗ World`
 withToken :: VType -> VType
-withToken (VRaw r) = VPair SWorld r
-withToken t = pairV (SProd [(posField 0,scanPart t),(posField 1,SWorld)]) (rawPart t)
+withToken t@(VType s r)
+  | rawOnly t = VType SWorld r
+  | otherwise = pairV (SProd [(posField 0,s),(posField 1,SWorld)]) r
 
 -- the result `V` of `V ⊗ World`, if it is one
 unToken :: VType -> Maybe VType
 unToken t
   = case t of
-      VPair SWorld r -> Just (rawV r)
-      VPair (SProd [(_,s),(_,SWorld)]) r -> Just (pairV s r)
-      VScan (SProd [(_,s),(_,SWorld)]) -> Just (VScan s)
+      VType SWorld r | r /= unitR -> Just (rawV r)
+      VType (SProd [(_,s),(_,SWorld)]) r -> Just (pairV s r)
       _ -> Nothing
 
 -- the parameters of a function without its token, and whether it has one
 tokenParam :: [(a,VType)] -> ([(a,VType)],Bool)
 tokenParam ps
   = case reverse ps of
-      (_,VScan SWorld) : rest -> (reverse rest,True)
+      (_,t) : rest | isToken t -> (reverse rest,True)
       _ -> (ps,False)
 
 

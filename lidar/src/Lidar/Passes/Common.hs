@@ -153,12 +153,12 @@ mentionedE :: VExpr -> [Path]
 mentionedE e = annotations ++ getConst (descendE (Const . (:[])) (Const . mentionedV) (\xs body -> Const (xs ++ mentionedE body)) e)
   where annotations = case e of
           Let _ t _ _ -> mentionedT t
-          LetGlob _ _ ts _ -> concatMap (mentionedT . VScan . SPtr) ts
+          LetGlob _ _ ts _ -> concatMap (mentionedT . scanV . SPtr) ts
           CastEv u t _ -> mentionedT u ++ mentionedT t
           Unreachable _ t -> mentionedT t
-          Call _ ts _ -> concatMap (mentionedT . VScan . SPtr) ts
-          Jump _ ts _ -> concatMap (mentionedT . VScan . SPtr) ts
-          LetCast _ b _ _ -> mentionedT (VScan (SPtr b))
+          Call _ ts _ -> concatMap (mentionedT . scanV . SPtr) ts
+          Jump _ ts _ -> concatMap (mentionedT . scanV . SPtr) ts
+          LetCast _ b _ _ -> mentionedT (scanV (SPtr b))
           Join _ _ ps _ _ -> concatMap mentionedT [t | (_,_,t) <- ps]
           JoinRec t ds _ -> concatMap mentionedT (t : [t' | d <- ds, (_,_,t') <- joinParams d])
           _ -> []
@@ -168,10 +168,10 @@ mentionedV v = annotations ++ getConst (descendV (Const . mentionedA) (Const . m
   where annotations = case v of
           Var x -> [x]
           Inj _ t _ -> mentionedT t
-          VPtr a _ -> mentionedT (VScan (SPtr a))
-          VPack t ts _ -> mentionedT t ++ concatMap (mentionedT . VScan . SPtr) ts
-          VTyApp _ ts -> concatMap (mentionedT . VScan . SPtr) ts
-          VContext a _ -> mentionedT (VScan (SPtr a))
+          VPtr a _ -> mentionedT (scanV (SPtr a))
+          VPack t ts _ -> mentionedT t ++ concatMap (mentionedT . scanV . SPtr) ts
+          VTyApp _ ts -> concatMap (mentionedT . scanV . SPtr) ts
+          VContext a _ -> mentionedT (scanV (SPtr a))
           VNull t -> mentionedT t
           VNoReuse _ p -> case p of Nothing -> []; Just (Contents _ w t) -> foldMap mentionedV w ++ mentionedT t
           _ -> []
@@ -181,10 +181,10 @@ mentionedA a = case a of
   Lam ps t e -> paramPaths ps ++ concatMap (mentionedT . (\(_,_,s) -> s)) ps ++ mentionedT t ++ mentionedE e
   _ -> annotations ++ getConst (descendA (Const . (:[])) (Const . mentionedA) (Const . mentionedV) a)
   where annotations = case a of
-          InjA _ t _ -> mentionedT (VScan (SPtr t))
-          Fold t _ -> mentionedT (VScan (SPtr t))
-          InjLazy _ t _ -> mentionedT (VScan (SPtr t))
-          OpenCon _ ts _ -> concatMap (mentionedT . VScan . SPtr) ts
+          InjA _ t _ -> mentionedT (scanV (SPtr t))
+          Fold t _ -> mentionedT (scanV (SPtr t))
+          InjLazy _ t _ -> mentionedT (scanV (SPtr t))
+          OpenCon _ ts _ -> concatMap (mentionedT . scanV . SPtr) ts
           _ -> []
 
 -- Discard an owned value by destructuring it down to boxed operands and credits.
@@ -202,10 +202,10 @@ dropValue trivial fresh scope x t e
         SPtr _ -> do let y = child x SDeref
                      return (reuseChildren scope (Deref (SVar x) y (Drop y e)))
         SProd (_:_)
-          -> do let fields = [(y,i,s') | (y,i,VScan s') <- fieldsAt x (VScan s), not (trivial (S s'))]
+          -> do let fields = [(y,i,s') | (y,i,VType s' (RProd [])) <- fieldsAt x (scanV s), not (trivial (S s'))]
                     inner = bindScope [y | (y,_,_) <- fields] scope
                 body <- foldM (\rest (y,_,s') -> dropValue trivial fresh inner y (S s') rest) e (reverse fields)
-                return (projectAll scope x [(y,i,VScan s') | (y,i,s') <- fields] body)
+                return (projectAll scope x [(y,i,scanV s') | (y,i,s') <- fields] body)
         SSum ts
           -> do u <- fresh
                 let dropAlt (i,(c,s')) = do let y = child x (SInjV i c)
@@ -220,7 +220,7 @@ dropValue trivial fresh scope x t e
                 u <- fresh
                 -- Keep the continuation outside the existential's scope.
                 -- Use printable IDs and avoid capture by binders in the payload.
-                let used = S.fromList (tvs ++ allTVars (VScan s'))
+                let used = S.fromList (tvs ++ allTVars (scanV s'))
                     bs = take (length tvs) (filter (`S.notMember` used) [0..])
                     s'' = inst tvs (map AVar bs) s'
                 body <- dropValue trivial fresh (bindPack y bs scope) y (S s'') (Ret UnitV)
@@ -478,8 +478,8 @@ substContents :: Subst -> Contents -> Contents
 substContents sub (Contents k p t) = Contents k (substV sub <$> p) (substVType sub t)
 
 substAType :: Subst -> AType -> AType
-substAType sub a = case substVType sub (VScan (SPtr a)) of
-                     VScan (SPtr b) -> b
+substAType sub a = case substVType sub (scanV (SPtr a)) of
+                     VType (SPtr b) (RProd []) -> b
                      _ -> a
 
 substName :: Subst -> Path -> Path
@@ -672,7 +672,7 @@ subGammas env g expr
       IfUnique x _ _ -> return [uniqueGamma g x, g]
       IfFull r _ _ -> do t <- inferV env g (scanVar r)
                          case t of
-                           VScan (SReuse _ n p) -> return [M.insert r (S (SReuse Full n p)) g, M.delete r g]
+                           VType (SReuse _ n p) (RProd []) -> return [M.insert r (S (SReuse Full n p)) g, M.delete r g]
                            _ -> Left ("test of a non-credit: " ++ ppr t)
       Destruct z _ -> pure <$> destructGamma g z
       CopyCredit z r _ -> pure <$> copyCreditGamma g z r
@@ -693,7 +693,7 @@ subTypes w expr
       CastEv u _ _ -> [u]
       Total _ _ -> [withToken w]
       Gen tvs _ -> case w of
-                     VScan (SPtr (AForall tvs' a)) -> [VScan (SPtr (inst tvs' (map AVar tvs) a))]
+                     VType (SPtr (AForall tvs' a)) (RProd []) -> [scanV (SPtr (inst tvs' (map AVar tvs) a))]
                      _ -> error ("Lidar.Passes.Common.subTypes: a generalization of type " ++ ppr w)
       _ -> map (const w) (subexprs expr)
 

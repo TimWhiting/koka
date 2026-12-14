@@ -64,7 +64,7 @@ bind x t e body
        Join j [] [(x,Owned,t)] body <$> toJumps j t e
   | otherwise = return (Let x t e body)
   where
-    joinable = case t of { (VScan SContext{}) -> False; _ -> True }
+    joinable = case t of { (VType SContext{} (RProd [])) -> False; _ -> True }
 
 -- Replace each tail position of an expression by a jump to `j` that passes its result.
 toJumps :: Name -> VType -> VExpr -> P VExpr

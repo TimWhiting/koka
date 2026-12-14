@@ -27,13 +27,13 @@ import Backend.Typed.LidarName( toLidar )
 
 -- a pointer to a value `w : A`, generalized at `(∀ā. A)*`
 genVal :: VType -> AVal -> E (K,VVal)
-genVal t@(VScan (SPtr (AForall _ a))) w = genPtr t (VPtr a w)
-genVal t@(VScan (SPtr a)) w = genPtr t (VPtr a w)
+genVal t@(VType (SPtr (AForall _ a)) (RProd [])) w = genPtr t (VPtr a w)
+genVal t@(VType (SPtr a) (RProd [])) w = genPtr t (VPtr a w)
 genVal t _ = failE ("not a pointer type: " ++ ppr t)
 
 -- a pointer `v : A*`, generalized at `(∀ā. A)*`
 genPtr :: VType -> VVal -> E (K,VVal)
-genPtr t@(VScan (SPtr (AForall tvs _))) v
+genPtr t@(VType (SPtr (AForall tvs _)) (RProd [])) v
   = do (x,w) <- freshAt "l" t
        return (Let x t (Gen tvs (Ret v)), w)
 genPtr _ v = return (id, v)
@@ -59,18 +59,18 @@ coerce from to v
   | not (isPtr to) && alphaEq from (boxrep to) = unboxV to v
   | otherwise
   = case (from,to) of
-      (VScan (SPtr a), VScan (SPtr b)) | Just (tvs,itvs,ps,r,qs,s) <- funPair a b -> wrapFun tvs itvs ps r qs s v
-      (VScan (SPtr (AForall tvs a)), _) | Just sub <- match tvs a (ptrA to) -> instPoly tvs a sub v to
+      (VType (SPtr a) (RProd []), VType (SPtr b) (RProd [])) | Just (tvs,itvs,ps,r,qs,s) <- funPair a b -> wrapFun tvs itvs ps r qs s v
+      (VType (SPtr (AForall tvs a)) (RProd []), _) | Just sub <- match tvs a (ptrA to) -> instPoly tvs a sub v to
       _ -> failE ("cannot coerce " ++ ppr from ++ " to " ++ ppr to)
 
 -- a sum is boxed by a case on it (and on its nested sums), and each alternative builds the whole
 -- boxed value at once, so that no variable is bound at a boxed type
 boxV :: VType -> VVal -> E (K,VVal)
 boxV t v
-  | isMultiSum t = do (r,w) <- freshAt "b" (VScan (SPtr (boxA t)))
-                      body <- leafAV (VScan (SPtr (boxA t))) t v (\i a -> return (Ret (VPtr (boxA t) (injA (shapeLeaves t) i a))))
-                      return (Let r (VScan (SPtr (boxA t))) body, w)
-  | VRaw (RRaw r) <- t  = return (id, VPtr (AScalar r) (Scalar (rawValue v)))
+  | isMultiSum t = do (r,w) <- freshAt "b" (scanV (SPtr (boxA t)))
+                      body <- leafAV (scanV (SPtr (boxA t))) t v (\i a -> return (Ret (VPtr (boxA t) (injA (shapeLeaves t) i a))))
+                      return (Let r (scanV (SPtr (boxA t))) body, w)
+  | VType (SProd []) (RRaw r) <- t  = return (id, VPtr (AScalar r) (Scalar (rawValue v)))
   | Just s <- scalarField t = do (k1,w) <- fieldOf t v
                                  (k2,b) <- boxV s w
                                  return (k1 . k2, b)
@@ -84,9 +84,9 @@ fieldOf t v
        let i = leafField fs
        (k,w) <- fieldOf (snd (fs !! i)) (valAt (snd (fs !! i)) x)
        return (Proj (singleVal v) i x . k, w)
-  | VScan (SExists tvs b) <- t
+  | VType (SExists tvs b) (RProd []) <- t
   = do x <- fresh "f"
-       (k,w) <- fieldOf (VScan b) (scanVar x)
+       (k,w) <- fieldOf (scanV b) (scanVar x)
        return (Unpack (scanValue v) tvs x . k, w)
   | otherwise = return (id,v)
 
@@ -103,15 +103,15 @@ leafAV res t v k
 caseValue :: VType -> VType -> VVal -> (Int -> Int) -> (Int -> VVal -> E VExpr) -> E VExpr
 caseValue res t v order branch
   = case t of
-      VScan (SSum ts) -> cases v ts order branch
-      VRaw (RSum ts) -> cases v ts order branch
-      VPair (SSum ss) (RSum rs) | Just ts <- viewMixedSum t ->
+      VType (SSum ts) (RProd []) -> cases v ts order branch
+      VType (SProd []) (RSum ts) -> cases v ts order branch
+      VType (SSum ss) (RSum rs) | Just ts <- viewMixedSum t ->
         do let VVal s r = v
            cases (scanVal s) ss order $ \i x ->
              cases (rawVal r) rs id $ \j y ->
                if i /= j then return (Unreachable Nothing res)
                else let (_,a,b) = ts !! i
-                    in branch i (if a == VScan (SProd []) then y else if b == VScan (SProd []) then x else Pair x y)
+                    in branch i (if a == unitV then y else if b == unitV then x else Pair x y)
       _ -> failE "expected a value sum"
   where
     -- Elaborate in constructor order to keep fresh names stable, then order the tests.
@@ -136,13 +136,13 @@ unboxAV t a
        return (k, withField t w)
   | otherwise
   = case t of
-      VScan (SProd []) -> return (id, UnitV)
+      VType (SProd []) (RProd []) -> return (id, UnitV)
       _ | Just ts <- valueAlts t, isMultiSum t ->
         do (r,v) <- freshAt "s" t
            body <- caseSum (leafCons ts) (shapeLeaves t) a (\j y -> (\(k,w) -> k (Ret w)) <$> unboxLeaf t j y)
            return (Let r t body, v)
-      VRaw (RRaw _) -> do x <- fresh "x"
-                          return (Unscalar a x, rawVar x)
+      VType (SProd []) (RRaw _) -> do x <- fresh "x"
+                                      return (Unscalar a x, rawVar x)
       _ -> do (x,v) <- freshAt "x" t
               return (Unbox a x, v)
 
@@ -154,7 +154,7 @@ unboxLeaf t j y
        (k,w) <- unboxLeaf (snd (ts !! i)) (j - start) y
        return (k, mixedInj parts i w)
   -- Non-unit leaves are always boxed by boxLeaf, even raw scalars.
-  | VScan (SProd []) <- t = return (id, UnitV)
+  | VType (SProd []) (RProd []) <- t = return (id, UnitV)
   | otherwise = do (x,v) <- freshAt "x" t
                    return (Unbox y x, v)
 
@@ -193,7 +193,7 @@ addsNull from to
   | Just f <- unToken from, Just t <- unToken to = addsNull f t
   | Nullable t <- to, not (isNull from) = addsNull from t
   | Nullable f <- from, Nullable t <- to = addsNull f t
-  | VScan (SPtr a) <- from, VScan (SPtr b) <- to = addsA a b
+  | VType (SPtr a) (RProd []) <- from, VType (SPtr b) (RProd []) <- to = addsA a b
   | otherwise = False
   where
     addsA (AFun ps r) (AFun qs s)
@@ -228,16 +228,15 @@ mapNull f t v
 -- tested: its scan part `𝟙?` is full.
 testNull :: VType -> VVal -> VExpr -> E (K,VVal)
 testNull t (VVal s r) n
-  = case t of
-      VRaw _ -> return (id, rawVal r)
-      _ -> do y <- fresh "some"
-              return (IsNull s n . (,) y, VVal (SVar y) r)
+  | rawOnly t = return (id, rawVal r)
+  | otherwise = do y <- fresh "some"
+                   return (IsNull s n . (,) y, VVal (SVar y) r)
 
 -- `v : from` at the type `to`, which differs from `from` in the types under pointers and in
 -- `?`s that it adds or keeps (`Build.castTo`): a pointer by `[let-cast]`
 castV :: VType -> VType -> VVal -> E (K,VVal)
 castV from to v
-  | VScan (SPtr _) <- from, VScan (SPtr b) <- to
+  | VType (SPtr _) (RProd []) <- from, VType (SPtr b) (RProd []) <- to
   = do y <- case v of
               Var z -> return (child z SCast)
               _ -> fresh "c"
@@ -276,7 +275,7 @@ coerceInst from to v
 wrapped :: VType -> VType -> Bool
 wrapped from to
   = case (from,to) of
-      (VScan (SPtr a), VScan (SPtr b)) -> isJust (funPair a b) && not (addsNull from to)
+      (VType (SPtr a) (RProd []), VType (SPtr b) (RProd [])) -> isJust (funPair a b) && not (addsNull from to)
       _ -> False
 
 isNull :: VType -> Bool
@@ -469,7 +468,7 @@ extract u r full
 
 instPoly :: [TVar] -> AType -> Sub -> VVal -> VType -> E (K,VVal)
 instPoly tvs a sub v to
-  = coerce (VScan (SPtr (subst sub a))) to (VTyApp v [M.findWithDefault atAny tv sub | tv <- tvs])
+  = coerce (scanV (SPtr (subst sub a))) to (VTyApp v [M.findWithDefault atAny tv sub | tv <- tvs])
 
 -- A function `v` with the parameters `ps` as one with the parameters `qs`. The token of the
 -- wrapper is that of `v`; without one, the result of `v` gets the token of the wrapper, or
@@ -487,7 +486,7 @@ wrapFun tvs itvs ps r qs s v
                   expect <- result
                   compose ks . kt <$> coerceExpr r expect call
        let lam  = Lam [(y,m,q) | ((y,_),(m,q)) <- zip ys qs] s body
-       genVal (VScan (SPtr (forallA tvs (AFun qs s)))) lam
+       genVal (scanV (SPtr (forallA tvs (AFun qs s)))) lam
 
 -- Immediately applied coercion adapters need no closure, unless the adapter is a `[total]`
 -- region where a token is in scope (`regionAllowed`). Bind arguments outside
@@ -516,4 +515,4 @@ applyClosure :: AType -> VVal -> [VVal] -> E VExpr
 applyClosure a fv args
   = do s <- fresh "f"
        let g = child s SDeref
-       return (Let (scanBind s) (VScan (SPtr a)) (Ret fv) (Deref (SVar s) g (App g args)))
+       return (Let (scanBind s) (scanV (SPtr a)) (Ret fv) (Deref (SVar s) g (App g args)))

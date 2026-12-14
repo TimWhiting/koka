@@ -44,7 +44,7 @@ unknownA :: AType
 unknownA = ACon (newHiddenName "unknown") []
 
 unknownV :: VType
-unknownV = VScan (SPtr unknownA)
+unknownV = scanV (SPtr unknownA)
 
 --------------------------------------------------------------------------
 -- Tokens
@@ -409,7 +409,7 @@ tyP :: P PTy
 tyP = choice
         [ do kw "forall"; vs <- many1 tvarP; sym "."; PA . AForall vs <$> aP
         , do t <- baseTyP
-             t' <- (sym "*" >> (PV . VScan . SPtr <$> asA t)) <|> return t
+             t' <- (sym "*" >> (PV . scanV . SPtr <$> asA t)) <|> return t
              nullable t' ]
   where
     nullable t = (sym "?" >> (asV t >>= nullable . PV . orNull)) <|> return t
@@ -422,12 +422,12 @@ baseTyP
       , PA AUnit <$ tokenP (\t -> if t == TInt 1 then Just () else Nothing)
       , do (s,r) <- pairP vP; PV <$> either fail return (pairType s r)
       , PV unitV <$ kw "I"
-      , PV (VScan SWorld) <$ kw "World"
-      , PV . VRaw . RRaw <$> rawP
+      , PV (scanV SWorld) <$ kw "World"
+      , PV . rawV . RRaw <$> rawP
       , do (f,n) <- (do kw "reuse"; sym "!"; n <- intP; return (Full,n)) <|> ((,) MaybeEmpty <$> numbered "reuse")
-           PV . VScan . SReuse f n <$> optionMaybe contentsP
-      , do kw "ctx"; f <- option MaybeEmpty (Full <$ sym "+"); sym "<"; a <- aP; sym ","; b <- aP; sym ">"; return (PV (VScan (SContext f a b)))
-      , do n <- numbered "cell"; PV . VScan . SCell n <$> anglesP aP
+           PV . scanV . SReuse f n <$> optionMaybe contentsP
+      , do kw "ctx"; f <- option MaybeEmpty (Full <$ sym "+"); sym "<"; a <- aP; sym ","; b <- aP; sym ">"; return (PV (scanV (SContext f a b)))
+      , do n <- numbered "cell"; PV . scanV . SCell n <$> anglesP aP
       , do v <- tvarP; mts <- optionMaybe (anglesP (commaSep aP)); return (PA (maybe (AVar v) (AApp v) mts))
       , PA AAny <$ kw "any"
       , PA (APrim PInt) <$ kw "int"
@@ -457,7 +457,7 @@ parenTyP
   = choice
       [ do kw "exists"; vs <- many1 tvarP; sym "."; b <- vP; sym ")"
            case b of
-             VScan s -> return (PV (VScan (SExists vs s)))
+             VType s (RProd []) -> return (PV (scanV (SExists vs s)))
              _ -> fail ("an existential over a type that is not a scan type: " ++ ppr b)
       , do sym "\\"; vs <- many1 tvarP; sym "."; b <- aP; sym ")"; return (PA (ALam vs b))
       , sym ")" >> funTail []
@@ -907,7 +907,7 @@ dataP = do kw "data"
 -- value constructors label their product of fields, even a single field.
 valueBodyP :: Name -> P (VType,[ConLabel])
 valueBodyP tname
-  = (do r <- rawP; return (VRaw (RRaw r), []))
+  = (do r <- rawP; return (rawV (RRaw r), []))
     <|> (do lookAhead (sym "<")
             t <- vP
             case viewMixedSum t of
@@ -926,9 +926,9 @@ valueBodyP tname
     oneField = do sym "("; f <- labelP; sym ":"; v <- vP; sym "("; kw "x"; sym ")"; sym ")"
                   return ([Field (labelName f)],v)
     unlabel v = case v of
-                  VScan (SProd [(_,t)]) -> VScan t
-                  VRaw (RProd [(_,t)]) -> rawV t
-                  VScan (SExists vs b) -> existsV vs (unlabel (VScan b))
+                  VType (SProd [(_,t)]) (RProd []) -> scanV t
+                  VType (SProd []) (RProd [(_,t)]) -> rawV t
+                  VType (SExists vs b) (RProd []) -> existsV vs (unlabel (scanV b))
                   _ -> v
 
 bodyP :: P Body

@@ -86,7 +86,7 @@ liftDef sigs used def
           LetCast v b x e
             -> do v' <- liftV (scanVal v)
                   case funVal v' of
-                    Just (h,tys,u) -> do e' <- liftE =<< directCalls x (Known h tys (Just (u,VScan (SPtr b)))) e
+                    Just (h,tys,u) -> do e' <- liftE =<< directCalls x (Known h tys (Just (u,scanV (SPtr b)))) e
                                          return (if usedIn x (fvE e') then LetCast (scanValue v') b x e' else e')
                     Nothing -> LetCast (scanValue v') b x <$> liftE e
           _ -> descendE pure liftV (const liftE) expr
@@ -157,9 +157,9 @@ knownFun e
 funVal :: VVal -> Maybe (Name,[AType],VType)
 funVal v
   = case v of
-      VPtr a (Fun h) -> Just (h,[],VScan (SPtr a))
-      VTyApp (VPtr (AForall tvs a) (Fun h)) tys -> Just (h,tys,VScan (SPtr (inst tvs tys a)))
-      VTyApp (VPtr a (Fun h)) [] -> Just (h,[],VScan (SPtr a))
+      VPtr a (Fun h) -> Just (h,[],scanV (SPtr a))
+      VTyApp (VPtr (AForall tvs a) (Fun h)) tys -> Just (h,tys,scanV (SPtr (inst tvs tys a)))
+      VTyApp (VPtr a (Fun h)) [] -> Just (h,[],scanV (SPtr a))
       _ -> Nothing
 
 -- The direct call of a known function with the arguments of a call of its closure, with `res`
@@ -168,7 +168,7 @@ callAt :: Known -> [VVal] -> Path -> Maybe VExpr
 callAt (Known h tys cast) vs res
   = case cast of
       Nothing -> Just (Call h tys vs)
-      Just (VScan (SPtr (AFun ps r)), VScan (SPtr (AFun qs w)))
+      Just (VType (SPtr (AFun ps r)) (RProd []), VType (SPtr (AFun qs w)) (RProd []))
         | (ps',tokU) <- tokenParam ps, (qs',tokV) <- tokenParam qs
         , not tokU || tokV, length ps' == length qs'
         , and (zipWith (\(_,p) (_,q) -> alphaEq p q) ps' qs')

@@ -102,14 +102,14 @@ reuseBox t r = reads False []
           Unfold x _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
           Drop y e | Just f <- fieldOf y -> reads plain (ds ++ [(Drop y,f)]) e
           -- a dropped sum
-          Let u (VScan (SProd [])) e1 e | Just f <- scrutVar e1 >>= fieldOf -> bind (bindTys u unitV) (reads plain (ds ++ [(Let u unitV e1,f)]) e)
+          Let u (VType (SProd []) (RProd [])) e1 e | Just f <- scrutVar e1 >>= fieldOf -> bind (bindTys u unitV) (reads plain (ds ++ [(Let u unitV e1,f)]) e)
           _ -> expand plain ds expr
     expand plain ds e
       = do (env,g) <- ask
            s <- liftE (inferAVar g t >>= boxContents)
-           t'@(VScan (SReuse _ n desc)) <- liftE (reuseCredit g t)
+           t'@(VType (SReuse _ n desc) (RProd [])) <- liftE (reuseCredit g t)
            g' <- liftE (reuseBoxGamma g t r)
-           let passed = dupExcept env g (map snd ds) p (VScan (scanPart s))
+           let passed = dupExcept env g (map snd ds) p (scanV (scanPart s))
                dropped = compose (map fst ds)
            body <- withGamma (if plain then M.delete r g' else g') (dsE e)
            if null ds && not plain then liftE (reuseDef g t r body)

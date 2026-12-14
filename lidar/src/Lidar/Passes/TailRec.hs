@@ -131,7 +131,7 @@ splitArg x t
       Scan -> ([(bindScan x,t)],[])
       Raw -> ([],[(bindRaw x,t)])
       Unit -> mempty
-      Mixed -> ([(bindScan x,VScan (scanPart t))],[(bindRaw x,rawV (rawPart t))])
+      Mixed -> ([(bindScan x,scanV (scanPart t))],[(bindRaw x,rawV (rawPart t))])
 
 -- the types that the functions of a worker's group share up to a renaming: the result and the
 -- parameters that the worker takes as its own
@@ -208,10 +208,10 @@ mutual ds
     -- A single sum carries whichever part is present (neither for an enum).
     arm x i k = let y = child x (SInjV i (tagCon i)) in (i,y,k y)
     sb = bindAt sumType s
-    entry = case sumType of
-              VPair _ _ -> CaseV (SV (SVar (bindScan sb))) [arm (bindScan sb) i (second i sc raw (bindRaw sb)) | (i,(sc,raw)) <- zip [0..] parts]
-              VRaw _ -> single (bindRaw sb)
-              VScan _ -> single (bindScan sb)
+    entry = case sortOf sumType of
+              Mixed -> CaseV (SV (SVar (bindScan sb))) [arm (bindScan sb) i (second i sc raw (bindRaw sb)) | (i,(sc,raw)) <- zip [0..] parts]
+              Raw -> single (bindRaw sb)
+              _ -> single (bindScan sb)
     single x = CaseV (singleVal (valAt sumType x)) [arm x i (\y -> unpack y (sc ++ raw) (enter i)) | (i,(sc,raw)) <- zip [0..] parts]
     second i sc raw b y = CaseV (RV (RVar b)) [arm b k (match k) | k <- [0 .. length ds - 1]]
       where
@@ -221,7 +221,7 @@ mutual ds
     unpack y [(x,t)] k = k [(x,valAt t y)]
     unpack y ts k = let fs = fieldsAt y (payload ts)
                     in compose [Proj (singleVal (valAt (payload ts) y)) ix x | (x,ix,_) <- fs] (k [(x,valAt t z) | ((x,t),(z,_,_)) <- zip ts fs])
-    enter i bindings = Jump (joinName p) (map AVar (joinTVars p)) [Pair (restore (bindScan x) (VScan (scanPart t))) (restore (bindRaw x) (rawV (rawPart t))) | (x,_,t) <- args]
+    enter i bindings = Jump (joinName p) (map AVar (joinTVars p)) [Pair (restore (bindScan x) (scanV (scanPart t))) (restore (bindRaw x) (rawV (rawPart t))) | (x,_,t) <- args]
       where
         p = points !! i
         args = defArgs (ds !! i)

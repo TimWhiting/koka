@@ -34,7 +34,7 @@ import Backend.Typed.LidarName( fromLidar )
 import Platform.Runtime( showHFloat )
 import Lidar.Syntax
 import Lidar.Traversal( child, TestSide(..), boxTag, canonical, failingTo, fvA, fvE, fvV, holes, testSides, within )
-import Lidar.Types( inst, isToken, unToken, pattern Nullable, vtString, scanPart )
+import Lidar.Types( Sort(..), inst, isToken, unToken, pattern Nullable, vtString, scanPart, sortOf )
 import Lidar.Env( Env(..), envOf, dataBody, pointerShape, openFields, boxContents, M, get, gets, liftE, modify, put, runM, state )
 import Lidar.Query( Gamma, bindAll, bindParams, sortedTy, globType, inferE, inferV, inferVar, noJoins, inferAVar, altTypes, destructGamma, copyCreditGamma, allocCreditGamma, lockGamma, uniqueGamma, reuseDef )
 import Lidar.Layout
@@ -176,7 +176,7 @@ tyOfName :: Ctx -> Path -> G Ty
 tyOfName cx x = liftC (inferVar (cxGamma cx) x)
 
 ctOf :: Ty -> G CT
-ctOf (S s) = ctype (VScan s)
+ctOf (S s) = ctype (scanV s)
 ctOf (R r) = ctype (rawV r)
 ctOf (A _) = return CBox
 
@@ -300,7 +300,7 @@ genAppend cx c d
        td <- tyOf cx d
        de <- genV cx d
        case td of
-         VScan (SContext Full _ _)
+         VType (SContext Full _ _) (RProd [])
            -> do y <- fresh "c"
                  ce <- genV cx c
                  return (stmtExpr ["kk_std_core_types__cctx" <+> y <+> "=" <+> toCctx de <.> ";"]
@@ -567,7 +567,7 @@ genUnbox cx dest v x e
 genUnscalar :: Ctx -> Dest -> Path -> Path -> VExpr -> G [Doc]
 genUnscalar cx dest v x e
   = do A (AScalar r) <- tyOfName cx v
-       let t = VRaw (RRaw r)
+       let t = rawV (RRaw r)
        genRead cx dest (bindAt t x) t (unboxScalar r (localName v)) e
 
 -- bind the contents `ue : t` that were read from a box or scalar
@@ -616,7 +616,7 @@ genLock cx dest z e
 -- Koka's `box` of a scalar
 genScalar :: Ctx -> VVal -> G Doc
 genScalar cx v
-  = do VRaw (RRaw r) <- tyOf cx v
+  = do VType (SProd []) (RRaw r) <- tyOf cx v
        e <- genV cx v
        return (text (fst (primBox r)) <.> "(" <.> e <.> ",_ctx)")
 
@@ -797,7 +797,7 @@ genLam cx ps r e
                         ("kt_box_from_block(&" <.> x <.> "->_base._block,_ctx)"))
 
 lamFree :: [(Bind,Mode,VType)] -> VExpr -> S.Set Path
-lamFree ps e = fvA (Lam ps (VScan (SProd [])) e)
+lamFree ps e = fvA (Lam ps (unitV) e)
 
 -- The parameters of a function or closure in C: the world token has no representation (see
 -- "The world token" in `Syntax`), so it is left out, and the body declares it as a local.
@@ -823,7 +823,7 @@ unitLocal x = "kk_unit_t" <+> localName x <+> "= kk_Unit;"
 
 -- the arguments for the parameters of the types `ts` that C passes (`erased`)
 passed :: [VType] -> [a] -> [a]
-passed ts as = [a | (t,a) <- zip (ts ++ repeat (VScan (SProd []))) as, not (isToken t)]
+passed ts as = [a | (t,a) <- zip (ts ++ repeat (unitV)) as, not (isToken t)]
 
 -- An open constructor is a block of its tag string and its fields (`openPayload`), as Koka's.
 genOpenCon :: Ctx -> Name -> [AType] -> [VVal] -> G Doc
@@ -876,17 +876,17 @@ declare ctype x e = ctype <+> localName x <+> "=" <+> e <.> ";"
 -- The C locals of a binder at type t: the parts that `bindVal` mentions, with their types.
 -- A pair is one C struct at calls, returns and boxes, while its parts are separate locals.
 localParts :: Bind -> VType -> [(Path,VType)]
-localParts (Bind x y) t
-  = case t of
-      VScan _ -> [(x,t)]
-      VRaw _ -> [(y,t)]
-      VPair s r -> [(x,VScan s),(y,rawV r)]
+localParts (Bind x y) t@(VType s r)
+  = case sortOf t of
+      Mixed -> [(x,scanV s),(y,rawV r)]
+      Raw -> [(y,t)]
+      _ -> [(x,t)]
 
 -- the values of the parts of a value v : t (`localParts`)
 valueParts :: VType -> VVal -> [VVal]
-valueParts t v
-  = case t of
-      VPair{} -> let VVal s r = v in [scanVal s,rawVal r]
+valueParts t v@(VVal s r)
+  = case sortOf t of
+      Mixed -> [scanVal s,rawVal r]
       _ -> [v]
 
 -- declare the C locals of a binder of the C value e : t (`localParts`)
@@ -1045,17 +1045,17 @@ genE cx dest expr
                         (_, nn) -> traverse (\nn' -> (,) (nullTest nn' (localName x)) <$> genE cx dest n) nn
               return (declare (cty ct) x ve : maybe s2 (\(c,s3) -> [ifChain [("kk_unlikely(" <.> c <.> ")",s3)] s2]) test)
       Unpack v tvs x e
-        -> do VScan (SExists bs body) <- tyOf cx (scanVal v)
-              let t = inst bs (map AVar tvs) (VScan body)
+        -> do VType (SExists bs body) (RProd []) <- tyOf cx (scanVal v)
+              let t = inst bs (map AVar tvs) (scanV body)
               ve <- genV cx (scanVal v)
               genRead cx dest (bindAt t x) t ve e
       Deref v x e
-        -> do VScan (SPtr a) <- tyOf cx (scanVal v)
+        -> do VType (SPtr a) (RProd []) <- tyOf cx (scanVal v)
               ve <- genV cx (scanVal v)
               genAlias (shareValAlias cx (scanVal v) x) dest ve x (A a) e
       LetCast v b x e
         -> do ve <- genV cx (scanVal v)
-              let t = VScan (SPtr b)
+              let t = scanV (SPtr b)
               genRead (shareValAlias cx (scanVal v) x) dest (bindAt t x) t ve e
       -- every global is persistent or static (`kk_box_mark_persistent`)
       LetGlob x g ts e
@@ -1222,7 +1222,7 @@ conjunction expr
           Just s | combinable s, not (any (\u -> any (u `within`) xs) (fvE (sideRebuild s unused unused)))
             -> s : more failure (fst (sideTaken s) : xs) (snd (sideTaken s))
           _ -> []
-    unused = Unreachable Nothing (VScan (SProd []))
+    unused = Unreachable Nothing (unitV)
     -- the payload of a sum value is read twice
     combinable s = case sideTest s of
                      CaseV v _ -> case v of { PartVar _ -> True; _ -> False }
@@ -1391,8 +1391,8 @@ genExtern cx dest f tys vs ext
                 | null bindings   = body
                 | otherwise       = stmtExpr bindings body
        case r of
-         VScan (SProd []) | isEmptyDoc call -> return (assignTo dest CUnit "kk_Unit")
-         VScan (SProd []) -> return (("(void)(" <.> call <.> ");") : assignTo dest CUnit "kk_Unit")
+         VType (SProd []) (RProd []) | isEmptyDoc call -> return (assignTo dest CUnit "kk_Unit")
+         VType (SProd []) (RProd []) -> return (("(void)(" <.> call <.> ");") : assignTo dest CUnit "kk_Unit")
          _ -> return (assignTo dest rct (fromKoka (externCType f (extResult ext) r) rct call))
 
 -- definitions
@@ -1522,7 +1522,7 @@ staticValue sc0 t (Ground binds res) blocks0
     -- the leaves of a pair are those of its scan part, then those of its raw part
     bind (sc,blocks) (x,tx,b)
       = do (ls,blocks') <- binding sc blocks b
-           let n = length (leaves (VScan (scanPart tx)))
+           let n = length (leaves (scanV (scanPart tx)))
                parts = [(bindScan x, take n ls), (bindRaw x, drop n ls)]
            return (sc{ scLocals = foldr (uncurry M.insert) (scLocals sc) parts, scGamma = bindAll (bindTys x tx) (scGamma sc) }, blocks')
     binding sc blocks b

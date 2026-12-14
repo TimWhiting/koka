@@ -24,18 +24,16 @@ compose = foldr (.) id
 -- the last scan field, or the entire scan part for a raw-only result.
 retToken :: VType -> VVal -> VVal -> VExpr
 retToken t (VVal s r) k = Ret (VVal token r)
-  where token = case t of
-                  VRaw _ -> scanValue k
-                  _ -> STuple [s,scanValue k]
+  where token | rawOnly t = scanValue k
+              | otherwise = STuple [s,scanValue k]
 
 -- Bind the result of `e : t ⊗ World` as y : t (`bindAt t y`) and k : World, with r for its
 -- scan part where that is a product.
 bindToken :: VType -> Path -> Path -> Path -> VExpr -> K
 bindToken t r y k e
-  = case t of
-      VRaw _ -> Let (Bind k y) (withToken t) e
-      _ -> let Bind ys yr = bindAt t y
-           in Let (Bind r yr) (withToken t) e . Proj (SV (SVar r)) 0 ys . Proj (SV (SVar r)) 1 k
+  | rawOnly t = Let (Bind k y) (withToken t) e
+  | otherwise = let Bind ys yr = bindAt t y
+                in Let (Bind r yr) (withToken t) e . Proj (SV (SVar r)) 0 ys . Proj (SV (SVar r)) 1 k
 
 -- `some v : V?` for `v : V`: `[some]` of the scan part (see "Nullable values" in `Syntax`)
 someValue :: VVal -> VVal
@@ -125,7 +123,7 @@ packFields fs vs
   | length fs <= 1 = prodVal vs
   | otherwise
   = case sortedProd fs of
-      Just (VRaw _) -> prodVal (zipWith rawUnits vs (map snd fs))
+      Just t | rawOnly t -> prodVal (zipWith rawUnits vs (map snd fs))
       Just _ -> prodVal vs
       Nothing -> VVal (productOf STuple [s | (VVal s _,_) <- partFields Scan fields])
                       (productOf RTuple [r | (VVal _ r,_) <- partFields Raw fields])
@@ -137,7 +135,7 @@ packFields fs vs
 -- A tree of units is a field of either sort (`viewRaw`); in a raw product, its value is raw.
 rawUnits :: VVal -> VType -> VVal
 rawUnits v t
-  | VScan _ <- t, Just r <- viewRaw t = rawVal (units r)
+  | rawPart t == unitR, Just r <- viewRaw t = rawVal (units r)
   | otherwise = v
   where
     units (RProd []) = RUnit
@@ -159,5 +157,5 @@ fieldsOf fresh fs v
 padFields :: [VType] -> [VVal] -> [VVal]
 padFields fields vs = vs ++ map zero (drop (length vs) fields)
   where
-    zero (VRaw (RRaw RFloat64)) = Lit (LitFloat 0)
+    zero (VType (SProd []) (RRaw RFloat64)) = Lit (LitFloat 0)
     zero _ = Lit (LitChar '\0')

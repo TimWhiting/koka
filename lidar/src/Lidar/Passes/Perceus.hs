@@ -141,7 +141,7 @@ prepare pe expr
                   rebind vt = do c <- lift (fresh "c")
                                  prepare pe (Let (bindAt vt c) vt (Ret (valAt vt x)) (inClosures (\_ _ -> renamePath x c)))
               case t of
-                S s -> rebind (VScan s)
+                S s -> rebind (scanV s)
                 R r -> rebind (rawV r)
                 -- A boxed operand cannot be let-bound. Rebuild one alias at a time
                 -- inside the closure, so that p.deref.fold can share a capture of p.
@@ -298,7 +298,7 @@ topmost = tops . S.toAscList
 pointer :: Ty -> Bool
 pointer t
   = case t of
-      S s -> isPtr (VScan s)
+      S s -> isPtr (scanV s)
       R _ -> False
       A _ -> True
 
@@ -362,8 +362,8 @@ settle :: PEnv -> Live -> Path -> VExpr -> P VExpr
 settle pe live z body
   = do t <- tyOfVar pe z
        case t of
-         S s0 | Just _ <- viewProd (VScan s0) -> do
-           let fields = [f | f@(_,_,s) <- fieldsAt z (VScan s0), not (trivialV (peEnv pe) s)]
+         S s0 | Just _ <- viewProd (scanV s0) -> do
+           let fields = [f | f@(_,_,s) <- fieldsAt z (scanV s0), not (trivialV (peEnv pe) s)]
                missing = [f | f@(y,_,_) <- fields, M.notMember y (peGamma pe)]
            projectAll (scopeOf []) z missing <$> enter (bind pe [(y,S (scanPart s)) | (y,_,s) <- missing]) live [y | (y,_,_) <- fields] (Done body)
          _ | not (pointer t) -> enter pe live (childrenOf pe z) (Done body)
@@ -408,7 +408,7 @@ dropNames pe xs e = foldM (\body x -> step body (longestAlias pe x)) e (reverse 
                        _ -> return ()
                      let discard = dropValue (trivialTy (peEnv pe)) (fresh "d") (scopeOf (M.keys (peGamma pe))) x t body
                      case (t,childrenOf pe x) of
-                       (S s,_) | Just _ <- viewProd (VScan s) -> discard
+                       (S s,_) | Just _ <- viewProd (scanV s) -> discard
                        (_,ps@(_:_)) | not (pointer t) -> dropNames pe ps body
                        _ -> discard
 
@@ -681,7 +681,7 @@ useVal pe moving Unique i v
        case w of
          Var x | Just (S t@SContext{}) <- M.lookup x (peGamma pe)
            -> do c <- fresh "ctx"
-                 return (k . Let (scanBind c) (VScan t) (CtxCopy (scanValue w)),j,scanVar c)
+                 return (k . Let (scanBind c) (scanV t) (CtxCopy (scanValue w)),j,scanVar c)
          _ -> return (k,j,w)
 useVal pe moving Owned i val
   = case val of

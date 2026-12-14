@@ -96,7 +96,7 @@ groundBody constEval sigs globals body
                         Just ((x,inst tvs tys t,GGlob g tys) : b2, r2)
                 -- a cast binds its scrutinee at the target type
                 LetCast v b x e' -> do (b2,r2) <- chain e'
-                                       let t = VScan (SPtr b)
+                                       let t = scanV (SPtr b)
                                        Just ((bindAt t x,t,GValue (scanVal v)) : b2, r2)
                 Dup _ _ e' -> chain e'
                 _ -> Nothing

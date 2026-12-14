@@ -24,7 +24,7 @@ import Lidar.Types( Sort(..), sortOf, scanPart, rawPart )
 
 -- The leaves of a type in source order, with all scan leaves before the raw leaves.
 leaves :: VType -> [VType]
-leaves t = map VScan (scanLeaves (scanPart t)) ++ map VRaw (rawLeaves (rawPart t))
+leaves t = map scanV (scanLeaves (scanPart t)) ++ map rawV (rawLeaves (rawPart t))
   where
     scanLeaves s = case s of
       SProd fs -> concatMap (scanLeaves . snd) fs
@@ -45,7 +45,7 @@ leaves t = map VScan (scanLeaves (scanPart t)) ++ map VRaw (rawLeaves (rawPart t
 isEnum :: VType -> Bool
 isEnum t
   = case t of
-      VRaw (RSum ts) -> all ((== Unit) . sortOf . rawV . snd) ts
+      VType (SProd []) (RSum ts) -> all ((== Unit) . sortOf . rawV . snd) ts
       _ -> False
 
 -- Payload types in tag order. A mixed sum has two tags, each read separately.
@@ -89,16 +89,16 @@ shapeIsHeap _ = Nothing
 layout :: VType -> CT
 layout t
   = case t of
-      VScan (SExists _ b) -> layout (VScan b)
-      VScan (SOrNull b) -> layout (VScan b)
-      VScan (SSum ts) -> CSum BoxedTag (map (altLayout . VScan . snd) ts)
-      VRaw (RSum ts) | isEnum t -> CEnum (enumSize (length ts))
-                     | otherwise -> CSum (RawTag (enumSize (length ts))) (map (altLayout . rawV . snd) ts)
-      VRaw (RRaw r) -> CPrim r
-      VScan (SReuse _ _ _) -> CReuse
-      VScan (SPtr _) -> CBox
+      VType (SExists _ b) (RProd []) -> layout (scanV b)
+      VType (SOrNull b) (RProd []) -> layout (scanV b)
+      VType (SSum ts) (RProd []) -> CSum BoxedTag (map (altLayout . scanV . snd) ts)
+      VType (SProd []) (RSum ts) | isEnum t -> CEnum (enumSize (length ts))
+                                 | otherwise -> CSum (RawTag (enumSize (length ts))) (map (altLayout . rawV . snd) ts)
+      VType (SProd []) (RRaw r) -> CPrim r
+      VType (SReuse _ _ _) (RProd []) -> CReuse
+      VType (SPtr _) (RProd []) -> CBox
       -- a cell is the pointer to its block
-      VScan (SCell _ _) -> CBox
+      VType (SCell _ _) (RProd []) -> CBox
       -- Products and pairs, units and the token, and Koka's `cctx`: `res` and the address of
       -- the hole, which is boxed as a value (`kk_field_addr_t`), so duplicating and dropping
       -- it does nothing

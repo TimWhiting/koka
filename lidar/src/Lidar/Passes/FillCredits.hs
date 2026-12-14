@@ -69,7 +69,7 @@ fillE :: VExpr -> C VExpr
 fillE expr
   = case expr of
       Join j tvs ps e (IfUnique z u s)
-        | ((i,r,m,n,p):_) <- [(i,r,m,n,p) | (i,(r,m,VScan (SReuse MaybeEmpty n p))) <- zip [0 :: Int ..] ps, describes z p]
+        | ((i,r,m,n,p):_) <- [(i,r,m,n,p) | (i,(r,m,VType (SReuse MaybeEmpty n p) (RProd []))) <- zip [0 :: Int ..] ps, describes z p]
         , consumed (bindScan r) e
         -> do c <- state (freshPathFrom "fc")
               let (t,fill) = filled z (bindScan r) n p e c
@@ -77,7 +77,7 @@ fillE expr
                   s' = substJump j (\ts vs -> Jump j ts [if k == i then scanVar c else v | (k,v) <- zip [0..] vs]) s
               Join j tvs ps' <$> fillE e <*> (IfUnique z <$> fillE u <*> (fill <$> fillE s'))
       -- the definition of `reuse` (`reuseDef`)
-      Let r (VScan (SReuse MaybeEmpty n p)) (IfUnique z u (Dup 1 y (Drop z' (Ret VNoReuse{})))) e
+      Let r (VType (SReuse MaybeEmpty n p) (RProd [])) (IfUnique z u (Dup 1 y (Drop z' (Ret VNoReuse{})))) e
         | y == child z SScan, z' == z, describes z p, consumed (bindScan r) e
         -> do c <- state (freshPathFrom "fc")
               u' <- fillE u
@@ -97,8 +97,8 @@ describes z p
 -- keep a field of it, and a fresh block with its header otherwise
 filled :: Path -> Path -> Int -> Maybe Contents -> VExpr -> Path -> (VType,VExpr -> VExpr)
 filled z r n p e c
-  | keepsField z r e = (VScan (SReuse Full n p),CopyCredit z c)
-  | otherwise = (VScan (SReuse Full n (forget <$> p)),AllocCredit z c)
+  | keepsField z r e = (scanV (SReuse Full n p),CopyCredit z c)
+  | otherwise = (scanV (SReuse Full n (forget <$> p)),AllocCredit z c)
   where forget (Contents k _ s) = Contents k Nothing s
 
 -- whether some allocation in the credit `r` keeps a field of the block of `z`: its payload is

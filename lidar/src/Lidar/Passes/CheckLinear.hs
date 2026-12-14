@@ -195,7 +195,7 @@ destructed :: Gamma -> Path -> [(Path,Ty)] -> Maybe (Path,VType)
 destructed g z@(Path _ zs) bs
   = case (M.lookup z g >>= varType, [(c,s) | (Path _ ss,S s) <- bs, SOpen c : _ : _ <- [drop (length zs) ss]]) of
       (Just t, _) -> Just (z,t)
-      (_, fs@((c,_):_)) -> Just (child z (SOpen c), prodV [VScan s | (_,s) <- fs])
+      (_, fs@((c,_):_)) -> Just (child z (SOpen c), prodV [scanV s | (_,s) <- fs])
       _ -> Nothing
 
 -- references
@@ -745,7 +745,7 @@ checkE env g js q expr
       -- after `Passes.LazyUpdate`, only a cell is memoized (not `[memoize-ptr]`)
       Memoize c _ _ v -> do tc <- liftE (inferV env g (scanVal c))
                             case tc of
-                              VScan SCell{} -> ownedResult expr >> uses [ownedV env g v, ownedV env g (scanVal c)]
+                              VType SCell{} (RProd []) -> ownedResult expr >> uses [ownedV env g v, ownedV env g (scanVal c)]
                               _ -> fail ("memoizing into a non-cell: " ++ show c)
       CaseLit v alts def -> before (borrowedV env g (rawVal v)) (branches =<< mapM (checkE env g js q) (def : map snd alts))
       _ -> fail "unexpected destructuring form"

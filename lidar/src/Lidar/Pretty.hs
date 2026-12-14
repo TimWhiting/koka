@@ -176,11 +176,10 @@ prettyPair :: Doc ann -> Doc ann -> Doc ann
 prettyPair s r = angles (s <+> "|" <+> r)
 
 prettyV :: PP ann -> VType -> Doc ann
-prettyV pp t
-  = case t of
-      VScan s   -> prettyS pp s
-      VRaw r    -> prettyR r
-      VPair s r -> prettyPair (prettyS pp s) (prettyR r)
+prettyV pp t@(VType s r)
+  | r == unitR = prettyS pp s
+  | rawOnly t = prettyR r
+  | otherwise = prettyPair (prettyS pp s) (prettyR r)
 
 prettyS :: PP ann -> SType -> Doc ann
 prettyS pp t
@@ -229,7 +228,7 @@ prettyRaw r = pretty (rawName r)
 
 prettyT :: PP ann -> Ty -> Doc ann
 prettyT pp (A a) = prettyA pp a
-prettyT pp (S t) = prettyV pp (VScan t)
+prettyT pp (S t) = prettyV pp (scanV t)
 prettyT pp (R r) = prettyV pp (rawV r)
 
 prettyContents :: PP ann -> Maybe Contents -> Doc ann
@@ -460,7 +459,7 @@ prettyTypeDef (TypeDef n vs body labels)
           _          -> prettyV fullPath v
     valt (ConLabel c fs _) t = nm (unqualify c) <> colon <+> fields fs t
     -- a single field is printed as a product of one field
-    fields [f] (VScan (SExists ws t)) = parens ("exists" <+> hsep (map tv ws) <> "." <+> fields [f] (VScan t))
+    fields [f] (VType (SExists ws t) (RProd [])) = parens ("exists" <+> hsep (map tv ws) <> "." <+> fields [f] (scanV t))
     fields [f] t = prodDoc (prettyV fullPath) [(f,t)]
     fields _ t = prettyV fullPath t
 

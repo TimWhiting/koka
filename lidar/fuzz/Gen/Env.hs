@@ -115,12 +115,12 @@ sumOfAlts ts = maybe (mixedSum [(c,s,r) | (c,t) <- ts, let (s,r) = partType Scan
 -- An unboxed type with a valid layout; `?` only at the top if `nullable`.
 genVType :: TyScope -> Bool -> Int -> Gen VType
 genVType sc nullable d
-  = do t <- (`suchThat` validLayout) $ frequency ([ (4, VRaw . RRaw <$> genRaw), (5, VScan . SPtr <$> genAType sc d), (1, return unitV) ]
+  = do t <- (`suchThat` validLayout) $ frequency ([ (4, rawV . RRaw <$> genRaw), (5, scanV . SPtr <$> genAType sc d), (1, return unitV) ]
                        ++ [ (2, genProd) | d > 0 ]
                        ++ [ (2, genSum) | d > 0 ]
                        ++ [ (1, genExists) | d > 0 ]
                        ++ [ (1, genPoly) | d > 0 ]
-                       ++ [ (1, (\(a,b) -> VScan (SContext MaybeEmpty a b)) <$> elements (tsCtxs sc)) | d > 0, not (null (tsCtxs sc)) ])
+                       ++ [ (1, (\(a,b) -> scanV (SContext MaybeEmpty a b)) <$> elements (tsCtxs sc)) | d > 0, not (null (tsCtxs sc)) ])
        frequency [(5, return t), (if nullable then 1 else 0, return (orNull t))]
   where
     genProd = do n <- choose (1,3)
@@ -137,7 +137,7 @@ genVType sc nullable d
     -- a pointer to a polymorphic function, as Koka passes polymorphic functions
     genPoly = do let b = 2000 + d
                  f <- genFun sc{ tsVars = b : tsVars sc } (d-1)
-                 return (VScan (SPtr (AForall [b] f)))
+                 return (scanV (SPtr (AForall [b] f)))
     -- the labels of the components of a sum or product: mostly by position, as in elaboration
     labels n def mk = oneof [ return (map def [0 .. n-1])
                             , map (mk . newName) <$> distinctStems n labelStems ]
@@ -229,7 +229,7 @@ genOpenCons sc m n k cnames
 -- `data T value := ...`, which only C generation reads
 genValueType :: TyScope -> Name -> [String] -> Gen TypeDef
 genValueType sc n cnames
-  = (`suchThat` (\d -> case tdefBody d of { BodyValue t -> validLayout t; _ -> True })) $ oneof [ (\r -> TypeDef n [] (BodyValue (VRaw (RRaw r))) []) <$> genRaw
+  = (`suchThat` (\d -> case tdefBody d of { BodyValue t -> validLayout t; _ -> True })) $ oneof [ (\r -> TypeDef n [] (BodyValue (rawV (RRaw r))) []) <$> genRaw
           , do nCons <- choose (1,3)
                let cstems = take nCons cnames
                alts <- forM cstems $ \c -> do nf <- choose (0,2)
@@ -309,6 +309,6 @@ holeTypes types d a
       _ -> []
   where
     fields v = case v of
-                 VScan (SPtr b) -> nubAlpha (b : holeTypes types (d-1) b)
+                 VType (SPtr b) (RProd []) -> nubAlpha (b : holeTypes types (d-1) b)
                  _ -> maybe [] (nubAlpha . concatMap (fields . snd)) (viewProd v)
     nubAlpha = foldr (\x xs -> if any (alphaEq x) xs then xs else x : xs) []

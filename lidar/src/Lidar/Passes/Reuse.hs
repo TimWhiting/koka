@@ -137,7 +137,7 @@ ruE expr
               -- Keep descriptions that are still in scope through credit aliases.
               re <- ask
               t' <- case t of
-                      VScan (SReuse _ _ Nothing) -> liftE (inferE (reEnv re) (reGamma re) noJoins e1')
+                      VType (SReuse _ _ Nothing) (RProd []) -> liftE (inferE (reEnv re) (reGamma re) noJoins e1')
                       _ -> return t
               Let x t' e1' <$> bind (bindTys x t') (ruE e2)
       LetGlob x g ts e
@@ -259,7 +259,7 @@ finishJoin j tvs ps body rs entry
        let describe d = case nub d of
                           [Just c@(Contents _ v _)] | all (`M.member` g) (foldMap fvV v) -> Just c
                           _ -> Nothing
-       return (Join j tvs (ps ++ [(bindAt unitV r,Owned,VScan (SReuse MaybeEmpty n (describe d))) | ((r,n),d) <- zip rs (ds ++ repeat [])]) body entry')
+       return (Join j tvs (ps ++ [(bindAt unitV r,Owned,scanV (SReuse MaybeEmpty n (describe d))) | ((r,n),d) <- zip rs (ds ++ repeat [])]) body entry')
 
 -- `drop x; e` as `let r = reuse x in drop x.contents; e` (reading the contents first)
 reuseDrop :: Path -> Path -> VExpr -> R VExpr
@@ -323,7 +323,7 @@ emptyE es expr
   = case expr of
       Join j tvs ps e1 e0
         -> let e0' = emptyE es e0
-               isEmpty (_,_,VScan SReuse{}) vs = all isNoReuse vs
+               isEmpty (_,_,VType SReuse{} (RProd [])) vs = all isNoReuse vs
                isEmpty _ _ = False
                gone = zipWith isEmpty ps (transpose (jumpArgs j e0') ++ repeat [])
                keep xs = [x | (x,False) <- zip xs gone]
@@ -340,7 +340,7 @@ emptyE es expr
 emptyV :: M.Map Path VType -> VVal -> VVal
 emptyV es val
   = case val of
-      Var r | Just (VScan (SReuse _ n p)) <- M.lookup r es -> VNoReuse n p
+      Var r | Just (VType (SReuse _ n p) (RProd [])) <- M.lookup r es -> VNoReuse n p
       _ -> mapV (emptyA es) (emptyV es) val
 
 emptyA :: M.Map Path VType -> AVal -> AVal

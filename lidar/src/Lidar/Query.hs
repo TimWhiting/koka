@@ -62,11 +62,10 @@ bindParams ps = bindAll (paramTys ps)
 
 -- the type of a value of one sort as that of a variable (the inverse of `varType`)
 sortedTy :: VType -> Q Ty
-sortedTy t
-  = case t of
-      VScan s -> return (S s)
-      VRaw r -> return (R r)
-      VPair{} -> Left ("a pair where a value of one sort is expected: " ++ ppr t)
+sortedTy t@(VType s r)
+  | r == unitR = return (S s)
+  | rawOnly t = return (R r)
+  | otherwise = Left ("a pair where a value of one sort is expected: " ++ ppr t)
 
 expect :: (Types t, Pretty t) => t -> t -> Q ()
 expect t1 t2 = unless (alphaEq t1 t2) (Left ("type mismatch:\n  expected: " ++ ppr t1 ++ "\n  actual  : " ++ ppr t2))
@@ -90,10 +89,7 @@ expectV :: Env -> VType -> VType -> Q ()
 expectV _ expected actual
   = expect expected (forgetV expected actual)
   where
-    forgetV e t = case (e,t) of
-      (VScan s, VScan u) -> VScan (forget s u)
-      (VPair s _, VPair u r) -> VPair (forget s u) r
-      _ -> t
+    forgetV (VType s _) (VType u r) = VType (forget s u) r
     forget (SReuse f _ p) (SReuse g n q) = SReuse (if f == MaybeEmpty then f else g) n (forgetDesc p q)
     forget (SContext f _ _) (SContext g a b) = SContext (if f == MaybeEmpty then f else g) a b
     forget (SCell m _) (SCell n a) | m <= n = SCell m a
@@ -158,7 +154,7 @@ inferExpr env g js expr
                        _ -> Left ("applying a non-function: " ++ ppr ft)
       CaseLit v alts def -> do vt <- inferV env g (rawVal v)
                                case vt of
-                                 VRaw (RRaw _) -> return ()
+                                 VType (SProd []) (RRaw _) -> return ()
                                  _ -> Left ("a case on literals of a type that is not raw: " ++ ppr vt)
                                mapM_ (\(l,_) -> checkLit l >> expect vt (litType l)) alts
                                branches env (inferE env g js def : [inferE env g js e | (_,e) <- alts])
@@ -170,7 +166,7 @@ inferExpr env g js expr
                      inferE env g js e
       Free r e -> do t <- inferV env g (scanVar r)
                      case t of
-                       VScan (SReuse _ _ _) -> inferE env g js e
+                       VType (SReuse _ _ _) (RProd []) -> inferE env g js e
                        _ -> Left ("free of a non-credit: " ++ ppr t)
       Dup n x e -> do unless (n > 0) (Left "dup count must be positive")
                       inferVar g x >>= checkDupType
@@ -183,7 +179,7 @@ inferExpr env g js expr
       -- the credit is full in the first branch and empty in the second
       IfFull r e1 e2 -> do t <- inferV env g (scanVar r)
                            case t of
-                             VScan (SReuse _ n p) -> branches env [inferE env (M.insert r (S (SReuse Full n p)) g) js e1, inferE env (M.delete r g) js e2]
+                             VType (SReuse _ n p) (RProd []) -> branches env [inferE env (M.insert r (S (SReuse Full n p)) g) js e1, inferE env (M.delete r g) js e2]
                              _ -> Left ("test of a non-credit: " ++ ppr t)
       Destruct v e -> do g' <- destructGamma g v
                          inferE env g' js e
@@ -234,12 +230,12 @@ inferExpr env g js expr
                      Nothing -> Left ("jump to " ++ show j ++ " outside of its scope or not in tail position")
       Plug c v -> do t <- inferV env g (scanVal c)
                      case t of
-                       VScan (SContext _ a b) -> checkV env g (scanVal v) (VScan (SPtr b)) >> return (VScan (SPtr a))
+                       VType (SContext _ a b) (RProd []) -> checkV env g (scanVal v) (scanV (SPtr b)) >> return (scanV (SPtr a))
                        _ -> Left ("plugging a non-context: " ++ ppr t)
       Append c d -> do tc <- inferV env g (scanVal c)
                        td <- inferV env g (scanVal d)
                        case (tc,td) of
-                         (VScan (SContext f a b), VScan (SContext f' b' c')) | alphaEq b b' -> return (VScan (SContext (if f == Full then f else f') a c'))
+                         (VType (SContext f a b) (RProd []), VType (SContext f' b' c') (RProd [])) | alphaEq b b' -> return (scanV (SContext (if f == Full then f else f') a c'))
                          _ -> Left ("appending " ++ ppr td ++ " to " ++ ppr tc)
       CastEv u t e -> do checkVType u
                          checkVType t
@@ -254,12 +250,12 @@ inferExpr env g js expr
       Exceptional e -> inferE env g noJoins e
       CtxCopy c -> do t <- inferV env g (scanVal c)
                       case t of
-                        VScan (SContext _ _ _) -> return t
+                        VType (SContext _ _ _) (RProd []) -> return t
                         _ -> Left ("unsharing a non-context: " ++ ppr t)
       Memoize c d k v -> do tc <- inferV env g (scanVal c)
                             (a,size) <- case tc of
-                                          VScan (SCell n a) -> return (a,Just n)
-                                          VScan (SPtr a) -> return (a,Nothing)   -- `[memoize-ptr]`
+                                          VType (SCell n a) (RProd []) -> return (a,Just n)
+                                          VType (SPtr a) (RProd []) -> return (a,Nothing)   -- `[memoize-ptr]`
                                           _ -> Left ("memoizing into a non-cell: " ++ ppr tc)
                             (l,ss) <- lazySides env a
                             s <- case lookup k (case d of Whnf -> ss; Delay -> l) of
@@ -269,11 +265,11 @@ inferExpr env g js expr
                             noHeapCredit s
                             m <- reuseSize s
                             forM_ size (\n -> unless (m <= n) (Left ("memoizing " ++ show m ++ " bytes in a cell of " ++ show n ++ " bytes")))
-                            return (VScan (SPtr a))
+                            return (scanV (SPtr a))
       Gen tvs e -> do unbound tvs (ftvCtx g e)
                       t <- inferE env (M.filter (not . tokenTy) g) noJoins e
                       case t of
-                        VScan (SPtr a) -> return (VScan (SPtr (AForall tvs a)))
+                        VType (SPtr a) (RProd []) -> return (scanV (SPtr (AForall tvs a)))
                         _ -> Left ("generalization of a non-pointer: " ++ ppr t)
       _ -> Left "unexpected destructuring form"
 
@@ -338,7 +334,7 @@ altTypes env t expr
           (Left "incomplete boxed case")
         return ([[A t] | i <- indices, Just t <- [lookup i ts]] ++ maybe [] (const [[A (ASum rest)]]) def)
       (Deref{}, S (SPtr a)) -> return [[A a]]
-      (LetCast _ b _ _, S a) | isPtr (VScan a) -> checkTy (S (SPtr b)) >> return [[S (SPtr b)]]
+      (LetCast _ b _ _, S a) | isPtr (scanV a) -> checkTy (S (SPtr b)) >> return [[S (SPtr b)]]
       (Unfold{}, A a) -> do b <- dataBody env a
                             return [[A b]]
       (Unbox{}, A (ABox s)) -> return [parts s]
@@ -385,7 +381,7 @@ lamGamma ps e g = bindParams ps (M.filter (not . tokenTy) (M.delete nameHole (M.
 -- a type that holds a token
 tokenTy :: Ty -> Bool
 tokenTy t = case t of
-              S s -> holdsToken (VScan s)
+              S s -> holdsToken (scanV s)
               R _ -> False
               A _ -> False
 
@@ -424,7 +420,7 @@ reuseCredit :: Gamma -> Path -> Q VType
 reuseCredit g x
   = do s <- inferAVar g x >>= boxContents
        n <- reuseSize s
-       return (VScan (SReuse MaybeEmpty n (Just (describe x s))))
+       return (scanV (SReuse MaybeEmpty n (Just (describe x s))))
 
 -- The context of the body of `[reuse]`: that of `[destruct]`, with the credit `r` that may be
 -- empty in place of `t.credit`.
@@ -443,8 +439,8 @@ reuseDef g t r e
   = do _ <- reuseBoxGamma g t r
        c <- reuseCredit g t
        case c of
-         VScan (SReuse _ n desc) -> do let shared = Dup 1 (child t SScan) (Drop t (Ret (VNoReuse n desc)))
-                                       return (Let (bindAt c r) c (IfUnique t (Destruct t (Ret (scanVar (child t SCredit)))) shared) e)
+         VType (SReuse _ n desc) (RProd []) -> do let shared = Dup 1 (child t SScan) (Drop t (Ret (VNoReuse n desc)))
+                                                  return (Let (bindAt c r) c (IfUnique t (Destruct t (Ret (scanVar (child t SCredit)))) shared) e)
          _ -> Left ("reuse of a box without a block: " ++ show t)
 
 -- The context of the body of `[alloc-credit]`: the binder is a credit with the tag of `z` and unknown
@@ -503,10 +499,10 @@ checkArgs env g ps vs
 litType :: RLit -> VType
 litType lit
   = case lit of
-      LitInt t _    -> VRaw (RRaw (RInt t))
+      LitInt t _    -> rawV (RRaw (RInt t))
       LitChar _     -> vtChar
       LitFloat _    -> vtFloat
-      LitFloat32 _  -> VRaw (RRaw RFloat32)
+      LitFloat32 _  -> rawV (RRaw RFloat32)
 
 -- an integer literal is in the range of its form (`isSmallInt`, `intRange`)
 checkLit :: RLit -> Q ()
@@ -533,7 +529,7 @@ checkV env g val t = do checkVType t
 
 expectVal :: Env -> VVal -> VType -> VType -> Q ()
 -- An empty credit satisfies every description.
-expectVal _ (VNoReuse n _) (VScan (SReuse MaybeEmpty m _)) _ | n == m = return ()
+expectVal _ (VNoReuse n _) (VType (SReuse MaybeEmpty m _) (RProd [])) _ | n == m = return ()
 expectVal env _ t u = expectV env t u
 
 -- `checkTy` of an unboxed type: of its scan part, as a raw part has no descriptions or `?`
@@ -657,7 +653,7 @@ inferA env g val
       Constant c -> constantType c
       Scalar v -> do t <- inferV env g (rawVal v)
                      case t of
-                       VRaw (RRaw r) -> return (AScalar r)
+                       VType (SProd []) (RRaw r) -> return (AScalar r)
                        _ -> Left ("not a raw value: " ++ ppr t)
       OpenCon c tys vs
         -> case M.lookup c (envSigs env) of
@@ -677,7 +673,7 @@ inferA env g val
                       tv <- inferV env g v
                       noHeapCredit tv
                       case tr of
-                        VScan (SReuse _ n _)
+                        VType (SReuse _ n _) (RProd [])
                           -> do m <- reuseSize tv
                                 unless (n == m) (Left ("reuse of a block of " ++ show n ++ " bytes for " ++ show m ++ " bytes"))
                                 return (ABox tv)
@@ -723,14 +719,14 @@ inferS env g val =
       | otherwise -> Left ("out of range small integer " ++ show n)
     NoReuse n p -> checked (SReuse MaybeEmpty n p)
     SInj i t v -> case t of
-      SSum ts | 0 <= i, i < length ts -> checkV env g (scanVal v) (VScan (snd (ts !! i))) >> return t
-      _ -> Left ("injection into " ++ ppr (VScan t))
+      SSum ts | 0 <= i, i < length ts -> checkV env g (scanVal v) (scanV (snd (ts !! i))) >> return t
+      _ -> Left ("injection into " ++ ppr (scanV t))
     STuple [] -> Left "a tuple without fields"
     STuple vs -> SProd . zip (map posField [0..]) <$> mapM (inferS env g) vs
     Ptr a v -> checkA env g v a >> return (SPtr a)
     Pack t tys v -> case t of
-      SExists bs b | length bs == length tys -> checkV env g (scanVal v) (VScan (inst bs tys b)) >> return t
-      _ -> Left ("pack into " ++ ppr (VScan t))
+      SExists bs b | length bs == length tys -> checkV env g (scanVal v) (scanV (inst bs tys b)) >> return t
+      _ -> Left ("pack into " ++ ppr (scanV t))
     Hole -> case M.lookup nameHole g of
       Just (S t) -> return t
       _ -> Left "hole outside of a context"
@@ -739,18 +735,18 @@ inferS env g val =
       t <- inferS env (M.insert nameHole (S (SPtr b)) g) k
       case t of
         SPtr a -> return (SContext (if k == Hole then MaybeEmpty else Full) a b)
-        _ -> Left ("context of a non-pointer: " ++ ppr (VScan t))
+        _ -> Left ("context of a non-pointer: " ++ ppr (scanV t))
     Some v -> inferS env g v >>= nullable
     Null t -> nullable t
     TyApp v tys -> do
       t <- inferS env g v
       case t of
         SPtr (AForall tvs a) | length tvs == length tys -> return (SPtr (inst tvs tys a))
-        _ -> Left ("type application of " ++ ppr (VScan t))
+        _ -> Left ("type application of " ++ ppr (scanV t))
     Up v -> do
       t <- inferS env g v
-      unless (isPtr (VScan t)) (Left ("upcast of a value that is not a pointer: " ++ ppr (VScan t)))
+      unless (isPtr (scanV t)) (Left ("upcast of a value that is not a pointer: " ++ ppr (scanV t)))
       return (SPtr atAny)
   where
-    nullable t = checked (scanPart (orNull (VScan t)))
+    nullable t = checked (scanPart (orNull (scanV t)))
     checked t = checkTy (S t) >> return t

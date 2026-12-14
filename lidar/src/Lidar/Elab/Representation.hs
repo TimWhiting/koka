@@ -25,7 +25,7 @@ import Lidar.Traversal( child )
 
 -- a value at a type variable: `a*`
 varV :: TVar -> VType
-varV v = VScan (SPtr (AVar v))
+varV v = scanV (SPtr (AVar v))
 
 -- The index of an alternative is its position among the constructors. Filtering alternatives
 -- preserves their indices.
@@ -38,17 +38,17 @@ sumOf ts = ASum (sumAlts ts)
 
 -- the boxed type that instantiates a type variable for a Koka type argument of type `V` (Koka's
 -- `box`); a closure there takes and returns `boxrep`s of its types (Koka's `boxedFunType`).
--- `rep` is idempotent (`rep (VScan (SPtr (rep t))) == rep t`), so that
+-- `rep` is idempotent (`rep (scanV (SPtr (rep t))) == rep t`), so that
 -- `list<() -> a>[a := rep float64]` is `list<rep (() -> float64)>` without a deep coercion.
 rep :: VType -> AType
 rep t
   = case t of
-      VScan (SPtr a) -> boxFunA a
+      VType (SPtr a) (RProd []) -> boxFunA a
       _      -> boxA t
 
 -- the representation of a value of type `V` at a type variable
 boxrep :: VType -> VType
-boxrep t = VScan (SPtr (rep t))
+boxrep t = scanV (SPtr (rep t))
 
 -- A result that may yield stays one (`boxrep(W)?`), and the token stays a token
 -- (`(boxrep(V), World) -> boxrep(W)? ⊗ World`).
@@ -77,7 +77,7 @@ boxA :: VType -> AType
 boxA t
   = case t of
       _ | Just [(_,s)] <- viewSum t -> boxA s
-      VRaw (RRaw r)   -> AScalar r
+      VType (SProd []) (RRaw r) -> AScalar r
       _ | Just s <- scalarField t -> boxA s
         | otherwise -> shapeA t
 
@@ -87,8 +87,8 @@ scalarField :: VType -> Maybe VType
 scalarField t
   = case (t, leaves t) of
       _ | Just _ <- viewSum t -> Nothing
-      (VRaw (RRaw _), _)      -> Nothing
-      (_, [s@(VRaw (RRaw _))]) -> Just s
+      (VType (SProd []) (RRaw _), _)      -> Nothing
+      (_, [s@(VType (SProd []) (RRaw _))]) -> Just s
       (_, [s]) | isEnum s -> Just s
       _                -> Nothing
 
@@ -105,7 +105,7 @@ shapeLeaves :: VType -> [AType]
 shapeLeaves t
   | Just ts@(_:_) <- valueAlts t = concatMap (shapeLeaves . snd) ts
   | otherwise = case t of
-      VScan (SProd []) -> [AUnit]
+      VType (SProd []) (RProd []) -> [AUnit]
       _ -> [ABox t]
 
 tapp :: VVal -> [AType] -> VVal
@@ -154,7 +154,7 @@ leafStarts ts = scanl (+) 0 (map (length . shapeLeaves . snd) ts)
 boxLeaf :: VType -> VVal -> AVal
 boxLeaf t v
   = case t of
-      VScan (SProd []) -> UnitA
+      VType (SProd []) (RProd []) -> UnitA
       _ -> Box v
 
 -- The alternatives `⟨Sᵢ | Rᵢ⟩` of a `Build.mixedSum`, recognised by its structure: a product of
@@ -163,10 +163,10 @@ boxLeaf t v
 viewMixedSum :: VType -> Maybe [(Con,VType,VType)]
 viewMixedSum t
   = case t of
-      VPair (SSum ss) (RSum rs) | conNames ss == conNames rs
-        -> Just [(c,VScan x,rawV y) | ((c,x),(_,y)) <- zip ss rs]
-      VScan (SSum ts) -> Just [(c,VScan x,unitV) | (c,x) <- ts]
-      VRaw (RSum ts) -> Just [(c,unitV,rawV y) | (c,y) <- ts]
+      VType (SSum ss) (RSum rs) | conNames ss == conNames rs
+        -> Just [(c,scanV x,rawV y) | ((c,x),(_,y)) <- zip ss rs]
+      VType (SSum ts) (RProd []) -> Just [(c,scanV x,unitV) | (c,x) <- ts]
+      VType (SProd []) (RSum ts) -> Just [(c,unitV,rawV y) | (c,y) <- ts]
       _ -> Nothing
   where
     -- `Con` compares equal regardless of its name
@@ -183,7 +183,7 @@ isMultiSum :: VType -> Bool
 isMultiSum = maybe False ((> 1) . length) . valueAlts
 
 ptrA :: VType -> AType
-ptrA (VScan (SPtr a)) = a
+ptrA (VType (SPtr a) (RProd [])) = a
 ptrA t        = boxA t
 
 -- functions with the same number of parameters, apart from their tokens

@@ -34,26 +34,26 @@ checkParts :: Program -> [String]
 checkParts prog = S.toList (S.fromList (concatMap check (concatMap subtypes (programTypes prog))))
   where
     check t@(VType s r)
-      = ["raw part without raw leaves: " ++ ppr t | r /= unitR, rawV r /= VRaw r]
-     ++ ["scan sum of units: " ++ ppr t | SSum ts <- [s], all ((== Unit) . sortOf . VScan . snd) ts]
+      = ["raw part without raw leaves: " ++ ppr t | r /= unitR, rawV r /= VType unitS r]
+     ++ ["scan sum of units: " ++ ppr t | SSum ts <- [s], all ((== Unit) . sortOf . scanV . snd) ts]
 
 -- a type and the types in it, also under pointers and in function types
 subtypes :: VType -> [VType]
 subtypes t
   = t : case t of
-          VScan s -> inS s
-          VRaw r -> inR r
-          VPair s r -> subtypes (VScan s) ++ subtypes (rawV r)
+          VType s (RProd []) -> inS s
+          VType (SProd []) r -> inR r
+          VType s r -> subtypes (scanV s) ++ subtypes (rawV r)
   where
     inS s = case s of
       SPtr a -> inA a
-      SSum ts -> concatMap (subtypes . VScan . snd) ts
-      SProd fs -> concatMap (subtypes . VScan . snd) fs
-      SExists _ b -> subtypes (VScan b)
+      SSum ts -> concatMap (subtypes . scanV . snd) ts
+      SProd fs -> concatMap (subtypes . scanV . snd) fs
+      SExists _ b -> subtypes (scanV b)
       SReuse _ _ p -> maybe [] (\(Contents _ _ x) -> subtypes x) p
       SContext _ a b -> inA a ++ inA b
       SCell _ a -> inA a
-      SOrNull b -> subtypes (VScan b)
+      SOrNull b -> subtypes (scanV b)
       SWorld -> []
     inR r = case r of
       RSum ts -> concatMap (subtypes . rawV . snd) ts
@@ -75,7 +75,7 @@ programTypes :: Program -> [VType]
 programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (progDefs prog)
                     ++ concatMap (\d -> vars (tdefParams d) ++ body (tdefBody d)) (M.elems (progTypes prog))
   where
-    vars = map (VScan . SPtr . AVar)
+    vars = map (scanV . SPtr . AVar)
     sig s = case s of
       SigFun vs ps _ r _ -> vars vs ++ (r : map snd ps)
       SigVal vs t -> vars vs ++ [t]
@@ -109,8 +109,8 @@ programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (pr
                      Jump _ ts _ -> concatMap at ts
                      Call _ ts _ -> concatMap at ts
                      LetCast _ b _ _ -> at b
-                     Gen vs _ -> map (VScan . SPtr . AVar) vs
-                     Unpack _ vs _ _ -> map (VScan . SPtr . AVar) vs
+                     Gen vs _ -> map (scanV . SPtr . AVar) vs
+                     Unpack _ vs _ _ -> map (scanV . SPtr . AVar) vs
                      _ -> []
     vt v = here ++ getConst (descendV (Const . avTypes) (Const . vt) v)
       where here = case v of

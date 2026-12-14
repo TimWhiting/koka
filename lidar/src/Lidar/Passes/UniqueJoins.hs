@@ -73,8 +73,8 @@ uniqueScope env ps body
 -- a context, or a context that may be null (whose `[is-null]` binds the context itself)
 isCtx :: VType -> Bool
 isCtx t = case t of
-            VScan SContext{} -> True
-            VScan (SOrNull s) -> isCtx (VScan s)
+            VType SContext{} (RProd []) -> True
+            VType (SOrNull s) (RProd []) -> isCtx (scanV s)
             _ -> False
 
 -- what flows into a binder: a value, the result of a call, a unique context (of `[ctx-append]`

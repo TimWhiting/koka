@@ -34,12 +34,9 @@ instance TypeMatch Ty where
 
 -- Raw types have no type variables, so only the scan parts can bind them.
 matchVWith :: [TVar] -> Sub -> VType -> VType -> Maybe Sub
-matchVWith tvs sub pat t
-  = case (pat,t) of
-      (VScan p, VScan s) -> matchSWith tvs sub p s
-      (VPair p r, VPair s q) | alphaEq (VRaw r) (VRaw q) -> matchSWith tvs sub p s
-      (VRaw _, VRaw _) | alphaEq pat t -> Just sub
-      _ -> Nothing
+matchVWith tvs sub (VType p r) (VType s q)
+  | alphaEq (R r) (R q) = matchSWith tvs sub p s
+  | otherwise = Nothing
 
 matchSWith :: [TVar] -> Sub -> SType -> SType -> Maybe Sub
 matchSWith tvs sub pat t

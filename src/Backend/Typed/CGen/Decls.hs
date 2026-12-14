@@ -94,8 +94,8 @@ refCon source tn single allHeap (tag,shape) lbl
   = case shape of
       AUnit -> [ fun tn (conNew c) [] ["return kk_datatype_from_tag(" ++ ktag ++ ");"]
                , fun "bool" (conIs c) [tn ++ " x"] ["return kk_datatype_has_singleton_tag(x," ++ ktag ++ ");"] ]
-      ABox v -> let ts = case v of
-                           VPair{} -> source tag
+      ABox v -> let ts = case sortOf v of
+                           Mixed -> source tag
                            _ -> Just (payloadFields lbl v)
                 in fun "bool" (conIs c) [tn ++ " x"] ["return " ++ test ++ ";"]
                    : concat [heapCon (layout v) fs fields | Just fs <- [ts], Just fields <- [namedFields lbl fs (layout v)]]
@@ -126,9 +126,9 @@ valueDecls :: (Name -> Int -> Maybe [VType]) -> (TypeDef,VType) -> [String]
 valueDecls source (d,v)
   = case v of
       -- (a single constructor whose only field is a sum is that sum, see `conFields`)
-      VRaw (RSum ts) | length ts == length labels, isEnum v -> enumDecls ts ++ dupDrop ++ [enumBox]
-      VScan (SSum ss) | length ss == length labels, let ts = map (fmap VScan) ss
-                      , Just alts <- mapM altFields (zip ts labels) -> sumDecls ts alts ++ dupDrop
+      VType (SProd []) (RSum ts) | length ts == length labels, isEnum v -> enumDecls ts ++ dupDrop ++ [enumBox]
+      VType (SSum ss) (RProd []) | length ss == length labels, let ts = map (fmap scanV) ss
+                                 , Just alts <- mapM altFields (zip ts labels) -> sumDecls ts alts ++ dupDrop
       _ | length labels > 1 -> structural ++ dupDrop
       _ | [lbl] <- labels, not (null (leaves v)), Just fs <- fieldTypes lbl, Just fields <- namedFields lbl fs ct
         -> singleDecls lbl fs fields ++ dupDrop ++ box
@@ -136,8 +136,8 @@ valueDecls source (d,v)
   where
     tn = kokaTypeName (tdefName d)
     ct = layout v
-    fieldTypes lbl = case v of
-                       VPair{} -> source (tdefName d) 0
+    fieldTypes lbl = case sortOf v of
+                       Mixed -> source (tdefName d) 0
                        _ -> Just (payloadFields lbl v)
     labels = tdefLabels d
     structural = structDefsOf ct ++ ["typedef " ++ ctName ct ++ " " ++ tn ++ ";"]
@@ -192,7 +192,7 @@ valueDecls source (d,v)
     -- as `Elab.Representation.boxA`: a raw value as a scalar, other values in a block with tag 1
     box = case leaves v of
             [] -> []
-            [VRaw (RRaw r)] -> [fun "kk_box_t" (tn ++ "_box") [tn ++ " _x"] ["return " ++ fst (primBox r) ++ "(" ++ pun "_x" ++ ",_ctx);"]]
+            [VType (SProd []) (RRaw r)] -> [fun "kk_box_t" (tn ++ "_box") [tn ++ " _x"] ["return " ++ fst (primBox r) ++ "(" ++ pun "_x" ++ ",_ctx);"]]
             [s] | isEnum s -> []
             _ -> let bt = "struct " ++ blockName ct
                  in blockDefs ct ++
@@ -246,7 +246,7 @@ payloadFields lbl v
       (_,t) | Just fs <- viewProd t -> map snd fs
       (_,t) -> [t]
   where
-    unpacked (VScan (SExists _ b)) = unpacked (VScan b)
+    unpacked (VType (SExists _ b) (RProd [])) = unpacked (scanV b)
     unpacked t = t
 
 -- the fields of a constructor with their types and declared types
@@ -283,8 +283,8 @@ kokaFieldType :: Maybe Name -> VType -> String
 kokaFieldType decl t
   = case (decl,t) of
       (Just n,_) -> kokaKType (KCon n)
-      (_,VScan (SPtr a)) -> ptrType a
-      (_,VScan (SExists _ b)) -> kokaFieldType Nothing (VScan b)
+      (_,VType (SPtr a) (RProd [])) -> ptrType a
+      (_,VType (SExists _ b) (RProd [])) -> kokaFieldType Nothing (scanV b)
       _ -> ctName (layout t)
   where
     ptrType a = case a of

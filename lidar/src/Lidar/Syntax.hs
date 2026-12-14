@@ -26,6 +26,9 @@
     Γ | J ⊢ e :! W   the same, with a unique result
     ⊢ def            the top-level definition is well-typed
 
+    Γ holds no V: every form that binds a V = ⟨S | R⟩ binds one variable per part (`Bind`).
+    In the rules, a binder `x :q V` (of a parameter, say) stands for `x :q S, x' : R`.
+
     `^Γ` marks every variable of Γ as borrowed. Rules omit J where they only pass it on to
     subexpressions in tail position; outside tail position J is ∅. The result mode works the
     same way: an expression in tail position has the mode of the expression around it (written
@@ -72,7 +75,7 @@
       testing them consumes or tests the parent.
     - Γ is a multiset: `[dup]` adds another owned reference under the same name. A reference
       held by a child outlives its parent, as consuming the parent consumes one reference of
-      each child: after `dup z.left; drop z`, the context still holds `z.left : V`.
+      each child: after `dup z.left; drop z`, the context still holds `z.left : S`.
     - Code generation reads a block only at `[unbox]`, where it copies the contents out.
 
   Constructor contexts
@@ -92,18 +95,18 @@
 
   Nullable values
 
-    `V?` is a V or its *null*, a dummy value that stands for no V. It has the layout of V. If
-    the scan part of V has a *niche* (a pointer, or the tag of a sum, also as a leaf of a
-    product: `Layout.niche`), the null has a pattern that no valid V has, and `[is-null]` tests
-    it: every pointer is a shared null block, and the tags of sums are all ones. Otherwise V is
-    *full*, and `[is-null]` takes the value branch. `?` is an unboxed type former only: a type variable never stands
-    for a `V?`, a heap block never contains one (`Types.wellNull`), and `V??` is `V?`. V
-    contains no credits, cells or tokens. The `?` marks the scan part of a pair, also when
-    that part is 𝟙: `⟨S | R⟩? = ⟨S? | R⟩`, so raw types have no `?`. `[some]`, `[null]` and
-    `[is-null]` work on the scan part; the raw part of a null is an ordinary raw value
-    (`Build.rawDummy`), as only a scan null is ever tested. `𝟙?` has no niche, so it is full:
-    a result `⟨𝟙? ⊗ World | R⟩` is tested by its flag only. There is no subtyping: W becomes
-    `W?` by `[some]` or eta-expansion, and `[is-null]` extracts a W from a `W?`.
+    `V?` is a V or its *null*, a dummy value that stands for no V, with the layout of V. The
+    `?` is on the scan part, also when that part is 𝟙: `⟨S | R⟩? = ⟨S? | R⟩`, so raw types
+    have no `?`. `[some]`, `[null]` and `[is-null]` work on the scan part, and the raw part of
+    a null is an ordinary raw value (`Build.rawDummy`). If S has a *niche* (a pointer, or the
+    tag of a sum, also as a leaf of a product: `Layout.niche`), the null has a pattern that no
+    valid S has, and `[is-null]` tests it: every pointer is a shared null block, and the tags
+    of sums are all ones. Otherwise S is *full*, and `[is-null]` takes the value branch. So
+    `𝟙?` is full, and a result `⟨𝟙? ⊗ World | R⟩` is tested by its flag only. `?` is an
+    unboxed type former only: a type variable never stands for a `V?`, a heap block never
+    contains one (`Types.wellNull`), and `V??` is `V?`. V contains no credits, cells or tokens.
+    There is no subtyping: W becomes `W?` by `[some]` or eta-expansion, and `[is-null]`
+    extracts a W from a `W?`.
 
   The world token
 
@@ -222,9 +225,10 @@ data Side = Whnf | Delay
 --   types, and sums, products, existentials and named types of trivial types.
 -- - Every unboxed type is a pair ⟨S | R⟩ of a *scan type* S (pointers, linear resources, and
 --   sums and products of them) and a *raw type* R (raw values, enumerations, and sums and
---   products of them). A part that is 𝟙 is the empty product of its sort. The patterns
---   `VScan S` match ⟨S | 𝟙⟩, `VRaw R` ⟨𝟙 | R⟩, and `VPair S R` a pair of two parts that are
---   not 𝟙 (`pairV`). A tree of units is spelled as a scan type (`rawV`). The pair is the only
+--   products of them). A part that is 𝟙 is the empty product of its sort: `scanV S` is
+--   ⟨S | 𝟙⟩ and `rawV R` is ⟨𝟙 | R⟩. A tree of units is spelled as a scan type (`rawV`),
+--   so a type is of the raw sort if its scan part is 𝟙 and its raw part is not (`rawOnly`),
+--   and of one sort if one of its parts is 𝟙 (`viewScan`, `viewRaw`). The pair is the only
 --   form that mixes the sorts: the fields of a product and the alternatives of a sum all have
 --   the sort of the product or sum. A pair is laid out with the scan part first. It is not a
 --   product: a binder of a V binds one variable per part (`Bind`), and only `[pair]` builds it.
@@ -252,30 +256,6 @@ data Side = Whnf | Delay
 data VType = VType SType RType         -- ⟨S | R⟩
            deriving (Eq,Ord,Show)
 
--- ⟨S | 𝟙⟩
-pattern VScan :: SType -> VType
-pattern VScan s = VType s (RProd [])
-
--- ⟨𝟙 | R⟩, with R not 𝟙
-pattern VRaw :: RType -> VType
-pattern VRaw r <- VType (SProd []) (nonUnitR -> Just r) where
-  VRaw r = VType unitS r
-
--- ⟨S | R⟩, with neither part 𝟙
-pattern VPair :: SType -> RType -> VType
-pattern VPair s r <- VType (nonUnitS -> Just s) (nonUnitR -> Just r) where
-  VPair s r = VType s r
-
-{-# COMPLETE VScan, VRaw, VPair #-}
-
-nonUnitS :: SType -> Maybe SType
-nonUnitS (SProd []) = Nothing
-nonUnitS s = Just s
-
-nonUnitR :: RType -> Maybe RType
-nonUnitR (RProd []) = Nothing
-nonUnitR r = Just r
-
 data SType = SPtr AType                 -- A*
            | SProd [(Field,SType)]      -- ⊗ᵢ fᵢ: Sᵢ; 𝟙 is the empty product
            | SSum [(Con,SType)]         -- ⊕ᵢ Sᵢ, with at least one non-unit alternative
@@ -294,7 +274,7 @@ data RType = RRaw Raw
 
 -- the unit type 𝟙
 unitV :: VType
-unitV = VScan unitS
+unitV = VType unitS unitR
 
 unitS :: SType
 unitS = SProd []
@@ -302,28 +282,35 @@ unitS = SProd []
 unitR :: RType
 unitR = RProd []
 
+-- ⟨S | 𝟙⟩
+scanV :: SType -> VType
+scanV s = VType s unitR
+
 -- ⟨𝟙 | R⟩, spelled as a scan type if R is a tree of units
 rawV :: RType -> VType
-rawV r = maybe (VRaw r) VScan (unitTree r)
+rawV r = maybe (VType unitS r) scanV (unitTree r)
   where
     unitTree (RProd fs) = SProd <$> traverse (traverse unitTree) fs
     unitTree _ = Nothing
 
--- ⟨S | R⟩, leaving out a part that is 𝟙
+-- ⟨S | R⟩, as `rawV R` if S is 𝟙
 pairV :: SType -> RType -> VType
 pairV (SProd []) r = rawV r
-pairV s (RProd []) = VScan s
-pairV s r = VPair s r
+pairV s r = VType s r
+
+-- whether a type is ⟨𝟙 | R⟩ with R not 𝟙, a type of the raw sort
+rawOnly :: VType -> Bool
+rawOnly (VType s r) = s == unitS && r /= unitR
 
 -- the scan part of a type that has no raw part (also a tree of units)
 viewScan :: VType -> Maybe SType
-viewScan (VScan s) = Just s
+viewScan (VType s (RProd [])) = Just s
 viewScan _ = Nothing
 
 -- the raw part of a type that has no scan part (also a tree of units)
 viewRaw :: VType -> Maybe RType
-viewRaw (VRaw r) = Just r
-viewRaw (VScan s) = units s
+viewRaw (VType (SProd []) r) = Just r
+viewRaw (VType s (RProd [])) = units s
   where
     units (SProd fs) = RProd <$> traverse (traverse units) fs
     units _ = Nothing
@@ -331,48 +318,46 @@ viewRaw _ = Nothing
 
 -- The fields of a product of one sort, for `[proj]`.
 viewProd :: VType -> Maybe [(Field,VType)]
-viewProd (VScan (SProd [])) = Nothing
-viewProd (VScan (SProd fs)) = Just (map (fmap VScan) fs)
-viewProd (VRaw (RProd fs)) = Just (map (fmap rawV) fs)
+viewProd (VType (SProd []) (RProd [])) = Nothing
+viewProd (VType (SProd fs) (RProd [])) = Just (map (fmap scanV) fs)
+viewProd (VType (SProd []) (RProd fs)) = Just (map (fmap rawV) fs)
 viewProd _ = Nothing
 
 -- The alternatives of a sum, for `[inj]` and `[case-v]`.
 viewSum :: VType -> Maybe [(Con,VType)]
-viewSum (VScan (SSum ts)) = Just (map (fmap VScan) ts)
-viewSum (VRaw (RSum ts)) = Just (map (fmap rawV) ts)
+viewSum (VType (SSum ts) (RProd [])) = Just (map (fmap scanV) ts)
+viewSum (VType (SProd []) (RSum ts)) = Just (map (fmap rawV) ts)
 viewSum _ = Nothing
 
 -- the product of fields of one sort (a tree of units is a scan product)
 sortedProd :: [(Field,VType)] -> Maybe VType
 sortedProd fs
-  | Just ss <- traverse (traverse viewScan) fs = Just (VScan (SProd ss))
-  | Just rs <- traverse (traverse viewRaw) fs = Just (VRaw (RProd rs))
+  | Just ss <- traverse (traverse viewScan) fs = Just (scanV (SProd ss))
+  | Just rs <- traverse (traverse viewRaw) fs = Just (rawV (RProd rs))
   | otherwise = Nothing
 
 -- the sum of alternatives of one sort (a sum of units is a raw enumeration)
 sortedSum :: [(Con,VType)] -> Maybe VType
 sortedSum ts
-  | Just rs <- traverse (traverse viewRaw) ts = Just (VRaw (RSum rs))
-  | Just ss <- traverse (traverse viewScan) ts = Just (VScan (SSum ss))
+  | Just rs <- traverse (traverse viewRaw) ts = Just (rawV (RSum rs))
+  | Just ss <- traverse (traverse viewScan) ts = Just (scanV (SSum ss))
   | otherwise = Nothing
 
 -- `∃ā. V`, which binds the variables in the scan part
 existsV :: [TVar] -> VType -> VType
 existsV [] t = t
-existsV tvs t
-  = case t of
-      VScan s -> VScan (SExists tvs s)
-      VPair s r -> VPair (SExists tvs s) r
-      VRaw _ -> t
+existsV tvs t@(VType s r)
+  | rawOnly t = t
+  | otherwise = VType (SExists tvs s) r
 
 -- the type S of `S?`, for `[is-null]` (a pair is tested by its scan part)
 viewOrNull :: VType -> Maybe VType
-viewOrNull (VScan (SOrNull s)) = Just (VScan s)
+viewOrNull (VType (SOrNull s) (RProd [])) = Just (scanV s)
 viewOrNull _ = Nothing
 
 -- the binders and body of `∃ā. S`, for `[unpack]`
 viewExists :: VType -> Maybe ([TVar],VType)
-viewExists (VScan (SExists vs s)) = Just (vs,VScan s)
+viewExists (VType (SExists vs s) (RProd [])) = Just (vs,scanV s)
 viewExists _ = Nothing
 
 -- raw types: unboxed primitive values, named by their C type (Koka's `TypeInfo.rawType`; the
@@ -449,7 +434,7 @@ data Ty = A AType | S SType | R RType
 varType :: Ty -> Maybe VType
 varType t
   = case t of
-      S s -> Just (VScan s)
+      S s -> Just (scanV s)
       R r -> Just (rawV r)
       A _ -> Nothing
 
@@ -466,7 +451,7 @@ data TypeDef = TypeDef{ tdefName :: Name, tdefParams :: [TVar], tdefBody :: Type
              deriving (Eq,Ord,Show)
 
 data TypeBody = BodyRef AType   -- a reference datatype, `T⟨ā⟩ := A`
-              | BodyValue VType -- a value datatype: the type its uses inline (`VRaw` for `int32`, `marker`, ...)
+              | BodyValue VType -- a value datatype: the type its uses inline (`⟨𝟙 | int32⟩` for `int32`, ...)
               | BodyOpen        -- an extensible datatype, whose constructors are `SigCon`s
               | BodyAbstract    -- a reference datatype without constructors (`evv`, `ref`, ...)
               deriving (Eq,Ord,Show)
@@ -653,9 +638,8 @@ mapBind f (Bind s r) = Bind (f s) (f r)
 -- one sort is the variable x (`bindVal`).
 bindAt :: VType -> Path -> Bind
 bindAt t x
-  = case t of
-      VRaw _ -> Bind (partner x) x
-      _ -> scanBind x
+  | rawOnly t = Bind (partner x) x
+  | otherwise = scanBind x
 
 -- the value of the binder named x at type t (`bindAt`, `bindVal`)
 valAt :: VType -> Path -> VVal
@@ -667,10 +651,10 @@ scanBind x = Bind x (partner x)
 
 -- the variable of a binder at a type of one sort (`bindVal`), Nothing at a pair type
 bindVar :: Bind -> VType -> Maybe Path
-bindVar (Bind x y) t = case t of
-  VScan _ -> Just x
-  VRaw _ -> Just y
-  VPair _ _ -> Nothing
+bindVar (Bind x y) t@(VType _ r)
+  | rawOnly t = Just y
+  | r == unitR = Just x
+  | otherwise = Nothing
 
 -- Koka names may end in primes but contain no @ (only hidden names do, never before a prime),
 -- so x@' is not also the name of another variable
@@ -686,16 +670,12 @@ paramTys :: [(Bind,Mode,VType)] -> [(Path,Ty)]
 paramTys ps = concat [bindTys x t | (x,_,t) <- ps]
 
 bindVal :: Bind -> VType -> VVal
-bindVal (Bind x y) t = case t of
-  VScan _ -> VVal (SVar x) RUnit
-  VRaw _ -> VVal SUnit (RVar y)
-  VPair _ _ -> VVal (SVar x) (RVar y)
+bindVal (Bind x y) t@(VType _ r)
+  = VVal (if rawOnly t then SUnit else SVar x) (if r == unitR then RUnit else RVar y)
 
 bindParts :: Bind -> VType -> VVal -> [(Path,VVal)]
-bindParts (Bind x y) t (VVal s r) = case t of
-  VScan _ -> [(x,scanVal s)]
-  VRaw _ -> [(y,rawVal r)]
-  VPair _ _ -> [(x,scanVal s),(y,rawVal r)]
+bindParts (Bind x y) t@(VType _ rt) (VVal s r)
+  = [(x,scanVal s) | not (rawOnly t)] ++ [(y,rawVal r) | rt /= unitR]
 
 -- the parts of the contents of a box z (`[unbox]`)
 contentsOf :: Path -> Bind
@@ -980,15 +960,15 @@ pattern VNoReuse :: Int -> Maybe Contents -> VVal
 pattern VNoReuse n p = VVal (NoReuse n p) RUnit
 
 pattern VNull :: VType -> VVal
-pattern VNull t <- VVal (Null (VScan -> t)) RUnit where
+pattern VNull t <- VVal (Null (scanV -> t)) RUnit where
   VNull t = scanVal (Null (onlyScan t))
 
 onlyScan :: VType -> SType
-onlyScan (VScan s) = s
+onlyScan (VType s (RProd [])) = s
 onlyScan t = error ("expected scan type: " ++ show t)
 
 pattern VPack :: VType -> [AType] -> VVal -> VVal
-pattern VPack t ts v <- VVal (Pack (VScan -> t) ts (scanVal -> v)) RUnit where
+pattern VPack t ts v <- VVal (Pack (scanV -> t) ts (scanVal -> v)) RUnit where
   VPack t ts v = scanVal (Pack (onlyScan t) ts (scanValue v))
 
 pattern VTyApp :: VVal -> [AType] -> VVal
@@ -1022,15 +1002,16 @@ hasRaw (VVal _ RUnit) = False
 hasRaw _ = True
 
 injection :: VVal -> Maybe (Int,VType,VVal)
-injection (VVal (SInj i t v) RUnit) = Just (i,VScan t,scanVal v)
-injection (VVal SUnit (RInj i t v)) = Just (i,VRaw t,rawVal v)
+injection (VVal (SInj i t v) RUnit) = Just (i,scanV t,scanVal v)
+injection (VVal SUnit (RInj i t v)) = Just (i,VType unitS t,rawVal v)
 injection _ = Nothing
 
 pattern Inj :: Int -> VType -> VVal -> VVal
 pattern Inj i t v <- (injection -> Just (i,t,v)) where
-  Inj i (VScan s) v = scanVal (SInj i s (scanValue v))
-  Inj i (VRaw r) v = rawVal (RInj i r (rawValue v))
-  Inj _ t _ = error ("injection into " ++ show t)
+  Inj i t v = case t of
+    VType s (RProd []) -> scanVal (SInj i s (scanValue v))
+    VType (SProd []) r -> rawVal (RInj i r (rawValue v))
+    _ -> error ("injection into " ++ show t)
 
 mixedValue :: VVal -> Maybe (VVal,VVal)
 mixedValue (VVal SUnit _) = Nothing
@@ -1128,6 +1109,8 @@ data VExpr
   -- binders are children of z (see "Structural rules"): they are owned where z is owned, and
   -- those that stand for z itself are unique where z is unique. For any other scrutinee, the
   -- binders are roots that borrow the variables of the scrutinee in the whole alternative.
+  -- `[proj]` and `[case]` work on either sort: their V is an S or an R (`Val`), and each
+  -- binder is one variable of that sort.
   --
   --   Γ₁ ⊢ v :^ ⊗ⱼ fⱼ: Vⱼ    Γ₂, x :^ Vᵢ ⊢ e : W
   --  ──────────────────────────────────────────── [proj]
@@ -1213,18 +1196,18 @@ data VExpr
   -- combine the read with the drop).
   | Unscalar Path Path VExpr
 
-  --   Γ₁ ⊢ v :^ ∃ā. V    Γ₂, x :^ V[b̄/ā] ⊢ e : W    b̄ ∉ ftv(Γ₂, W)
+  --   Γ₁ ⊢ v :^ ∃ā. S    Γ₂, x :^ S[b̄/ā] ⊢ e : W    b̄ ∉ ftv(Γ₂, W)
   --  ────────────────────────────────────────────────────────────────── [unpack]
   --   Γ₁, Γ₂ ⊢ let pack[b̄] x = v in e : W
   --
   -- For a variable scrutinee z, credit descriptions substitute pack[b̄] x for z.
   | Unpack SVal [TVar] Path VExpr
 
-  --   Γ₁ ⊢ v :^ V?    Γ₂, x :^ V ⊢ e₂ : W    Γ₂ ⊢ e₃ : W
+  --   Γ₁ ⊢ v :^ S?    Γ₂, x :^ S ⊢ e₂ : W    Γ₂ ⊢ e₃ : W
   --  ───────────────────────────────────────────────── [is-null]
   --   Γ₁, Γ₂ ⊢ is-null v of { null -> e₃; x -> e₂ } : W
   --
-  -- The value branch runs only with a valid V: if v is not null, it runs; if v is null and V
+  -- The value branch runs only with a valid S: if v is not null, it runs; if v is null and S
   -- is full, either branch may run (code generation takes the value branch without a test).
   -- For a variable scrutinee z, the binder is z.some, which stands for z itself, and z is
   -- trivial in the null branch: the null holds no references (its pointers, to a shared
