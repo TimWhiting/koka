@@ -989,9 +989,7 @@ tupleValues (VVal SUnit (RTuple vs)) = Just (map rawVal vs)
 tupleValues _ = Nothing
 
 pattern Tuple :: [VVal] -> VVal
-pattern Tuple vs <- (tupleValues -> Just vs) where
-  Tuple vs | any hasRaw vs = rawVal (RTuple (map rawValue vs))
-           | otherwise = scanVal (STuple (map scanValue vs))
+pattern Tuple vs <- (tupleValues -> Just vs)
 
 hasRaw :: VVal -> Bool
 hasRaw (VVal _ RUnit) = False
@@ -1003,11 +1001,7 @@ injection (VVal SUnit (RInj i t v)) = Just (i,VType unitS t,rawVal v)
 injection _ = Nothing
 
 pattern Inj :: Int -> VType -> VVal -> VVal
-pattern Inj i t v <- (injection -> Just (i,t,v)) where
-  Inj i t v = case t of
-    VType s (RProd []) -> scanVal (SInj i s (scanValue v))
-    VType (SProd []) r -> rawVal (RInj i r (rawValue v))
-    _ -> error ("injection into " ++ show t)
+pattern Inj i t v <- (injection -> Just (i,t,v))
 
 mixedValue :: VVal -> Maybe (VVal,VVal)
 mixedValue (VVal SUnit _) = Nothing
@@ -1015,8 +1009,7 @@ mixedValue (VVal _ RUnit) = Nothing
 mixedValue (VVal s r) = Just (scanVal s,rawVal r)
 
 pattern Pair :: VVal -> VVal -> VVal
-pattern Pair s r <- (mixedValue -> Just (s,r)) where
-  Pair s r = VVal (scanValue s) (rawValue r)
+pattern Pair s r <- (mixedValue -> Just (s,r))
 
 {-# COMPLETE Var, UnitV, Lit, Small, Inj, Tuple, Pair, VPtr, VHole, VNoReuse, VNull, VPack, VTyApp, VUp, VContext, VSome #-}
 

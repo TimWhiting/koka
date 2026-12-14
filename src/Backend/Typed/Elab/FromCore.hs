@@ -30,7 +30,7 @@ import qualified Type.TypeVar as TV
 import Lidar.Syntax
 import Backend.Typed.LidarName( toLidar )
 import qualified Lidar.Name as L
-import Lidar.Build( K, compose, padFields, packFields, bindToken, retToken, fieldsOf )
+import Lidar.Build( K, compose, padFields, packFields, bindToken, retToken )
 import Lidar.Traversal( child )
 import Backend.Typed.Elab.Types( typeDefs )
 import Backend.Typed.Elab.TypeInfo
@@ -1372,8 +1372,8 @@ openCon y fs exIds
                                    return (Unbox a p, w)
                   ValueCon w -> return (id,w)
        let VVal s r = v
-       (q,u) <- if packed then unpackK (scanVal s) exIds else return (id,scanVal s)
-       (h,w) <- joinFields fs u (rawVal r)
+       (q,u) <- if packed then unpackK s exIds else return (id,s)
+       (h,w) <- joinFields fs u r
        return (k . q . h,w)
   where
     t = prodFields fs

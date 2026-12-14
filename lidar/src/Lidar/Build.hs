@@ -88,11 +88,16 @@ castScan u w v k
                      SOrNull _ -> True
                      _ -> False
 
--- the product of values (`Types.prodV`)
-prodVal :: [VVal] -> VVal
-prodVal []  = UnitV
-prodVal [v] = v
-prodVal vs  = Tuple vs
+-- As in Types.prodV, a singleton product is its field.
+prodScan :: [SVal] -> SVal
+prodScan []  = SUnit
+prodScan [s] = s
+prodScan ss  = STuple ss
+
+prodRaw :: [RVal] -> RVal
+prodRaw []  = RUnit
+prodRaw [r] = r
+prodRaw rs  = RTuple rs
 
 -- The sum `⊕ᵢ ⟨Sᵢ | Rᵢ⟩` of alternatives with a scan part Sᵢ and a raw part Rᵢ (`Types.sortOf`)
 -- as the pair of a scan sum `⊕ᵢ Sᵢ` and a raw sum `⊕ᵢ Rᵢ` with the same constructors. Where
@@ -119,39 +124,29 @@ mixedInj alts i (VVal s r) = VVal scan raw
 
 -- The product of fields in source order, split as in Types.prodFields.
 packFields :: [(Field,VType)] -> [VVal] -> VVal
+packFields _ [] = UnitV
+packFields _ [v] = v
 packFields fs vs
-  | length fs <= 1 = prodVal vs
-  | otherwise
   = case sortedProd fs of
-      Just t | rawOnly t -> prodVal (zipWith rawUnits vs (map snd fs))
-      Just _ -> prodVal vs
-      Nothing -> VVal (productOf STuple [s | (VVal s _,_) <- partFields Scan fields])
-                      (productOf RTuple [r | (VVal _ r,_) <- partFields Raw fields])
+      Just t | rawOnly t -> rawVal (RTuple (map rawField fields))
+      Just _ -> scanVal (STuple [s | VVal s _ <- vs])
+      Nothing -> VVal (prodScan [s | (VVal s _,_) <- partFields Scan fields])
+                      (prodRaw [r | (VVal _ r,_) <- partFields Raw fields])
   where
     fields = zip vs (map snd fs)
-    productOf _ [v] = v
-    productOf tuple ws = tuple ws
+    -- A scan tree of units in a raw product needs the corresponding raw units.
+    rawField (VVal _ r,t)
+      | rawPart t == unitR, Just u <- viewRaw t = rawDummy u
+      | otherwise = r
 
--- A tree of units is a field of either sort (`viewRaw`); in a raw product, its value is raw.
-rawUnits :: VVal -> VType -> VVal
-rawUnits v t
-  | rawPart t == unitR, Just r <- viewRaw t = rawVal (units r)
-  | otherwise = v
-  where
-    units (RProd []) = RUnit
-    units (RProd gs) = RTuple (map (units . snd) gs)
-    units _ = RUnit
-
--- Undo prodVal, projecting only when the product is not already a tuple.
-fieldsOf :: Monad m => (String -> m Path) -> [Field] -> VVal -> m (K,[VVal])
-fieldsOf _ [_] v = return (id,[v])
-fieldsOf _ _ (Tuple vs) = return (id,vs)
-fieldsOf fresh fs v
+-- Project the fields of a product that is not already a tuple.
+projectFields :: Monad m => (String -> m Path) -> [Field] -> Val -> m (K,[Path])
+projectFields fresh fs v
   = do let field (i,f) = case v of
-                           Var z -> return (child z (SField i f))
+                           PartVar z -> return (child z (SField i f))
                            _ -> fresh "field"
        xs <- mapM field (zip [0..] fs)
-       return (compose (zipWith (Proj (singleVal v)) [0..] xs), map (if hasRaw v then rawVar else scanVar) xs)
+       return (compose (zipWith (Proj v) [0..] xs), xs)
 
 -- the values of the fields of a constructor `fields`, followed by those of its padding
 padFields :: [VType] -> [VVal] -> [VVal]

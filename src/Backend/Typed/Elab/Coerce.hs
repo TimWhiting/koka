@@ -13,7 +13,7 @@ import qualified Data.Map as M
 import Data.List( sortOn )
 import Data.Maybe( isJust )
 import Lidar.Syntax
-import Lidar.Build( K, compose, someValue, nullValue, fieldsOf, mixedInj, castTo, retToken, bindToken )
+import Lidar.Build( K, compose, someValue, nullValue, projectFields, mixedInj, castTo, retToken, bindToken )
 import Lidar.Traversal( child, hasRegion )
 import Lidar.Types
 import Lidar.Elab.TypeMatch( match )
@@ -101,26 +101,28 @@ leafAV res t v k
 
 -- Match in the requested order. The two tags of a mixed sum always agree.
 caseValue :: VType -> VType -> VVal -> (Int -> Int) -> (Int -> VVal -> E VExpr) -> E VExpr
-caseValue res t v order branch
+caseValue res t (VVal s r) order branch
   = case t of
-      VType (SSum ts) (RProd []) -> cases v ts order branch
-      VType (SProd []) (RSum ts) -> cases v ts order branch
+      VType (SSum ts) (RProd []) -> cases (SV s) ts order (\i -> branch i . scanVar)
+      VType (SProd []) (RSum ts) -> cases (RV r) ts order (\i -> branch i . rawVar)
       VType (SSum ss) (RSum rs) | Just ts <- viewMixedSum t ->
-        do let VVal s r = v
-           cases (scanVal s) ss order $ \i x ->
-             cases (rawVal r) rs id $ \j y ->
-               if i /= j then return (Unreachable Nothing res)
-               else let (_,a,b) = ts !! i
-                    in branch i (if a == unitV then y else if b == unitV then x else Pair x y)
+        cases (SV s) ss order $ \i x ->
+          cases (RV r) rs id $ \j y ->
+            if i /= j then return (Unreachable Nothing res)
+            else let (_,a,b) = ts !! i
+                     payload | a == unitV = rawVar y
+                             | b == unitV = scanVar x
+                             | otherwise = VVal (SVar x) (RVar y)
+                 in branch i payload
       _ -> failE "expected a value sum"
   where
     -- Elaborate in constructor order to keep fresh names stable, then order the tests.
-    cases w ts priority body = CaseV (singleVal w) . sortOn (\(i,_,_) -> priority i) <$> mapM alt (zip [0..] ts)
+    cases w ts priority body = CaseV w . sortOn (\(i,_,_) -> priority i) <$> mapM alt (zip [0..] ts)
       where
         alt (i,(c,_)) = do y <- case w of
-                                  Var z -> return (child z (SInjV i c))
+                                  PartVar z -> return (child z (SInjV i c))
                                   _     -> fresh "y"
-                           b <- body i (renameVar w y)
+                           b <- body i y
                            return (i,y,b)
 
 unboxV :: VType -> VVal -> E (K,VVal)
@@ -158,26 +160,31 @@ unboxLeaf t j y
   | otherwise = do (x,v) <- freshAt "x" t
                    return (Unbox y x, v)
 
-unpackK :: VVal -> [TVar] -> E (K,VVal)
+unpackK :: SVal -> [TVar] -> E (K,SVal)
 unpackK v ids = do u <- fresh "e"
-                   return (Unpack (scanValue v) ids u, scanVar u)
+                   return (Unpack v ids u, SVar u)
 
 -- The fields `fs` of a constructor from the scan part `s` and the raw part `r` of its payload,
 -- in source order, before binding a constructor pattern: their product if they have one sort.
-joinFields :: [(Field,VType)] -> VVal -> VVal -> E (K,Either VVal [VVal])
+joinFields :: [(Field,VType)] -> SVal -> RVal -> E (K,Either VVal [VVal])
 joinFields fs s r
-  | length fs > 1, sortOf t == Mixed
+  | length fs > 1, sortOf (prodFields fs) == Mixed
   = do let ts = zip [0::Int ..] (map snd fs)
-           part side w = do let indices = map fst (partFields side ts)
-                                names = map fst (partFields side fs)
-                            (k,vs) <- fieldsOf fresh names w
-                            return (k, M.fromList (zip indices vs))
-       (p,ss) <- part Scan s
-       (q,rs) <- part Raw r
-       let value i = Pair (M.findWithDefault UnitV i ss) (M.findWithDefault UnitV i rs)
+           part side fields = do let indices = map fst (partFields side ts)
+                                 (k,vs) <- fields (map fst (partFields side fs))
+                                 return (k, M.fromList (zip indices vs))
+       (p,ss) <- part Scan scanFields
+       (q,rs) <- part Raw rawFields
+       let value i = VVal (M.findWithDefault SUnit i ss) (M.findWithDefault RUnit i rs)
        return (p . q, Right (map (value . fst) ts))
-  | otherwise = return (id, Left (Pair s r))
-  where t = prodFields fs
+  | otherwise = return (id, Left (VVal s r))
+  where
+    scanFields [_] = return (id,[s])
+    scanFields _ | STuple vs <- s = return (id,vs)
+    scanFields names = fmap (map SVar) <$> projectFields fresh names (SV s)
+    rawFields [_] = return (id,[r])
+    rawFields _ | RTuple vs <- r = return (id,vs)
+    rawFields names = fmap (map RVar) <$> projectFields fresh names (RV r)
 
 -- whether two types differ only in their `?`s and tokens, but not in a token at the top, so
 -- that a cast (`castV`, `castE`) or a trusted removal of a `?` (`checked`) relates them

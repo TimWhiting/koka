@@ -520,6 +520,10 @@ genString = oneof [elements ["", "abc", "a\"b\\c\n", "\0\1\DEL", "\955\128512", 
 genVal :: Ctx -> Int -> VType -> G (Maybe VVal)
 genVal = genValAt Owned
 
+scanResult :: Maybe VVal -> Maybe SVal
+scanResult (Just (VVal v RUnit)) = Just v
+scanResult _ = Nothing
+
 -- A value at a mode: owned (or borrowed, as variables and generated values of other types are
 -- structural), or unique. A unique value is made of unique variables (`useUnique`), variables
 -- of trivial types, and structural values (`CheckLinear.uniqueV`).
@@ -544,22 +548,25 @@ genValAt m ctx n t
                                                   return (VUp <$> mfilter (typed . scanVal) mv))]
           VType (SPtr a) (RProd []) -> [(2, fmap (\v -> VPtr (annot a v) v) <$> genAVal ctx (n-1) a) | not unique, deeper || cheap a]
           VType (SContext f a b) (RProd []) -> [(2, genContext ctx n f a b)]
-          _ | Just ts <- viewSum t -> [(1, tryOptions [(1, fmap (Inj i t) <$> component ti) | (i,(_,ti)) <- zip [0..] ts]) | deeper]
-            | Just fs <- viewProd t -> [(1, fmap (prodValue t) <$> allJust [component ti | (_,ti) <- fs]) | deeper]
+          VType s@(SSum ts) (RProd []) -> sums (\i -> scanVal . SInj i s) (genScan (n-1)) ts
+          VType (SProd []) r@(RSum ts) -> sums (\i -> rawVal . RInj i r) genRaw ts
+          VType (SProd fs) (RProd []) -> [(1, fmap (scanVal . STuple) <$> allJust [genScan (n-1) ti | (_,ti) <- fs]) | deeper]
+          VType (SProd []) (RProd fs) -> [(1, fmap (rawVal . RTuple) <$> allJust [genRaw ti | (_,ti) <- fs]) | deeper]
           VType s@(SExists bs b) (RProd []) -> [(1, do tys <- g (replicateM (length bs) (genAType (scope ctx) 1))
                                                        fmap (VPack s tys) <$> genScan (n-1) (inst bs tys b)) | deeper]
           VType (SOrNull b) (RProd []) -> [(1, return (Just (VNull b))), (2, fmap VSome <$> genScan n b)]
           VType (SOrNull s) r -> [(1, return (Just (nullValue (VType s r)))), (2, fmap someValue <$> genValAt m ctx n (VType s r))]
           _ -> []
-    genScan fuel s = scan <$> genValAt m ctx fuel (scanV s)
-      where
-        scan (Just (VVal v RUnit)) = Just v
-        scan _ = Nothing
+    genScan fuel s = scanResult <$> genValAt m ctx fuel (scanV s)
     -- A unit tree has a scan type at the top level. Inside a raw
     -- product or sum, construct its raw units instead of a scan variable.
-    component ti
-      | rawOnly t, VType _ (RProd []) <- ti, Just r <- viewRaw ti = return (Just (rawVal (rawDummy r)))
-      | otherwise = genValAt m ctx (n-1) ti
+    genRaw r
+      | rawOnly (rawV r) = raw <$> genValAt m ctx (n-1) (rawV r)
+      | otherwise = return (Just (rawDummy r))
+      where
+        raw (Just (VVal SUnit v)) = Just v
+        raw _ = Nothing
+    sums inj gen ts = [(1, tryOptions [(1, fmap (inj i) <$> gen ti) | (i,(_,ti)) <- zip [0..] ts]) | deeper]
     -- a function as its signature, an alpha-equivalent type (as `Annotate` gives it)
     annot a v = case v of
                   Fun f | SigFun tvs ps _ r _ <- geSigs (cEnv ctx) M.! f -> forallA tvs (AFun ps r)
@@ -582,23 +589,24 @@ genContext ctx n f a b
     path k a' = if has a' then fmap (Ptr a') <$> block k a' else return Nothing
     block k a'
       = case a' of
-          ABox v -> fmap Box <$> field k v
+          ABox (VType s (RProd [])) -> fmap (Box . scanVal) <$> field k s
           ASum ts -> tryOptions [(1, fmap (InjA i a') <$> block k ti) | (i,ti) <- ts, has ti]
           ACon _ _ | Right body <- dataBody (lidarEnv (cEnv ctx)) a' -> fmap (Fold a') <$> block k body
           _ -> return Nothing
     field k v
       = case v of
-          VType (SPtr a') (RProd []) -> tryOptions ([(3, return (Just VHole)) | alphaEq a' b] ++ [(1, fmap scanVal <$> path (k-1) a') | k > 0])
-          _ | Just fs <- viewProd v
+          SPtr a' -> tryOptions ([(3, return (Just Hole)) | alphaEq a' b] ++ [(1, path (k-1) a') | k > 0])
+          SProd fs
             -> do let here = [i | (i,(_,t)) <- zip [0..] fs, holed t]
                   if null here then return Nothing else
                     do i <- g (elements here)
-                       allJust [if j == i then field k t else genVal ctx (argFuel k) t | (j,(_,t)) <- zip [0 :: Int ..] fs]
-                         >>= return . fmap (prodValue v)
+                       allJust [if j == i then field k t else scanResult <$> genVal ctx (argFuel k) (scanV t) | (j,(_,t)) <- zip [0 :: Int ..] fs]
+                         >>= return . fmap STuple
           _ -> return Nothing
     holed t = case t of
-                VType (SPtr a') (RProd []) -> alphaEq a' b || has a'
-                _ -> maybe False (any (holed . snd)) (viewProd t)
+                SPtr a' -> alphaEq a' b || has a'
+                SProd fs -> any (holed . snd) fs
+                _ -> False
 
 -- a unique variable of a type, which is then used up
 useUnique :: Ctx -> VType -> G (Maybe VVal)
@@ -645,10 +653,3 @@ genAVal ctx n a
                       captured = S.intersection (S.fromList (map fst available)) (fvA closure)
                   modify (\st -> st{ gsConsumed = S.union captured (gsConsumed st) })
                   return (Just closure)
-
--- the value of a product or a pair with the values of its fields
-prodValue :: VType -> [VVal] -> VVal
-prodValue t vs
-  = case (t,vs) of
-      (VType s r,[sv,rv]) | s /= unitS, r /= unitR -> Pair sv rv
-      _ -> Tuple vs

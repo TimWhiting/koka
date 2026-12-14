@@ -59,7 +59,7 @@ import Data.Maybe( fromMaybe, maybeToList )
 import Lidar.Name( Name, makeHiddenName )
 import Lidar.Syntax
 import Lidar.Types( Types(..), Sort(..), atAny, holdsToken, inst, prodV, rawPart, scanPart, sortOf )
-import Lidar.Build( compose, mixedSum, mixedInj, prodVal )
+import Lidar.Build( compose, mixedSum, mixedInj, prodScan, prodRaw )
 import Lidar.Traversal( child, descendE, fieldsAt, jumps, toBinds, keep )
 import Lidar.Passes.Common( NameSupply(..), freshFor, substJump, substTypesE, substTypesV, freshNameFrom, freshPathFrom, mentionedT, renameE, cloneE )
 
@@ -218,27 +218,26 @@ mutual ds
         match k z | k == i = unpack y sc (\vs -> unpack z raw (enter i . (vs ++)))
                   | otherwise = Unreachable Nothing res
     unpack _ [] k = k []
-    unpack y [(x,t)] k = k [(x,valAt t y)]
+    unpack y [(x,_)] k = k [(x,y)]
     unpack y ts k = let fs = fieldsAt y (payload ts)
-                    in compose [Proj (singleVal (valAt (payload ts) y)) ix x | (x,ix,_) <- fs] (k [(x,valAt t z) | ((x,t),(z,_,_)) <- zip ts fs])
-    enter i bindings = Jump (joinName p) (map AVar (joinTVars p)) [Pair (restore (bindScan x) (scanV (scanPart t))) (restore (bindRaw x) (rawV (rawPart t))) | (x,_,t) <- args]
+                    in compose [Proj (singleVal (valAt (payload ts) y)) ix x | (x,ix,_) <- fs] (k [(x,z) | ((x,_),(z,_,_)) <- zip ts fs])
+    -- splitArg keeps each part intact. Only a packed unit has no path.
+    enter i bindings = Jump (joinName p) (map AVar (joinTVars p)) (map restore args)
       where
         p = points !! i
         args = defArgs (ds !! i)
-        direct = [(y,whole v) | ((x,_,t),z) <- zip (filter (not . packs) args) zs,
-                                (y,v) <- bindParts x t (bindVal (bindAt t z) t)]
-        env = M.fromList (bindings ++ direct)
-        restore x t
-          | Just v <- M.lookup x env = v
-          | t == unitV = UnitV
-          | otherwise = Tuple [restore y u | (y,_,u) <- fieldsAt x t]
+        direct = M.fromList [(x,valAt t z) | ((x,_,t),z) <- zip (filter (not . packs) args) zs]
+        env = M.fromList bindings
+        restore (b@(Bind x y),_,_)
+          | Just v <- M.lookup b direct = v
+          | otherwise = VVal (maybe SUnit SVar (M.lookup x env)) (maybe RUnit RVar (M.lookup y env))
     wrapper i d
       = let inverse = M.fromList [(b,a) | (a,b) <- M.toList (sigmas !! i)]
             tys = [AVar (M.findWithDefault b b inverse) | b <- wtvs]
                   ++ concat [map (if k == i then AVar else const atAny) (others e) | (k,e) <- zip [0 :: Int ..] ds]
             (sc,raw) = parts !! i
-            values = prodVal . map (\(x,t) -> valAt t x)
-            packed = substTypesV (M.fromList (zip tvs tys)) (mixedInj alts i (Pair (values sc) (values raw)))
+            values = VVal (prodScan (map (SVar . fst) sc)) (prodRaw (map (RVar . fst) raw))
+            packed = substTypesV (M.fromList (zip tvs tys)) (mixedInj alts i values)
         in d{ defBody = Call w tys (packed : [bindVal x t | p@(x,_,t) <- defArgs d, not (packs p)])
             , defInline = InlineAlways }
 

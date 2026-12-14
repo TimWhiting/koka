@@ -205,7 +205,7 @@ inlineE vals expr
       _ -> mapAll (\_ -> inlineE vals) expr
 
 -- The enum facts are local to a branch, unlike the structural lets above.
-type Reuse = M (Env,Gamma,M.Map Path VVal) ()
+type Reuse = M (Env,Gamma,M.Map Path RVal) ()
 
 -- In an alternative of a case on an enum, the enum is known.
 reuseE :: VExpr -> Reuse VExpr
@@ -214,7 +214,7 @@ reuseE expr
        let under g' = local (const (env,g',facts)) . reuseE
        case expr of
          CaseV (PartVar z) alts | Right (R r) <- inferVar g z, enumType r
-           -> CaseV (RV (RVar z)) <$> sequence [(,,) i x <$> local (const (env,M.insert x (S unitS) g,M.insert z (Inj i (rawV r) UnitV) facts)) (reuseE e)
+           -> CaseV (RV (RVar z)) <$> sequence [(,,) i x <$> local (const (env,M.insert x (S unitS) g,M.insert z (RInj i r RUnit) facts)) (reuseE e)
                                            | (i,x,e) <- alts]
          _ -> descendTyped env g reuseV under expr
 
@@ -232,19 +232,20 @@ reuseA val
                       v' <- visitV reuseV v
                       t <- liftE (inferVar g r)
                       return (BoxAt r (case t of
-                        S (SReuse _ _ (Just (Contents _ (Just old) _))) -> restore g facts old v'
+                        S (SReuse _ _ (Just (Contents _ (Just (VVal SUnit old)) _)))
+                          | VVal SUnit new <- v' -> rawVal (restore g facts old new)
                         _ -> v'))
       Lam ps r e -> Lam ps r <$> local (\(env,g,_) -> (env,lamGamma ps e g,M.empty)) (reuseE e)
       _ -> descendA pure reuseA reuseV val
 
 -- Prefer the old field's variable only where the branch proves it equals the new constant.
 -- Description names may be out of scope, and must not become runtime uses.
-restore :: Gamma -> M.Map Path VVal -> VVal -> VVal -> VVal
+restore :: Gamma -> M.Map Path RVal -> RVal -> RVal -> RVal
 restore g facts old new
-  | Var x <- old, Just (R r) <- M.lookup x g, enumType r, M.lookup x facts == Just new
-  = rawVar x
-  | Tuple ws <- new, Var x <- old
-  = Tuple [restore g facts (renameVar old (child x (SField i (posField i)))) w | (i,w) <- zip [0..] ws]
-  | Tuple ws <- new, Tuple xs <- old, length xs >= length ws
-  = Tuple (zipWith (restore g facts) xs ws)
+  | RVar x <- old, Just (R r) <- M.lookup x g, enumType r, M.lookup x facts == Just new
+  = RVar x
+  | RTuple ws <- new, RVar x <- old
+  = RTuple [restore g facts (RVar (child x (SField i (posField i)))) w | (i,w) <- zip [0..] ws]
+  | RTuple ws <- new, RTuple xs <- old, length xs >= length ws
+  = RTuple (zipWith (restore g facts) xs ws)
   | otherwise = new
