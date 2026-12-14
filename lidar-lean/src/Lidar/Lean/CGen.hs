@@ -25,7 +25,6 @@ module Lidar.Lean.CGen( cgenModule ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
-import Data.Functor.Const( Const(..) )
 import Data.Char( ord, isAlphaNum, isAscii )
 import Data.List( intercalate )
 import Data.Maybe( fromMaybe, mapMaybe )
@@ -34,10 +33,11 @@ import Numeric( showHex )
 import Prettyprinter( Doc, pretty, vsep, hsep, nest, hardline, (<+>), layoutPretty, LayoutOptions(..), PageWidth(..) )
 import Prettyprinter.Render.String( renderString )
 import Lidar
+import Lidar.Build( intValue )
 import Lidar.Env( Env(..), envOf, dataBody, pointerShape, boxContents, M, runM, liftE, state, modify, get, put )
 import Lidar.Query( Gamma, bindAll, bindParams, sortedTy, globType, inferV, inferVar, altTypes, destructGamma, copyCreditGamma, allocCreditGamma, reuseDef, uniqueGamma )
-import Lidar.Traversal( child, boxTag, fvA, descendA, descendV, descendE, globalsE, subexprs )
-import Lidar.Types( isToken, scanPart )
+import Lidar.Traversal( child, boxTag, fvA, globalsE, subexprs, bindTys, paramTys, bindVal, whole )
+import Lidar.Types( isToken, scanPart, viewProd, varType )
 import Lidar.Layout( shapeIsHeap, sumTypes )
 import qualified Lidar.Lean.Dump as D
 import Lidar.Lean.Decls( leanName, rawTypes, rawOfNat, worldTypes, objectTypes, closureMaxArgs, requiresBoxed, closureEntry, entryName )

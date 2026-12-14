@@ -39,11 +39,12 @@ import Control.Monad( zipWithM, mfilter )
 import Data.Char( isAlphaNum, isDigit )
 import Data.List( sortOn )
 import Lidar
-import Lidar.Build( K, compose, bindToken, retToken, packFields )
+import Lidar.Build( K, compose, bindToken, retToken, packFields, intLit, stringLit )
 import Lidar.Env( M, evalM, asks, local, get, put )
-import Lidar.Types( Types(alphaEq), Sort(..), partFields, vtInt, vtString, withToken, unToken, tokenParam )
+import Lidar.Types( Types(alphaEq), Sort(..), partFields, vtInt, vtString, withToken, unToken, tokenParam, rawV
+                  , intRange, posField )
 import Lidar.Layout( isEnum )
-import Lidar.Traversal( child, restStep, within, fvV )
+import Lidar.Traversal( child, restStep, within, fvV, root, bindAt, valAt, scanBind, bindVal, contentsOf )
 import Lidar.Elab.Representation( boxA, shapeLeaves, injA, caseSum, conValue )
 import qualified Lidar.Lean.Dump as D
 import Lidar.Lean.Decls
@@ -134,12 +135,14 @@ tokenIn k = local (\c -> c{ cToken = k })
 
 -- the current token, as an argument (none outside of actions)
 tokenArgs :: E [VVal]
-tokenArgs = maybe [] (\k -> [scanVar k]) <$> asks cToken
+tokenArgs = maybe [] (\k -> [VVal (SVar k) RUnit]) <$> asks cToken
 
 -- locals of the state of the world, which the token stands for, bound to `()`
 worlds :: [D.Param] -> E VExpr -> E VExpr
 worlds ps m = foldr world m ps
-  where world p k = bindLocal (D.paramVar p) (D.paramName p) (unitV) $ \v -> Let (scanBind v) (unitV) (Ret UnitV) <$> k
+  where
+    world p k = let t = VType (SProd []) (RProd [])
+                in bindLocal (D.paramVar p) (D.paramName p) t $ \v -> Let (scanBind v) t (Ret UnitV) <$> k
 
 inds :: E (M.Map D.Name D.Inductive)
 inds = asks (dInductives . cDecls)
@@ -157,7 +160,7 @@ coerce :: VType -> VType -> VVal -> E (K,VVal)
 coerce from to v
   | alphaEq from to = return (id, v)
   | VType (SPtr _) (RProd []) <- from, VType (SPtr b) (RProd []) <- to, b /= AAny
-  , VVal s RUnit <- v = fmap scanVar <$> castTo b s
+  , VVal s RUnit <- v = fmap (\x -> VVal (SVar x) RUnit) <$> castTo b s
   | otherwise = do (k1,a) <- toAny from v
                    (k2,w) <- fromAny to a
                    return (k1 . k2, w)
@@ -184,13 +187,13 @@ fromAny :: VType -> SVal -> E (K,VVal)
 fromAny t a
   = case t of
       VType (SPtr AAny) (RProd []) -> return (id, scanVal a)
-      VType (SPtr b) (RProd []) -> fmap scanVar <$> castTo b a
+      VType (SPtr b) (RProd []) -> fmap (\x -> VVal (SVar x) RUnit) <$> castTo b a
       VType (SProd []) (RProd []) -> return (id, UnitV)
       VType (SProd []) (RRaw r) ->
         do (k,s) <- castTo (AScalar r) a
            x <- fresh "x"
            let d = child s SDeref
-           return (k . Deref (SVar s) d . Unscalar d x, rawVar x)
+           return (k . Deref (SVar s) d . Unscalar d x, VVal SUnit (RVar x))
       VType (SProd []) sumTy@(RSum ts) | isEnum t ->
         do (k,s) <- castTo (boxA t) a
            r <- fresh "e"
@@ -224,7 +227,7 @@ localType x = do ls <- asks cLocals
 argVal :: D.Arg -> VType -> E (K,VVal)
 argVal _ (VType SWorld (RProd []))
   = do k <- asks cToken
-       maybe (fail "an action called without a token") (\p -> return (id, scanVar p)) k
+       maybe (fail "an action called without a token") (\p -> return (id, VVal (SVar p) RUnit)) k
 argVal a t
   = case a of
       D.AVar x -> localVal x t
@@ -334,7 +337,7 @@ appliesAction _ [] = return False
 appliesAction t as
   = do is <- inds
        w <- case last as of
-              D.AVar x -> (== unitV) <$> localType x
+              D.AVar x -> (== VType (SProd []) (RProd [])) <$> localType x
               D.AErased -> return True
               D.AType _ -> return False
        return (w && takesWorld is t)

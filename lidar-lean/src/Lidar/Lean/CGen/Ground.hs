@@ -26,6 +26,8 @@ import Data.List( intercalate )
 import Data.Word( Word64 )
 import Numeric( showOct )
 import Lidar hiding (Val)
+import Lidar.Build( intValue )
+import Lidar.Traversal( bindVar, bindTys )
 import Lidar.Env( Env(..), M, runM, liftE, ask, gets, modify )
 import Lidar.Query( Gamma, bindAll, inferV )
 import Lidar.Ground

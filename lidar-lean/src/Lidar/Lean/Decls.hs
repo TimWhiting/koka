@@ -42,7 +42,7 @@ import qualified Data.Set as S
 import Data.List( sortOn )
 import Data.Maybe( mapMaybe )
 import Lidar
-import Lidar.Types( prodFields, isToken, vtInt, vtString, withToken, unToken )
+import Lidar.Types( prodFields, isToken, vtInt, vtString, withToken, unToken, rawV, posField )
 import Lidar.Elab.Representation( sumOf )
 import qualified Lidar.Lean.Dump as D
 
@@ -188,7 +188,7 @@ typeKind inds n
 irType :: M.Map D.Name D.Inductive -> D.Type -> VType
 irType inds t
   = case t of
-      D.TConst "lcVoid" -> unitV
+      D.TConst "lcVoid" -> VType (SProd []) (RProd [])
       D.TConst n | n `elem` ["lcAny","lcErased"] -> anyT
       D.TConst n -> named n
       D.TApp (D.TConst n) as

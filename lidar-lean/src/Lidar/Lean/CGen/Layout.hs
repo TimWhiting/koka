@@ -43,6 +43,7 @@ import qualified Data.Map as M
 import Data.List( nub )
 import Data.Maybe( isJust )
 import Lidar.Syntax
+import Lidar.Types( rawName, widthBits )
 import Lidar.Layout( sumTypes, leaves )
 
 -- | The representation of a leaf.
