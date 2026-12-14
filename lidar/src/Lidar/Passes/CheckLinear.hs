@@ -28,8 +28,8 @@
   the scrutinee (`Nothing`), the scrutinee needs no references: its net count is free to agree with
   the other returning alternatives or, when they all prove it trivial, with its enclosing scope.
   A destructuring of a variable therefore needs no mode: it only reads the scrutinee, and its alternatives consume the children
-  they take over. `Unscalar` copies the trivial contents of a scalar into a root and only reads
-  the scalar. The binders of a destructuring of a value that is
+  they take over. `Unbox` and `Unscalar` copy the raw part into an unrestricted root.
+  Only the scan part is a child of the box. The binders of a destructuring of a value that is
   not a variable are borrowed roots, which borrow the variables of the value for the whole
   alternative.
 
@@ -107,7 +107,7 @@ import Lidar.Name
 import Lidar.Syntax
 import Lidar.Traversal( child, descendV, destructAOf, destructVOf, dsAlts, dsScrut, fieldsAt, fvA, joinCaptures, joinRecCaptures, sameBlock, sibling, stepsFrom, within )
 import Lidar.Types( checkDupType, prodV )
-import Lidar.Passes.Common( paramModes, prefixes, resultMode, trivialTy, trivialVarIn )
+import Lidar.Passes.Common( paramModes, prefixes, rawProjection, resultMode, trivialTy, trivialVarIn )
 import Lidar.Env( Env(..), envOf, M, ask, evalM, get, gets, liftE, local, modify )
 import Lidar.Query( Gamma, bindAll, borrowedVars, inferV, globType, inferA, inferVar, altTypes, destructGamma, copyCreditGamma, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma )
 
@@ -613,6 +613,9 @@ checkE env g js q expr@(Unscalar z x e)
        [[tx]] <- liftE (altTypes env t expr)
        before (readVar env g z) (checkE env (bindAll [(x,tx)] g) js q e)
 checkE env g js q expr
+  | Proj (Var z) _ x e <- expr, Just (V t) <- M.lookup z g, rawProjection t expr
+  = do [[tx]] <- liftE (altTypes env (V t) expr)
+       checkE env (M.insert x tx g) js q e
   | Just ds <- destructAOf expr = destructE (liftE (inferVar g (dsScrut ds))) (Var (dsScrut ds)) (dsAlts ds)
   | Just ds <- destructVOf expr = destructE (V <$> liftE (inferV env g (dsScrut ds))) (dsScrut ds) (dsAlts ds)
   where

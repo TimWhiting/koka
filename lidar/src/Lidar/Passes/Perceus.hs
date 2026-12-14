@@ -50,8 +50,8 @@
   boxed type is duplicated through its pointer, and a pointer is dropped through its longest
   bound alias.
 
-  A variable of a trivial type needs no references, also in the contents of a box, which
-  code generation copies out of the block at `[unbox]`.
+  Only the scan part of a pair can hold references. `[unbox]` reads the box once,
+  copying its raw part into an unrestricted root.
 
   `[lock]` consumes an owned box like any consumer: its contents `z.contents` become owned,
   and its cell is a new owned root. So `lazy-eval-locked` takes the fields of
@@ -78,7 +78,7 @@ import Lidar.Name
 import Lidar.Syntax
 import Lidar.Build( K, compose )
 import Lidar.Traversal( Destructuring(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpTargets, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within )
-import Lidar.Passes.Common( keepsPtr, letGlobs, paramModes, prefixes, trivialTy, trivialVarIn, NameSupply, descendTyped, dropValue, freshFor, perDef, freshPathFrom, mapLams, nameChildren, projectAll, renamePath, scopeOf )
+import Lidar.Passes.Common( keepsPtr, letGlobs, paramModes, prefixes, rawProjection, trivialTy, trivialVarIn, NameSupply, descendTyped, dropValue, freshFor, perDef, freshPathFrom, mapLams, nameChildren, projectAll, renamePath, scopeOf )
 import Lidar.Env( Env(..), envOf, boxContents, reuseSize, M, evalM, evalStateT, modify, get, lift, liftE, put, state, StateT, runStateT )
 import Lidar.Query( Gamma, bindAll, globType, inferV, altTypes, lamGamma, lockGamma, uniqueGamma )
 import Lidar.Types( inst, isPtr )
@@ -562,7 +562,8 @@ percRead pe live x expr
         | Just ds <- destructVOf expr
         -> do t <- typeOfV pe (Var x)
               tss <- liftE (altTypes (peEnv pe) (V t) expr)
-              (u,k) <- branchesB pe live (usesOf pe [x]) [Branch (bind pe (zip xs ts)) xs [] e | ((xs,e),ts) <- zip (dsAlts ds) tss]
+              let scrut = if rawProjection t expr then S.empty else usesOf pe [x]
+              (u,k) <- branchesB pe live scrut [Branch (bind pe (zip xs ts)) xs [] e | ((xs,e),ts) <- zip (dsAlts ds) tss]
               return (u,Read x (leadingRead expr) (fmap (dsBuild ds (Var x)) . k))
       _ -> fail ("not a read: " ++ show expr)
 

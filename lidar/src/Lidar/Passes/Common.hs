@@ -62,6 +62,12 @@ trivialVarIn :: Env -> Gamma -> Path -> Bool
 trivialVarIn env g x
   = any (maybe False (trivialTy env) . (`M.lookup` g)) (x : prefixes x)
 
+-- A pair carries a copy of its raw part from the point where it was bound
+-- (in particular by [unbox]). Projecting it does not read the scan part.
+rawProjection :: VType -> VExpr -> Bool
+rawProjection VPair{} (Proj (Var _) 1 _ _) = True
+rawProjection _ _ = False
+
 -- the steps that keep the pointer of a boxed value (the binder is an alias)
 keepsPtr :: Step -> Bool
 keepsPtr s
@@ -86,17 +92,23 @@ isTrivialWith unfold t
       A a -> trivialA a
   where
     trivialV v = case v of
-                   VRaw _       -> True
-                   VUnit        -> True
-                   VProd fs     -> all (trivialV . snd) fs
-                   VSum ts      -> all (trivialV . snd) ts
-                   VExists _ b  -> trivialV b
-                   VPtr a       -> trivialA a
-                   VReuse _ _ _   -> False
-                   VCtx _ _ _   -> False
-                   VCell _ _    -> False
-                   VOrNull b    -> trivialV b
-                   VWorld       -> False
+                   VRaw' _          -> True
+                   VPair s _        -> trivialS s
+                   VScan s          -> trivialS s
+                   VProduct fs      -> all (trivialV . snd) fs
+                   VAlternatives ts -> all (trivialV . snd) ts
+                   VExistential _ b -> trivialV b
+                   VNullable b      -> trivialV b
+    trivialS s = case s of
+                   SProd fs     -> all (trivialS . snd) fs
+                   SSum ts      -> all (trivialS . snd) ts
+                   SExists _ b  -> trivialS b
+                   SPtr a       -> trivialA a
+                   SReuse{}     -> False
+                   SContext{}   -> False
+                   SCell{}      -> False
+                   SOrNull b    -> trivialS b
+                   SWorld       -> False
     trivialA a = case a of
                    AUnit     -> True
                    ASum ts   -> all (trivialA . snd) ts

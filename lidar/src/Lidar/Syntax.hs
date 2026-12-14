@@ -43,8 +43,7 @@
     ─────────────────────── [weaken]       ─────────────────────────────── [contract]
      Γ, x :^ t | J ⊢ e : W                   Γ, x :^ t | J ⊢ e : W
 
-    - Variables of a trivial type are unrestricted and need no `dup` or `drop`. This includes
-      the trivial contents of a box after the box is consumed, as `[unbox]` copied them out.
+    - Raw values and variables of a trivial scan type are unrestricted and need no `dup` or `drop`.
     - When a case alternative establishes that the entire scrutinee is trivial, its
       reference count is unrestricted in that arm. If every returning arm establishes
       this, the count stays unrestricted after the case. Inspecting the scrutinee still
@@ -66,7 +65,7 @@
       takes owned.
     - The children of an owned variable are owned. Consuming a child takes it out of its
       parent, and the parent is consumed once all of its children are: all fields of a product,
-      the contents `z.contents` and the block `z.credit` of a box (which are not binders, see
+      the scan part of `z.contents` and the block `z.credit` of a box (which are not binders, see
       `[destruct]`), or the single binder of any other destructuring. The binders of `[case-a]`, `[split-a]`, `[if-whnf]`, `[deref]`,
       `[let-cast]`, `[unfold]` and `[unpack]` stand for the parent itself (or its pointer): consuming or
       testing them consumes or tests the parent.
@@ -919,7 +918,8 @@ data VExpr
   -- fields are in source order and may be products themselves, and code generation lays out
   -- their leaves in memory order (`Layout.layout`).
   -- A pair has fixed fields 0 (scan : S) and 1 (raw : R), with paths
-  -- z.scan and z.raw. A single sort needs no step into its part.
+  -- z.scan and z.raw. Projecting z.raw needs no reference to z.scan.
+  -- A single sort needs no step into its part.
   | Proj VVal Int Path VExpr
 
   --   Γ₁ ⊢ v :^ ⊕ᵢ Vᵢ    Γ₂, xᵢ :^ Vᵢ ⊢ eᵢ : W   (for each i)
@@ -984,8 +984,8 @@ data VExpr
   --  ──────────────────────────────────────── [unbox]
   --   Γ₁, Γ₂ ⊢ let box x = v in e : W
   --
-  -- Reads the contents of a box; code generation copies them out of the block. Unlike the
-  -- paper's `[unbox]`, it does not own the box: the owned unbox is `[destruct]`.
+  -- For V = ⟨S | R⟩, x.scan is a borrowed child and x.raw is a copied root.
+  -- With just one sort, x itself is that child or root. The owned unbox is `[destruct]`.
   | Unbox Path Path VExpr
 
   --   Γ₁ ⊢ v :^ Scalar raw    Γ₂, x : raw ⊢ e : W
