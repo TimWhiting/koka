@@ -38,7 +38,7 @@ import Data.List( sortOn )
 import Data.Maybe( listToMaybe )
 import Data.Functor.Identity( Identity(..) )
 import Lidar.Syntax
-import Lidar.Traversal( TestSide(..), child, descendE, failingTo, fvE, testSides, within )
+import Lidar.Traversal( TestSide(..), child, descendE, failingTo, fvE, testSides, within, bindPaths, paramPaths )
 import Lidar.Passes.Common( mapAll, mapLams, defGamma, typedChildren, Scope, bindAlt, bindScope, defScope, knownAlt, nameChildren, perDef, renameE, restrictScope, reuseChildren )
 import Lidar.Env( Env, envOf, M, ask, evalM, liftE )
 import Lidar.Query( Gamma, inferVar )
@@ -148,7 +148,7 @@ test :: TestSide -> VExpr -> Op
 test s failure = op True (\success -> sideRebuild s success failure) [fst (sideTaken s)]
 
 op :: Bool -> (VExpr -> VExpr) -> [Path] -> Op
-op isTest build xs = Op isTest build xs (fvE (build (Unreachable Nothing unitV)))
+op isTest build xs = Op isTest build xs (fvE (build (Unreachable Nothing (VType (SProd []) (RProd [])))))
 
 -- Reads of variables cannot fail, call, yield, force or allocate.
 readStep :: VExpr -> Maybe ([Path],VExpr -> VExpr,VExpr)

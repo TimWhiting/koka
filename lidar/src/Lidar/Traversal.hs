@@ -17,8 +17,9 @@ import Data.Functor.Identity( Identity(..) )
 import Data.List( isPrefixOf, sort )
 import Data.Maybe( isJust )
 import Data.Monoid( Sum(..) )
-import Lidar.Name( Name )
+import Lidar.Name( Name, nameMapStem, newHiddenName )
 import Lidar.Syntax
+import Lidar.Types( rawOnly, viewProd, tagCon, posField )
 
 -- the steps from the scrutinee of a `[case-open]` alternative for `c` to its binders: the
 -- fields of the product `v.C` (`[proj]`), or `v.C` itself if there is one field, for the scan
@@ -562,3 +563,95 @@ failingTo failure expr
   = case [s | s <- testSides expr, let (y,other) = sideOther s, other == failure, not (any (`within` y) (fvE other))] of
       (s:_) -> Just s
       [] -> Nothing
+
+-- a unique value is also owned
+owning :: Mode -> Bool
+owning m
+  = case m of
+      Owned    -> True
+      Unique   -> True
+      Borrowed -> False
+
+isSplitStep :: Step -> Bool
+isSplitStep SLo{} = True
+isSplitStep SHi{} = True
+isSplitStep _ = False
+
+root :: Name -> Path
+root x = Path x []
+
+bindPaths :: Bind -> [Path]
+bindPaths (Bind s r) = [s,r]
+
+mapBind :: (Path -> Path) -> Bind -> Bind
+mapBind f (Bind s r) = Bind (f s) (f r)
+
+-- The binder named x of a value of type t: x names the part that holds the value (the scan
+-- part of a pair or of a unit), and the other part has the name x@' (`partner`). So a value of
+-- one sort is the variable x (`bindVal`).
+bindAt :: VType -> Path -> Bind
+bindAt t x
+  | rawOnly t = Bind (partner x) x
+  | otherwise = scanBind x
+
+-- the value of the binder named x at type t (`bindAt`, `bindVal`)
+valAt :: VType -> Path -> VVal
+valAt t x = bindVal (bindAt t x) t
+
+-- the binder named x of a value whose raw part is 𝟙
+scanBind :: Path -> Bind
+scanBind x = Bind x (partner x)
+
+-- the variable of a binder at a type of one sort (`bindVal`), Nothing at a pair type
+bindVar :: Bind -> VType -> Maybe Path
+bindVar (Bind x y) t@(VType _ r)
+  | rawOnly t = Just y
+  | RProd [] <- r = Just x
+  | otherwise = Nothing
+
+-- Koka names may end in primes but contain no @ (only hidden names do, never before a prime),
+-- so x@' is not also the name of another variable
+partner :: Path -> Path
+partner (Path x ss) = Path (nameMapStem x (++ "@'")) ss
+
+-- the variables of a binder at type t, with their types
+bindTys :: Bind -> VType -> [(Path,Ty)]
+bindTys (Bind x y) (VType s r) = [(x,S s),(y,R r)]
+
+-- the variables of parameters, with their types
+paramTys :: [(Bind,Mode,VType)] -> [(Path,Ty)]
+paramTys ps = concat [bindTys x t | (x,_,t) <- ps]
+
+bindVal :: Bind -> VType -> VVal
+bindVal (Bind x y) t@(VType _ r)
+  = VVal (if rawOnly t then SUnit else SVar x) (if r == RProd [] then RUnit else RVar y)
+
+-- the values that a binder gives both of its variables, including a part of unit type
+bindParts :: Bind -> VVal -> [(Path,Val)]
+bindParts (Bind x y) (VVal s r) = [(x,SV s),(y,RV r)]
+
+-- the parts of the contents of a box z (`[unbox]`)
+contentsOf :: Path -> Bind
+contentsOf (Path x ss) = Bind (Path x (ss ++ [SScan])) (Path x (ss ++ [SRaw]))
+
+-- the binders of parameters
+paramPaths :: [(Bind,Mode,VType)] -> [Path]
+paramPaths ps = concat [bindPaths x | (x,_,_) <- ps]
+
+-- the name under which the type of the hole is bound in the one-hole value of a context
+nameHole :: Path
+nameHole = root (newHiddenName "hole")
+
+whole :: Val -> VVal
+whole (SV s) = scanVal s
+whole (RV r) = rawVal r
+
+-- Inverse of whole for values of one sort. A bare unit defaults to scan.
+onePart :: VVal -> Maybe Val
+onePart (VVal s RUnit) = Just (SV s)
+onePart (VVal SUnit r) = Just (RV r)
+onePart _ = Nothing
+
+hasRaw :: VVal -> Bool
+hasRaw (VVal _ RUnit) = False
+hasRaw _ = True

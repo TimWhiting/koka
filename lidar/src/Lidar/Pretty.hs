@@ -34,7 +34,8 @@ import Prettyprinter
 import Prettyprinter.Render.String( renderString )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( bindersE, child )
+import Lidar.Types( rawV, rawOnly, viewSum, prodLabels, rawName, isFipTop, fipOf )
+import Lidar.Traversal( bindersE, child, isSplitStep, paramPaths, whole )
 
 -- how a definition prints its paths
 type PP ann = Path -> Doc ann
@@ -177,7 +178,7 @@ prettyPair s r = angles (s <+> "|" <+> r)
 
 prettyV :: PP ann -> VType -> Doc ann
 prettyV pp t@(VType s r)
-  | r == unitR = prettyS pp s
+  | RProd [] <- r = prettyS pp s
   | rawOnly t = prettyR r
   | otherwise = prettyPair (prettyS pp s) (prettyR r)
 

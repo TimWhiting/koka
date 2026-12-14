@@ -43,8 +43,8 @@ import Data.Maybe( fromMaybe )
 import Lidar.Name( Name, makeHiddenName )
 import Lidar.Syntax
 import Lidar.Build( retToken, castTo )
-import Lidar.Types( alphaEq, forallA, inst, tokenParam, unToken )
-import Lidar.Traversal( Visit(..), descendA, descendAll, descendE, fvA, fvE, usedIn, descendS )
+import Lidar.Types( alphaEq, forallA, inst, tokenParam, unToken, passesOf, fipOf )
+import Lidar.Traversal( Visit(..), descendA, descendAll, descendE, fvA, fvE, usedIn, descendS, bindAt, bindVal )
 import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, tvarsA )
 
 lambdaLiftProgram :: Program -> Program

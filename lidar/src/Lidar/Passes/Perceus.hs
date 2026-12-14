@@ -78,11 +78,15 @@ import Data.Functor.Identity( runIdentity )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Build( K, compose )
-import Lidar.Traversal( Visit(..), Destructuring(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpTargets, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within, visitS, visitV, descendS, descendR, destructVWith )
+import Lidar.Traversal( Visit(..), Destructuring(..), child, descendA, descendE, descendV, destructAOf, destructVOf
+                      , dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpTargets, lamsV, sameBlock, scrutVar
+                      , stepsFrom, takesContents, usedIn, within, visitS, visitV, descendS, descendR, destructVWith
+                      , owning, bindPaths, bindAt, valAt, scanBind, bindTys, paramTys, bindVal, contentsOf, paramPaths
+                      , whole )
 import Lidar.Passes.Common( keepsPtr, letGlobs, paramModes, prefixes, trivialTy, trivialV, trivialVarIn, NameSupply, descendTyped, dropValue, freshFor, perDef, freshPathFrom, mapLams, nameChildren, projectAll, renamePath, withSubexprs, scopeOf )
 import Lidar.Env( Env(..), envOf, boxContents, reuseSize, M, evalM, evalStateT, modify, get, lift, liftE, put, state, StateT, runStateT )
 import Lidar.Query( Gamma, bindAll, bindParams, globType, inferV, altTypes, altTypesV, lamGamma, lockGamma, uniqueGamma )
-import Lidar.Types( inst, isPtr, scanPart )
+import Lidar.Types( inst, isPtr, scanPart, rawV, rawOnly, viewProd )
 
 type VarSet = S.Set Path
 

@@ -27,10 +27,11 @@ import Data.List( sortOn )
 import Data.Maybe( isJust )
 import Test.QuickCheck hiding ( Fun, Small )
 import Lidar.Name
-import Lidar.Build( nullValue, someValue, rawDummy )
+import Lidar.Build( nullValue, someValue, rawDummy, intLit, stringLit )
 import Lidar.Syntax
-import Lidar.Traversal( fvA )
-import Lidar.Types( alphaEq, inst, forallA )
+import Lidar.Traversal( fvA, root, bindAt, valAt, bindVar, bindTys, onePart )
+import Lidar.Types( alphaEq, inst, forallA, rawV, rawOnly, viewProd, viewSum, viewOrNull, viewExists, intRange, varType
+                  , tagCon, allPasses )
 import Lidar.Query( sortedTy )
 import Lidar.Env( Env(..), dataBody )
 import Lidar.Passes.Common( trivialTy )

@@ -58,9 +58,9 @@ import Control.Monad.State( evalState, state )
 import Data.Maybe( fromMaybe, maybeToList )
 import Lidar.Name( Name, makeHiddenName )
 import Lidar.Syntax
-import Lidar.Types( Types(..), Sort(..), atAny, holdsToken, inst, prodV, rawPart, scanPart, sortOf )
+import Lidar.Types( Types(..), Sort(..), atAny, holdsToken, inst, prodV, rawPart, scanPart, sortOf, rawV, tagCon, fipOf )
 import Lidar.Build( compose, mixedSum, mixedInj, prodScan, prodRaw )
-import Lidar.Traversal( child, descendE, fieldsAt, jumps, toBinds, keep )
+import Lidar.Traversal( child, descendE, fieldsAt, jumps, toBinds, keep, bindAt, valAt, bindVal, paramPaths )
 import Lidar.Passes.Common( NameSupply(..), freshFor, substJump, substTypesE, substTypesV, freshNameFrom, freshPathFrom, mentionedT, renameE, cloneE )
 
 -- the worker of a group of functions, named after its first one
@@ -121,7 +121,7 @@ sharesLoops d
 
 -- Borrowed arguments, tokens and trees of units other than 𝟙 stay separate.
 packs :: (Bind,Mode,VType) -> Bool
-packs (_,m,t) = m /= Borrowed && not (holdsToken t) && (sortOf t /= Unit || t == unitV)
+packs (_,m,t) = m /= Borrowed && not (holdsToken t) && (sortOf t /= Unit || t == VType (SProd []) (RProd []))
 
 -- The scanned and raw parts of an argument, each single-sort part intact. The paths identify
 -- the pieces when rebuilding the original arguments at the jump.

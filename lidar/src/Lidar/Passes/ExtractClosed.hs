@@ -59,7 +59,9 @@ import Data.Monoid( All(..), Any(..) )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Types( Types(ftv), inst, isPtr )
-import Lidar.Traversal( Visit(..), descendA, descendV, descendAll, descendE, fvA, fvE, fvV, globalsE, globalsV, sameBlock, stepsFrom, within, visitV, descendS, descendR )
+import Lidar.Traversal( Visit(..), descendA, descendV, descendAll, descendE, fvA, fvE, fvV, globalsE, globalsV
+                      , sameBlock, stepsFrom, within, visitV, descendS, descendR, owning, root, bindPaths, bindAt, valAt
+                      , scanBind, bindVar, hasRaw )
 import Lidar.Ground( GroundBind(..), bindVals )
 import Lidar.Env( Env(..), envOf, M, ask, evalM, liftE )
 import Lidar.Query( Gamma, reuseDef, sortedTy )
@@ -211,7 +213,7 @@ depsOf gs x = let (_,b,_) = gs M.! x in S.toList (S.unions (map fvV (bindVals b)
 -- A closed let is a candidate for extraction if it allocates and has a pointer type without
 -- type variables, as have the lets it is built from.
 candidate :: Grounds -> Path -> Bool
-candidate gs x = isPtr (fst3 (gs M.! x)) && closedTypes gs [x] && allocates gs (scanVar x)
+candidate gs x = isPtr (fst3 (gs M.! x)) && closedTypes gs [x] && allocates gs (VVal (SVar x) RUnit)
 
 closedTypes :: Grounds -> [Path] -> Bool
 closedTypes gs xs = all (\y -> null (ftv (fst3 (gs M.! y)))) (S.toList (reach gs xs))
@@ -289,7 +291,8 @@ letBody env gs names x
   where
     arg m v = case (m,v) of
                 (Owned,_) -> expand gs names v
-                (Borrowed,Var y) | Just g <- M.lookup y names -> Just (renameVar v (root g))
+                (Borrowed,Var y) | Just g <- M.lookup y names ->
+                  Just (if hasRaw v then VVal SUnit (RVar (root g)) else VVal (SVar (root g)) RUnit)
                 (Borrowed,_) | not (allocates gs v), Just v' <- expand gs names v, noPtr v' -> Just v'
                 (Unique,_) | not (allocates gs v), Just v' <- expand gs names v, S.null (fvV v') -> Just v'
                 _ -> Nothing
@@ -462,7 +465,7 @@ rewrite env gs dropped kept letNames ops = go
     consumedBy x b = case b of
                        GValue v -> [v]
                        GCall g _ vs -> [v | (m,v) <- zip (paramModes env g (length vs)) vs, owning m]
-                                       ++ map scanVar (M.findWithDefault [] x dropped)
+                                       ++ [VVal (SVar y) RUnit | y <- M.findWithDefault [] x dropped]
                        GGlob{} -> []
     -- drop the kept lets that the removed values consumed, except the extracted ones, which
     -- are persistent
@@ -474,6 +477,6 @@ rewrite env gs dropped kept letNames ops = go
            if trivialTy env ty then return e
            else do (_,g) <- ask
                    y <- fresh
-                   Let (bindAt t y) t (Ret (scanVar z)) <$> dropValue (trivialTy env) fresh (scopeOf (M.keys g)) y ty e
+                   Let (bindAt t y) t (Ret (VVal (SVar z) RUnit)) <$> dropValue (trivialTy env) fresh (scopeOf (M.keys g)) y ty e
       where t = fst3 (gs M.! z)
     fresh = state (freshPathFrom "cd")

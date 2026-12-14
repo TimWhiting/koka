@@ -13,7 +13,7 @@ import Data.Maybe( listToMaybe, mapMaybe )
 import qualified Data.Set as S
 import Lidar.Syntax
 import Lidar.Passes.Common( defGamma, descendTyped, NameSupply, freshFor, freshPathFrom, perBody )
-import Lidar.Traversal( fvA, fvE, lamsV, usedIn )
+import Lidar.Traversal( fvA, fvE, lamsV, usedIn, bindAt )
 import Lidar.Env( Env, envOf, M, ask, evalM, liftE, state )
 import Lidar.Query( Gamma, inferV, lamGamma )
 

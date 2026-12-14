@@ -35,9 +35,11 @@ import Text.Parsec.Pos( newPos )
 import Lidar.Name
 import Lidar.Elab.Representation( viewMixedSum )
 import Lidar.Syntax
+import Lidar.Build( intLit, constVal )
 import Lidar.Pretty( ppr, reserved )
-import Lidar.Traversal( child, restStep )
-import Lidar.Types( pairType, orNull )
+import Lidar.Traversal( child, restStep, root, hasRaw )
+import Lidar.Types( pairType, orNull, rawV, sortedProd, sortedSum, existsV, prodLabels, rawName, allRaws, tagCon
+                  , posField, allPasses )
 
 -- the annotations that the printer omits, until `Annotate` fills them in
 unknownA :: AType
@@ -315,7 +317,7 @@ whenRaw v x | hasRaw v = () <$ rawBinder (return x)
 localValue :: Path -> P VVal
 localValue x = do
   raw <- psRaw <$> getState
-  return (if M.member x raw then rawVar x else scanVar x)
+  return (if M.member x raw then VVal SUnit (RVar x) else VVal (SVar x) RUnit)
 
 -- Injections of units carry no sort until their enclosing value is known.
 parsedRaw :: MonadFail m => VVal -> m RVal
@@ -424,7 +426,7 @@ baseTyP
       , kw "Scalar" >> (PA . AScalar <$> parensP rawP)
       , PA AUnit <$ tokenP (\t -> if t == TInt 1 then Just () else Nothing)
       , do (s,r) <- pairP vP; PV <$> either fail return (pairType s r)
-      , PV unitV <$ kw "I"
+      , PV (VType (SProd []) (RProd [])) <$ kw "I"
       , PV (scanV SWorld) <$ kw "World"
       , PV . rawV . RRaw <$> rawP
       , do (f,n) <- (do kw "reuse"; sym "!"; n <- intP; return (Full,n)) <|> ((,) MaybeEmpty <$> numbered "reuse")
@@ -618,7 +620,8 @@ letP
                          LetGlob x g ts <$> exprP)
       , kw "fold" >> destruct Unfold SFold
       , kw "box" >> (do (rs,rr) <- pairP pathP; sym "="; z <- localP; kw "in"
-                        x <- Bind <$> childBinder (scanVar z) (const SScan) rs <*> rawBinder (childBinder (scanVar z) (const SRaw) rr)
+                        let v = VVal (SVar z) RUnit
+                        x <- Bind <$> childBinder v (const SScan) rs <*> rawBinder (childBinder v (const SRaw) rr)
                         Unbox z x <$> exprP)
       , kw "pack" >> (do vs <- bracketsP (commaSep tvarP); raw <- pathP; sym "="; v <- valP; kw "in"
                          x <- childBinder v (const SPack) raw
@@ -634,7 +637,7 @@ letP
            reuseBox raw <|> proj raw ]
   where
     unscalar = do raw <- pathP; sym "="; z <- localP; kw "in"; x <- rawBinder (rootBinder raw); Unscalar z x <$> exprP
-    destruct form step = do raw <- pathP; sym "="; z <- localP; kw "in"; x <- childBinder (scanVar z) (const step) raw; form z x <$> exprP
+    destruct form step = do raw <- pathP; sym "="; z <- localP; kw "in"; x <- childBinder (VVal (SVar z) RUnit) (const step) raw; form z x <$> exprP
     takeBlock = do raw <- pathP; sym "="; z <- localP; kw "in"; return (raw,z)
     typed raws = do t <- vP
                     sym "="
@@ -725,7 +728,7 @@ caseOf v as
 
 -- a side of `split` or `if-whnf`
 sideP :: Path -> Step -> P (Path,VExpr)
-sideP z step = do raw <- pathP; sym "->"; x <- childBinder (scanVar z) (const step) raw; (,) x <$> exprP
+sideP z step = do raw <- pathP; sym "->"; x <- childBinder (VVal (SVar z) RUnit) (const step) raw; (,) x <$> exprP
 
 splitP :: P VExpr
 splitP = do z <- localP; kw "at"; k <- intP; kw "of"

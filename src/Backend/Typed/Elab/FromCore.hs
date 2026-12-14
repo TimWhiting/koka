@@ -30,8 +30,8 @@ import qualified Type.TypeVar as TV
 import Lidar.Syntax
 import Backend.Typed.LidarName( toLidar )
 import qualified Lidar.Name as L
-import Lidar.Build( K, compose, padFields, packFields, bindToken, retToken )
-import Lidar.Traversal( child )
+import Lidar.Build( K, compose, padFields, packFields, bindToken, retToken, intLit, stringLit )
+import Lidar.Traversal( child, bindAt, valAt, scanBind, bindVal, onePart )
 import Backend.Typed.Elab.Types( typeDefs )
 import Backend.Typed.Elab.TypeInfo
 import Lidar.Types
@@ -53,7 +53,7 @@ elabProgram nt ffi imports core
         exts    = externalFuns (M.keysSet externs) (M.keysSet sigTypes)
         isigs   = M.fromList [(n,withModesAndFip modes fip sig) | (n,(tp,isFun,modes,fip)) <- M.toList sigTypes, Right sig <- [typeSig nt (S.member n exts) n tp isFun]]
         (tdefs,tdefErrs) = typeDefs nt
-        env0    = Env nt tdefs S.empty S.empty isigs M.empty M.empty (unitV) M.empty exts False
+        env0    = Env nt tdefs S.empty S.empty isigs M.empty M.empty (VType (SProd []) (RProd [])) M.empty exts False
         run (sigs,ds,errs,notes) def
           = let label msg = show (C.defName def) ++ ": " ++ msg
             in case runE (elabDef (inlineOf def) def) env0 (St 0 sigs [] Nothing False) of

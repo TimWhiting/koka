@@ -40,7 +40,9 @@ import Data.Functor.Const( Const(..) )
 import Data.Functor.Identity( runIdentity )
 import Data.Maybe( fromMaybe )
 import Lidar.Syntax
-import Lidar.Traversal( Visit(..), bindersE, descendA, descendAll, descendE, fvV, lamsV, visitVal, child, scrutVar, subexprs, visitV, descendS, descendR )
+import Lidar.Types( posField )
+import Lidar.Traversal( Visit(..), bindersE, descendA, descendAll, descendE, fvV, lamsV, visitVal, child, scrutVar
+                      , subexprs, visitV, descendS, descendR, root, bindTys, bindParts, whole )
 import Lidar.Passes.Common( mapAll, belowAny, borrowedOf, letGlobs, defGamma, descendTyped, defScope, perBody, Replacement(..), Subst, replacementFree, substEIn, substVars, substVType, trivialTy, valueAt )
 import Lidar.Env( Env, envOf, M, ask, evalM, liftE, local )
 import Lidar.Query( Gamma, inferVar, lamGamma )
@@ -214,7 +216,7 @@ reuseE expr
        let under g' = local (const (env,g',facts)) . reuseE
        case expr of
          CaseV (PartVar z) alts | Right (R r) <- inferVar g z, enumType r
-           -> CaseV (RV (RVar z)) <$> sequence [(,,) i x <$> local (const (env,M.insert x (S unitS) g,M.insert z (RInj i r RUnit) facts)) (reuseE e)
+           -> CaseV (RV (RVar z)) <$> sequence [(,,) i x <$> local (const (env,M.insert x (S (SProd [])) g,M.insert z (RInj i r RUnit) facts)) (reuseE e)
                                            | (i,x,e) <- alts]
          _ -> descendTyped env g reuseV under expr
 

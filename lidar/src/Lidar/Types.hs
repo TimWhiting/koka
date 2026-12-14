@@ -14,10 +14,15 @@ module Lidar.Types( Sub, Types(..), inst, allTVars, mapReuseContents, traverseRe
                           , checkDupType, isShape, containsLinear, wellNull, eraseEv, castEvTypes, pattern Nullable, orNull, unNull, underNull
                           , withToken, unToken, isToken, holdsToken, tokenParam
                           , applyA, atAny, vtInt, vtString, vtChar, vtFloat
+                          , rawV, pairV, rawOnly, viewScan, viewRaw, viewProd, viewSum, sortedProd, sortedSum
+                          , existsV, viewOrNull, viewExists, prodLabels, varType, tagCon, posField
+                          , intRange, rawName, allRaws, widthBits
+                          , allPasses, passesOf, fipAlloc, isFipTop, fipSubsumes, fipOf
                           ) where
 
 import Data.Functor.Identity( Identity(..) )
 import qualified Data.Map as M
+import Lidar.Name( Name, newName )
 import Lidar.Syntax
 
 type Sub = M.Map TVar AType
@@ -120,7 +125,7 @@ prodV = prodFields . zip (map posField [0..])
 -- The product of fields; one field is not wrapped. Fields of different sorts make a pair of the
 -- product of the scan parts and that of the raw parts, in source order (`partFields`).
 prodFields :: [(Field,VType)] -> VType
-prodFields []      = unitV
+prodFields []      = VType (SProd []) (RProd [])
 prodFields [(_,t)] = t
 prodFields fs
   | Just t <- sortedProd fs = t
@@ -140,8 +145,8 @@ pairType s r
 partType :: Sort -> VType -> (VType,VType)
 partType units t
   = case sortOf t of
-      Unit | units == Raw -> (unitV,t)
-      Raw -> (unitV,t)
+      Unit | units == Raw -> (VType (SProd []) (RProd []),t)
+      Raw -> (VType (SProd []) (RProd []),t)
       _ -> (scanV (scanPart t),rawV (rawPart t))
 
 -- Fields of one part of a mixed product, in source order. Keep units on the scan side.
@@ -264,7 +269,7 @@ data Sort = Unit | Scan | Raw | Mixed
 -- units is an enumeration, so it is raw. A tree of units has the sort `Unit`.
 sortOf :: VType -> Sort
 sortOf t@(VType s r)
-  | r == unitR = if units s then Unit else Scan
+  | RProd [] <- r = if units s then Unit else Scan
   | rawOnly t = Raw
   | otherwise = Mixed
   where
@@ -510,7 +515,7 @@ eraseEv t = pairV (eraseS (scanPart t)) (eraseR (rawPart t))
   where
     eraseS s = case s of
       SOrNull v -> eraseS v
-      SWorld -> unitS
+      SWorld -> SProd []
       SPtr a -> SPtr (eraseA a)
       SSum ts -> SSum [(c,eraseS x) | (c,x) <- ts]
       SProd fs -> case [(f,eraseS x) | (f,x) <- fs, x /= SWorld] of
@@ -568,7 +573,7 @@ withToken t@(VType s r)
 unToken :: VType -> Maybe VType
 unToken t
   = case t of
-      VType SWorld r | r /= unitR -> Just (rawV r)
+      VType SWorld r | r /= RProd [] -> Just (rawV r)
       VType (SProd [(_,s),(_,SWorld)]) r -> Just (pairV s r)
       _ -> Nothing
 
@@ -633,3 +638,176 @@ eqR s t
 
 eqList :: (a -> a -> Bool) -> [a] -> [a] -> Bool
 eqList eq xs ys = length xs == length ys && and (zipWith eq xs ys)
+
+-- ⟨𝟙 | R⟩, spelled as a scan type if R is a tree of units
+rawV :: RType -> VType
+rawV r = maybe (VType (SProd []) r) scanV (unitTree r)
+  where
+    unitTree (RProd fs) = SProd <$> traverse (traverse unitTree) fs
+    unitTree _ = Nothing
+
+-- ⟨S | R⟩, as `rawV R` if S is 𝟙
+pairV :: SType -> RType -> VType
+pairV (SProd []) r = rawV r
+pairV s r = VType s r
+
+-- whether a type is ⟨𝟙 | R⟩ with R not 𝟙, a type of the raw sort
+rawOnly :: VType -> Bool
+rawOnly (VType (SProd []) r) = r /= RProd []
+rawOnly _ = False
+
+-- the scan part of a type that has no raw part (also a tree of units)
+viewScan :: VType -> Maybe SType
+viewScan (VType s (RProd [])) = Just s
+viewScan _ = Nothing
+
+-- the raw part of a type that has no scan part (also a tree of units)
+viewRaw :: VType -> Maybe RType
+viewRaw (VType (SProd []) r) = Just r
+viewRaw (VType s (RProd [])) = units s
+  where
+    units (SProd fs) = RProd <$> traverse (traverse units) fs
+    units _ = Nothing
+viewRaw _ = Nothing
+
+-- The fields of a product of one sort, for `[proj]`.
+viewProd :: VType -> Maybe [(Field,VType)]
+viewProd (VType (SProd []) (RProd [])) = Nothing
+viewProd (VType (SProd fs) (RProd [])) = Just (map (fmap scanV) fs)
+viewProd (VType (SProd []) (RProd fs)) = Just (map (fmap rawV) fs)
+viewProd _ = Nothing
+
+-- The alternatives of a sum, for `[inj]` and `[case-v]`.
+viewSum :: VType -> Maybe [(Con,VType)]
+viewSum (VType (SSum ts) (RProd [])) = Just (map (fmap scanV) ts)
+viewSum (VType (SProd []) (RSum ts)) = Just (map (fmap rawV) ts)
+viewSum _ = Nothing
+
+-- the product of fields of one sort (a tree of units is a scan product)
+sortedProd :: [(Field,VType)] -> Maybe VType
+sortedProd fs
+  | Just ss <- traverse (traverse viewScan) fs = Just (scanV (SProd ss))
+  | Just rs <- traverse (traverse viewRaw) fs = Just (rawV (RProd rs))
+  | otherwise = Nothing
+
+-- the sum of alternatives of one sort (a sum of units is a raw enumeration)
+sortedSum :: [(Con,VType)] -> Maybe VType
+sortedSum ts
+  | Just rs <- traverse (traverse viewRaw) ts = Just (rawV (RSum rs))
+  | Just ss <- traverse (traverse viewScan) ts = Just (scanV (SSum ss))
+  | otherwise = Nothing
+
+-- `∃ā. V`, which binds the variables in the scan part
+existsV :: [TVar] -> VType -> VType
+existsV [] t = t
+existsV tvs t@(VType s r)
+  | rawOnly t = t
+  | otherwise = VType (SExists tvs s) r
+
+-- the type S of `S?`, for `[is-null]` (a pair is tested by its scan part)
+viewOrNull :: VType -> Maybe VType
+viewOrNull (VType (SOrNull s) (RProd [])) = Just (scanV s)
+viewOrNull _ = Nothing
+
+-- the binders and body of `∃ā. S`, for `[unpack]`
+viewExists :: VType -> Maybe ([TVar],VType)
+viewExists (VType (SExists vs s) (RProd [])) = Just (vs,scanV s)
+viewExists _ = Nothing
+
+-- the labels of the fields of a product of one sort, also under an existential
+prodLabels :: VType -> [Field]
+prodLabels v
+  | Just (_,b) <- viewExists v = prodLabels b
+  | otherwise = maybe [] (map fst) (viewProd v)
+
+-- the literals of a raw integer type (those of a width that depends on the platform fit in
+-- 32 bits)
+intRange :: IntType -> (Integer,Integer)
+intRange (IntType sign w)
+  = case sign of
+      Signed   -> (-(2^(b-1)), 2^(b-1) - 1)
+      Unsigned -> (0, 2^b - 1)
+  where
+    b :: Int
+    b = case w of { W8 -> 8; W16 -> 16; W32 -> 32; W64 -> 64; WSize -> 32; WPtr -> 32 }
+
+-- the name of a raw type in the IR (that of its C type, as in `int32_t`, without `_t`, except
+-- for the types of a width that depends on the platform)
+rawName :: Raw -> String
+rawName r
+  = case r of
+      RChar    -> "char"
+      RFloat64 -> "float64"
+      RFloat32 -> "float32"
+      RInt (IntType Signed WSize)   -> "ssize_t"
+      RInt (IntType Unsigned WSize) -> "size_t"
+      RInt (IntType Signed WPtr)    -> "intptr_t"
+      RInt (IntType Unsigned WPtr)  -> "uintptr_t"
+      RInt (IntType Signed w)       -> "int" ++ show (widthBits w)
+      RInt (IntType Unsigned w)     -> "uint" ++ show (widthBits w)
+
+-- the raw types
+allRaws :: [Raw]
+allRaws = [RChar, RFloat64, RFloat32]
+          ++ [RInt (IntType s w) | s <- [Signed,Unsigned], w <- [W8, W16, W32, W64, WSize, WPtr]]
+
+-- the bits of a width on a 64-bit platform
+widthBits :: Width -> Int
+widthBits w = case w of { W8 -> 8; W16 -> 16; W32 -> 32; W64 -> 64; WSize -> 64; WPtr -> 64 }
+
+-- the type of a variable as a value (`[var]`): ⟨S | 𝟙⟩ or ⟨𝟙 | R⟩
+varType :: Ty -> Maybe VType
+varType t
+  = case t of
+      S s -> Just (scanV s)
+      R r -> Just (rawV r)
+      A _ -> Nothing
+
+-- an alternative without a constructor of its own, named by its tag
+tagCon :: Int -> Con
+tagCon i = Con (newName ("inj" ++ show i))
+
+-- a field without a name of its own, named by its position (the fields of a constructor are
+-- named as in the source, `TypeInfo.conFieldNames`)
+posField :: Int -> Field
+posField i = Field (newName ("field" ++ show i))
+
+allPasses :: DefPasses
+allPasses = DefPasses True True
+
+-- the optional passes that run on a definition: all of them on a value
+passesOf :: Def -> DefPasses
+passesOf def = case def of
+                 DefFun{ defPasses = pa } -> pa
+                 DefVal{} -> allPasses
+
+fipAlloc :: Fip -> FipAlloc
+fipAlloc fip
+  = case fip of
+      Fip n    -> n
+      Fbip n _ -> n
+      NoFip _  -> AllocUnlimited
+
+-- no annotation
+isFipTop :: Fip -> Bool
+isFipTop (NoFip False) = True
+isFipTop _             = False
+
+-- `fipSubsumes f1 f2`: a function annotated with f2 may stand for one annotated with f1
+-- (as `Common.Syntax.fipSubsumes`)
+fipSubsumes :: Fip -> Fip -> Bool
+fipSubsumes f1 f2
+  = case (f1,f2) of
+      (NoFip _, Fip _)         -> True
+      (NoFip t1, _)            -> not t1 || fipTail f2
+      (Fbip a1 t1, Fbip a2 t2) -> a1 >= a2 && (not t1 || t2)
+      (Fbip a1 _, Fip a2)      -> a1 >= a2
+      (Fip a1, Fip a2)         -> a1 >= a2
+      _                        -> False
+
+-- the annotation of the global `f` (none if it is no function)
+fipOf :: Sigs -> Name -> Fip
+fipOf sigs f
+  = case M.lookup f sigs of
+      Just (SigFun _ _ _ _ fip) -> fip
+      _ -> NoFip False

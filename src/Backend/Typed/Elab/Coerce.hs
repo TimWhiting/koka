@@ -14,7 +14,7 @@ import Data.List( sortOn )
 import Data.Maybe( isJust )
 import Lidar.Syntax
 import Lidar.Build( K, compose, someValue, nullValue, projectFields, mixedInj, castTo, retToken, bindToken )
-import Lidar.Traversal( child, hasRegion )
+import Lidar.Traversal( child, hasRegion, bindAt, valAt, scanBind, whole, onePart )
 import Lidar.Types
 import Lidar.Elab.TypeMatch( match )
 import Lidar.Elab.Representation
@@ -111,15 +111,15 @@ leafAV res t v k
 caseValue :: VType -> VType -> VVal -> (Int -> Int) -> (Int -> VVal -> E VExpr) -> E VExpr
 caseValue res t (VVal s r) order branch
   = case t of
-      VType (SSum ts) (RProd []) -> cases (SV s) ts order (\i -> branch i . scanVar)
-      VType (SProd []) (RSum ts) -> cases (RV r) ts order (\i -> branch i . rawVar)
+      VType (SSum ts) (RProd []) -> cases (SV s) ts order (\i x -> branch i (VVal (SVar x) RUnit))
+      VType (SProd []) (RSum ts) -> cases (RV r) ts order (\i x -> branch i (VVal SUnit (RVar x)))
       VType (SSum ss) (RSum rs) | Just ts <- viewMixedSum t ->
         cases (SV s) ss order $ \i x ->
           cases (RV r) rs id $ \j y ->
             if i /= j then return (Unreachable Nothing res)
             else let (_,a,b) = ts !! i
-                     payload | a == unitV = rawVar y
-                             | b == unitV = scanVar x
+                     payload | a == VType (SProd []) (RProd []) = VVal SUnit (RVar y)
+                             | b == VType (SProd []) (RProd []) = VVal (SVar x) RUnit
                              | otherwise = VVal (SVar x) (RVar y)
                  in branch i payload
       _ -> failE "expected a value sum"
@@ -152,7 +152,7 @@ unboxAV t a
            body <- caseSum (leafCons ts) (shapeLeaves t) a (\j y -> (\(k,w) -> k (Ret w)) <$> unboxLeaf t j y)
            return (Let r t body, v)
       VType (SProd []) (RRaw _) -> do x <- fresh "x"
-                                      return (Unscalar a x, rawVar x)
+                                      return (Unscalar a x, VVal SUnit (RVar x))
       _ -> do (x,v) <- freshAt "x" t
               return (Unbox a x, v)
 
@@ -256,7 +256,7 @@ castV from to v
       VVal s RUnit -> do y <- case s of
                                 SVar z -> return (child z SCast)
                                 _ -> fresh "c"
-                         return (LetCast s b y, scanVar y)
+                         return (LetCast s b y, VVal (SVar y) RUnit)
       _ -> failE ("expected a pointer for a cast to " ++ ppr to)
   | otherwise
   = do (x,xv) <- freshAt "c" to

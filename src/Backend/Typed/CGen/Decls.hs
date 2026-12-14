@@ -27,7 +27,7 @@ import Data.Maybe( catMaybes, isNothing )
 import Lib.PPrint( text )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Types( Sort(..), prodV, sortOf, vtString )
+import Lidar.Types( Sort(..), prodV, sortOf, vtString, viewProd )
 import Lidar.Layout
 import Backend.Typed.CGen.Layout( cName, ctName, structDefs, blockName, blockDef, dupFun, dropFun, primBox )
 import Backend.Typed.CGen.Koka( kkTag, kokaName, kokaTypeName, kokaLocal, kokaKType, kokaPrimType, kokaPrimTypes, fromKoka )

@@ -21,6 +21,7 @@ import Data.List( intercalate, foldl', sortOn )
 import qualified Numeric
 import Lidar.Name( Name )
 import Lidar.Syntax
+import Lidar.Types( rawName )
 import Lidar.Layout
 
 -- the C name of a top-level value (Koka's own names are `kk_` names, see `CGen.Koka`)

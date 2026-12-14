@@ -18,7 +18,7 @@ module Lidar.Elab.Representation( rep, boxrep, boxA, shapeLeaves, leafCons
 import qualified Data.Map as M
 import Lidar.Name( Name )
 import Lidar.Build( mixedInj )
-import Lidar.Types( prodV, Sub, atAny, underNull, withToken, unToken, isToken, inst, tokenParam )
+import Lidar.Types( prodV, Sub, atAny, underNull, withToken, unToken, isToken, inst, tokenParam, rawV, viewSum )
 import Lidar.Syntax
 import Lidar.Layout( leaves, isEnum )
 import Lidar.Traversal( child )
@@ -170,8 +170,8 @@ viewMixedSum t
   = case t of
       VType (SSum ss) (RSum rs) | conNames ss == conNames rs
         -> Just [(c,scanV x,rawV y) | ((c,x),(_,y)) <- zip ss rs]
-      VType (SSum ts) (RProd []) -> Just [(c,scanV x,unitV) | (c,x) <- ts]
-      VType (SProd []) (RSum ts) -> Just [(c,unitV,rawV y) | (c,y) <- ts]
+      VType (SSum ts) (RProd []) -> Just [(c,scanV x,VType (SProd []) (RProd [])) | (c,x) <- ts]
+      VType (SProd []) (RSum ts) -> Just [(c,VType (SProd []) (RProd []),rawV y) | (c,y) <- ts]
       _ -> Nothing
   where
     -- `Con` compares equal regardless of its name
@@ -182,7 +182,7 @@ valueAlts :: VType -> Maybe [(Con,VType)]
 valueAlts t
   | Just ts <- viewSum t = Just ts
   | otherwise = do alts <- viewMixedSum t
-                   return [(c,prodV (filter (/= unitV) [s,r])) | (c,s,r) <- alts]
+                   return [(c,prodV (filter (/= VType (SProd []) (RProd [])) [s,r])) | (c,s,r) <- alts]
 
 isMultiSum :: VType -> Bool
 isMultiSum = maybe False ((> 1) . length) . valueAlts

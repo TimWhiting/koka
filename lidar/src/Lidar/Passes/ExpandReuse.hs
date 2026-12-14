@@ -57,7 +57,8 @@ import Control.Monad.State
 import Data.Functor.Identity( Identity(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( Visit(..), child, descendA, descendE, descendV, holes, lamsV, mapA, mapV, descendS, keep )
+import Lidar.Traversal( Visit(..), child, descendA, descendE, descendV, holes, lamsV, mapA, mapV, descendS, keep, root
+                      , scanBind )
 import Lidar.Passes.Common( NameSupply, cloneE, freshFor, freshNameFrom )
 
 -- the credits in scope that are full
@@ -198,7 +199,7 @@ shared full alts
                   [[r]] -> Just r
                   _ -> Nothing
            case (nub [(m,t) | (_,m,t) <- ps], nub [replace u (SVar hole) e | (u,e) <- zip us alts]) of
-             ([(m,t)],[stmt]) -> Just (r,m,t,\v -> replace (scanVar hole) v stmt,us)
+             ([(m,t)],[stmt]) -> Just (r,m,t,\v -> replace (VVal (SVar hole) RUnit) v stmt,us)
              _ -> Nothing
 
 -- the alternatives of a case

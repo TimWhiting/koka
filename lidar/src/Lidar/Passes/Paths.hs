@@ -41,7 +41,8 @@ import Control.Monad.State
 import Lidar.Types( scanPart, Sub, Types(subst) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( Visit(..), toBinds, child, descendA, descendB, lastCast, pathOf, scrutVar, visitV, visitS, descendS, descendR )
+import Lidar.Traversal( Visit(..), toBinds, child, descendA, descendB, lastCast, pathOf, scrutVar, visitV, visitS
+                      , descendS, descendR, root, paramPaths )
 import Lidar.Passes.Common( establishedAlt, openRaws, mapAnnotations, Subst, renaming, substAType, substContents, substVType, substTypesV )
 
 -- the new names of the variables in scope, and the new names in scope (also of variables whose

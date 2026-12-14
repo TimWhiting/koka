@@ -45,7 +45,7 @@ import Lidar
 import Lidar.Types( alphaEq, forallA, inst )
 import Lidar.Passes.Paths( pathsProgram )
 import Lidar.Passes.CheckTypes( checkProgram )
-import Lidar.Traversal( Visit(..), bindersE, subexprs, lamsV, descendE, mapA, visitV, descendS, descendR )
+import Lidar.Traversal( Visit(..), bindersE, subexprs, lamsV, descendE, mapA, visitV, descendS, descendR, paramPaths )
 import Data.Functor.Identity( Identity(..) )
 import Data.Functor.Const( Const(..) )
 import Erase( eraseProgram )

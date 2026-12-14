@@ -11,8 +11,9 @@
 module Lidar.Build where
 
 import Lidar.Syntax
-import Lidar.Traversal( child )
-import Lidar.Types( Sort(..), Types(alphaEq), partFields, rawPart, scanPart, sortOf, withToken )
+import Lidar.Traversal( child, bindAt )
+import Lidar.Types( Sort(..), Types(alphaEq), partFields, rawPart, scanPart, sortOf, withToken, rawOnly, viewRaw
+                  , sortedProd )
 
 -- A continuation that wraps an expression.
 type K = VExpr -> VExpr
@@ -107,9 +108,9 @@ mixedSum :: [(Con,VType,VType)] -> VType
 mixedSum alts = VType s r
   where
     s | scan = SSum [(c,scanPart x) | (c,x,_) <- alts]
-      | otherwise = unitS
+      | otherwise = SProd []
     r | not scan || fields [y | (_,_,y) <- alts] = RSum [(c,raw y) | (c,_,y) <- alts]
-      | otherwise = unitR
+      | otherwise = RProd []
     raw y = maybe (rawPart y) id (viewRaw y)
     fields = any ((/= Unit) . sortOf)
     scan = fields [x | (_,x,_) <- alts]
@@ -119,8 +120,8 @@ mixedInj :: [(Con,VType,VType)] -> Int -> VVal -> VVal
 mixedInj alts i (VVal s r) = VVal scan raw
   where
     VType st rt = mixedSum alts
-    scan = if st == unitS then SUnit else SInj i st s
-    raw = if rt == unitR then RUnit else RInj i rt r
+    scan = if st == SProd [] then SUnit else SInj i st s
+    raw = if rt == RProd [] then RUnit else RInj i rt r
 
 -- The product of fields in source order, split as in Types.prodFields.
 packFields :: [(Field,VType)] -> [VVal] -> VVal
@@ -136,7 +137,7 @@ packFields fs vs
     fields = zip vs (map snd fs)
     -- A scan tree of units in a raw product needs the corresponding raw units.
     rawField (VVal _ r,t)
-      | rawPart t == unitR, Just u <- viewRaw t = rawDummy u
+      | rawPart t == RProd [], Just u <- viewRaw t = rawDummy u
       | otherwise = r
 
 -- Project the fields of a product that is not already a tuple.
@@ -154,3 +155,35 @@ padFields fields vs = vs ++ map zero (drop (length vs) fields)
   where
     zero (VType (SProd []) (RRaw RFloat64)) = Lit (LitFloat 0)
     zero _ = Lit (LitChar '\0')
+
+-- Integers that every runtime holds in an `int*` without an allocation (on 32-bit platforms
+-- too).
+isSmallInt :: Integer -> Bool
+isSmallInt n = -(2^(29::Int)) <= n && n < 2^(29::Int)
+
+-- an `int*` literal: an immediate if it is small, otherwise a constant
+intLit :: Integer -> VVal
+intLit n = if isSmallInt n then VVal (SLit (LitSmallInt n)) RUnit else constVal (ConstInt n)
+
+-- a `string*` literal
+stringLit :: String -> VVal
+stringLit s = constVal (ConstString s)
+
+-- a pointer to a constant
+constVal :: Constant -> VVal
+constVal c = VVal (Ptr (APrim (constPrim c)) (Constant c)) RUnit
+
+constPrim :: Constant -> Prim
+constPrim c
+  = case c of
+      ConstInt _ -> PInt
+      ConstString _ -> PString
+
+-- the integer of an integer literal value: an immediate, or a pointer to a constant
+intValue :: VVal -> Maybe Integer
+intValue val
+  = case val of
+      VVal (SLit (LitSmallInt n)) RUnit -> Just n
+      VVal SUnit (RLit (LitInt _ n)) -> Just n
+      VVal (Ptr _ (Constant (ConstInt n))) RUnit -> Just n
+      _ -> Nothing

@@ -47,9 +47,10 @@ import qualified Data.Set as S
 import Data.Functor.Const( Const(..) )
 import Lidar.Name
 import Lidar.Syntax
+import Lidar.Types( posField )
 import Lidar.Build( padFields, packFields )
 import Lidar.Passes.Common( NameSupply, Replacement(Rename), freshFor, freshPathFrom, perDef, substE, substJump )
-import Lidar.Traversal( Visit(..), child, descendE, fvE, fvV, lamsV, visitV )
+import Lidar.Traversal( Visit(..), child, descendE, fvE, fvV, lamsV, visitV, scanBind, contentsOf )
 import Lidar.Pretty( ppr )
 import Lidar.Env( Env(..), LazyInfo(..), envOf, dataBody, reuseSize, lazySides, M, asks, evalM, gets, liftE, local, modify, state )
 
@@ -124,7 +125,7 @@ cellE cs expr
          Call f ts (Var c : vs)
            | Just (k,m,fs) <- M.lookup f cons, Just (n,a) <- M.lookup c cs, M.size cs == 1, S.notMember c (S.unions (map fvV vs))
            -> do vs' <- mapM (visitV cellV) vs
-                 if m <= n then return (Call f ts (scanVar c : vs'))
+                 if m <= n then return (Call f ts (VVal (SVar c) RUnit : vs'))
                    else do let fields = padFields fs (drop 1 vs')   -- without `recurse`
                            let w = packFields (zip (map posField [0..]) fs) fields
                            con <- conValue a k w
@@ -145,7 +146,7 @@ cellE cs expr
            -> do params <- mapM (\(c,a) -> (\c' -> (c,c',a)) <$> fresh "cell") captured
                  let rename y = lookup y [(c,Rename c') | (c,c',_) <- params]
                      ps' = ps ++ [(scanBind c',Owned,scanV (SPtr a)) | (_,c',a) <- params]
-                     e2' = substJump j (\ts vs -> Jump j ts (vs ++ [scanVar c | (c,_,_) <- params])) e2
+                     e2' = substJump j (\ts vs -> Jump j ts (vs ++ [VVal (SVar c) RUnit | (c,_,_) <- params])) e2
                  cellE cs (Join j tvs ps' (substE rename e1) e2')
          -- the jumps come first, and give the parameters that are cells
          Join j tvs ps e1 e2
@@ -194,9 +195,10 @@ indirect c a v
   = do i <- indirectOf a
        r <- fresh "r"
        p <- fresh "p"
+       let result = VVal (SVar r) RUnit
        return (Let (scanBind r) (scanV (SPtr a)) (Ret v)
-                (IfUnique c (Free c (Ret (scanVar r)))
-                            (Let (scanBind p) (scanV (SPtr a)) (Memoize (SVar c) Delay i (scanVar r)) (Ret (scanVar r)))))
+                (IfUnique c (Free c (Ret result))
+                            (Let (scanBind p) (scanV (SPtr a)) (Memoize (SVar c) Delay i result) (Ret result))))
 
 -- the lazy constructor with tag k and fields v̄ at the type of a cell
 conValue :: AType -> Int -> VVal -> L VVal

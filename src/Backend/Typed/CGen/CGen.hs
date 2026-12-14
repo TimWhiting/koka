@@ -33,8 +33,10 @@ import Lidar.Name
 import Backend.Typed.LidarName( fromLidar )
 import Platform.Runtime( showHFloat )
 import Lidar.Syntax
-import Lidar.Traversal( child, TestSide(..), boxTag, canonical, failingTo, fvA, fvE, fvV, holes, testSides, within )
-import Lidar.Types( Sort(..), inst, isToken, unToken, pattern Nullable, vtString, scanPart, sortOf )
+import Lidar.Traversal( child, TestSide(..), boxTag, canonical, failingTo, fvA, fvE, fvV, holes, testSides, within, root
+                      , bindAt, bindVar, bindTys, bindVal, nameHole, whole )
+import Lidar.Types( Sort(..), inst, isToken, unToken, pattern Nullable, vtString, scanPart, sortOf, rawV, viewProd
+                  , intRange )
 import Lidar.Env( Env(..), envOf, dataBody, pointerShape, openFields, boxContents, M, get, gets, liftE, modify, put, runM, state )
 import Lidar.Query( Gamma, bindAll, bindParams, sortedTy, globType, inferE, inferV, inferVar, noJoins, inferAVar, altTypes, destructGamma, copyCreditGamma, allocCreditGamma, lockGamma, uniqueGamma, reuseDef )
 import Lidar.Layout
@@ -799,7 +801,7 @@ genLam cx ps r e
                         ("kt_box_from_block(&" <.> x <.> "->_base._block,_ctx)"))
 
 lamFree :: [(Bind,Mode,VType)] -> VExpr -> S.Set Path
-lamFree ps e = fvA (Lam ps (unitV) e)
+lamFree ps e = fvA (Lam ps (VType (SProd []) (RProd [])) e)
 
 -- The parameters of a function or closure in C: the world token has no representation (see
 -- "The world token" in `Syntax`), so it is left out, and the body declares it as a local.
@@ -825,7 +827,7 @@ unitLocal x = "kk_unit_t" <+> localName x <+> "= kk_Unit;"
 
 -- the arguments for the parameters of the types `ts` that C passes (`erased`)
 passed :: [VType] -> [a] -> [a]
-passed ts as = [a | (t,a) <- zip (ts ++ repeat (unitV)) as, not (isToken t)]
+passed ts as = [a | (t,a) <- zip (ts ++ repeat (VType (SProd []) (RProd []))) as, not (isToken t)]
 
 -- An open constructor is a block of its tag string and its fields (`openPayload`), as Koka's.
 genOpenCon :: Ctx -> Name -> [AType] -> [VVal] -> G Doc
@@ -1224,7 +1226,7 @@ conjunction expr
           Just s | combinable s, not (any (\u -> any (u `within`) xs) (fvE (sideRebuild s unused unused)))
             -> s : more failure (fst (sideTaken s) : xs) (snd (sideTaken s))
           _ -> []
-    unused = Unreachable Nothing (unitV)
+    unused = Unreachable Nothing (VType (SProd []) (RProd []))
     -- the payload of a sum value is read twice
     combinable s = case sideTest s of
                      CaseV v _ -> case v of { PartVar _ -> True; _ -> False }

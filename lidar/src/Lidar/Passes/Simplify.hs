@@ -69,7 +69,8 @@ import Data.Functor.Identity( Identity(..) )
 import Data.Maybe( fromMaybe, isJust )
 import Lidar.Name( Name )
 import Lidar.Syntax
-import Lidar.Traversal( child, descendAll, descendE, fvE, fvFrom, fvV, hasRegion, jumpArgs, lamsV, stepsFrom, subexprs, usedIn, within, visitV )
+import Lidar.Traversal( child, descendAll, descendE, fvE, fvFrom, fvV, hasRegion, jumpArgs, lamsV, stepsFrom, subexprs
+                      , usedIn, within, visitV, root, bindPaths, bindVal, bindParts, paramPaths, whole )
 import Lidar.Passes.Common( mapAll, NameSupply, SubstExpr, Replacement(..), lookupPrefix, renaming, tupleField, bindSub, cloneE, defGamma, defResult, defScope, descendTyped, freshFor, freshNameFrom, lamsTyped, nonNull, perBody, project, scopeOf, someVal, substEIn, substJump, substJumpM, substV, substStep, subTypes, substTypesE, valueAt, withoutNull, withSubexprs )
 import Lidar.Types( Types(..) )
 import Lidar.Env( Env, M, envOf, evalM )

@@ -161,14 +161,6 @@ type TVar = Int
 data Mode = Owned | Unique | Borrowed
           deriving (Eq,Ord,Show)
 
--- a unique value is also owned
-owning :: Mode -> Bool
-owning m
-  = case m of
-      Owned    -> True
-      Unique   -> True
-      Borrowed -> False
-
 -- Boxed types A, B: what a pointer points to.
 --
 -- - `Box V`, `1` and `⊕ᵢ Aᵢ` are *shapes*: their tags are known, so they can be destructured.
@@ -226,9 +218,9 @@ data Side = Whnf | Delay
 -- - Every unboxed type is a pair ⟨S | R⟩ of a *scan type* S (pointers, linear resources, and
 --   sums and products of them) and a *raw type* R (raw values, enumerations, and sums and
 --   products of them). A part that is 𝟙 is the empty product of its sort: `scanV S` is
---   ⟨S | 𝟙⟩ and `rawV R` is ⟨𝟙 | R⟩. A tree of units is spelled as a scan type (`rawV`),
---   so a type is of the raw sort if its scan part is 𝟙 and its raw part is not (`rawOnly`),
---   and of one sort if one of its parts is 𝟙 (`viewScan`, `viewRaw`). The pair is the only
+--   ⟨S | 𝟙⟩ and `Types.rawV R` is ⟨𝟙 | R⟩. A tree of units is spelled as a scan type (`Types.rawV`),
+--   so a type is of the raw sort if its scan part is 𝟙 and its raw part is not (`Types.rawOnly`),
+--   and of one sort if one of its parts is 𝟙 (`Types.viewScan`, `Types.viewRaw`). The pair is the only
 --   form that mixes the sorts: the fields of a product and the alternatives of a sum all have
 --   the sort of the product or sum. A pair is laid out with the scan part first. It is not a
 --   product: a binder of a V binds one variable per part (`Bind`), and only `[pair]` builds it.
@@ -272,99 +264,9 @@ data RType = RRaw Raw
            | RSum [(Con,RType)]         -- ⊕ᵢ Rᵢ, including enumerations
            deriving (Eq,Ord,Show)
 
--- the unit type 𝟙
-unitV :: VType
-unitV = VType unitS unitR
-
-unitS :: SType
-unitS = SProd []
-
-unitR :: RType
-unitR = RProd []
-
 -- ⟨S | 𝟙⟩
 scanV :: SType -> VType
-scanV s = VType s unitR
-
--- ⟨𝟙 | R⟩, spelled as a scan type if R is a tree of units
-rawV :: RType -> VType
-rawV r = maybe (VType unitS r) scanV (unitTree r)
-  where
-    unitTree (RProd fs) = SProd <$> traverse (traverse unitTree) fs
-    unitTree _ = Nothing
-
--- ⟨S | R⟩, as `rawV R` if S is 𝟙
-pairV :: SType -> RType -> VType
-pairV (SProd []) r = rawV r
-pairV s r = VType s r
-
--- whether a type is ⟨𝟙 | R⟩ with R not 𝟙, a type of the raw sort
-rawOnly :: VType -> Bool
-rawOnly (VType s r) = s == unitS && r /= unitR
-
--- the scan part of a type that has no raw part (also a tree of units)
-viewScan :: VType -> Maybe SType
-viewScan (VType s (RProd [])) = Just s
-viewScan _ = Nothing
-
--- the raw part of a type that has no scan part (also a tree of units)
-viewRaw :: VType -> Maybe RType
-viewRaw (VType (SProd []) r) = Just r
-viewRaw (VType s (RProd [])) = units s
-  where
-    units (SProd fs) = RProd <$> traverse (traverse units) fs
-    units _ = Nothing
-viewRaw _ = Nothing
-
--- The fields of a product of one sort, for `[proj]`.
-viewProd :: VType -> Maybe [(Field,VType)]
-viewProd (VType (SProd []) (RProd [])) = Nothing
-viewProd (VType (SProd fs) (RProd [])) = Just (map (fmap scanV) fs)
-viewProd (VType (SProd []) (RProd fs)) = Just (map (fmap rawV) fs)
-viewProd _ = Nothing
-
--- The alternatives of a sum, for `[inj]` and `[case-v]`.
-viewSum :: VType -> Maybe [(Con,VType)]
-viewSum (VType (SSum ts) (RProd [])) = Just (map (fmap scanV) ts)
-viewSum (VType (SProd []) (RSum ts)) = Just (map (fmap rawV) ts)
-viewSum _ = Nothing
-
--- the product of fields of one sort (a tree of units is a scan product)
-sortedProd :: [(Field,VType)] -> Maybe VType
-sortedProd fs
-  | Just ss <- traverse (traverse viewScan) fs = Just (scanV (SProd ss))
-  | Just rs <- traverse (traverse viewRaw) fs = Just (rawV (RProd rs))
-  | otherwise = Nothing
-
--- the sum of alternatives of one sort (a sum of units is a raw enumeration)
-sortedSum :: [(Con,VType)] -> Maybe VType
-sortedSum ts
-  | Just rs <- traverse (traverse viewRaw) ts = Just (rawV (RSum rs))
-  | Just ss <- traverse (traverse viewScan) ts = Just (scanV (SSum ss))
-  | otherwise = Nothing
-
--- `∃ā. V`, which binds the variables in the scan part
-existsV :: [TVar] -> VType -> VType
-existsV [] t = t
-existsV tvs t@(VType s r)
-  | rawOnly t = t
-  | otherwise = VType (SExists tvs s) r
-
--- the type S of `S?`, for `[is-null]` (a pair is tested by its scan part)
-viewOrNull :: VType -> Maybe VType
-viewOrNull (VType (SOrNull s) (RProd [])) = Just (scanV s)
-viewOrNull _ = Nothing
-
--- the binders and body of `∃ā. S`, for `[unpack]`
-viewExists :: VType -> Maybe ([TVar],VType)
-viewExists (VType (SExists vs s) (RProd [])) = Just (vs,scanV s)
-viewExists _ = Nothing
-
--- the labels of the fields of a product of one sort, also under an existential
-prodLabels :: VType -> [Field]
-prodLabels v
-  | Just (_,b) <- viewExists v = prodLabels b
-  | otherwise = maybe [] (map fst) (viewProd v)
+scanV s = VType s (RProd [])
 
 -- raw types: unboxed primitive values, named by their C type (Koka's `TypeInfo.rawType`; the
 -- unsigned integer types wider than `uint8` are only Lean's)
@@ -381,41 +283,6 @@ data Sign = Signed | Unsigned
 -- the width of a raw integer type: WSize is that of `size_t`, WPtr that of `intptr_t`
 data Width = W8 | W16 | W32 | W64 | WSize | WPtr
            deriving (Eq,Ord,Show)
-
--- the literals of a raw integer type (those of a width that depends on the platform fit in
--- 32 bits)
-intRange :: IntType -> (Integer,Integer)
-intRange (IntType sign w)
-  = case sign of
-      Signed   -> (-(2^(b-1)), 2^(b-1) - 1)
-      Unsigned -> (0, 2^b - 1)
-  where
-    b :: Int
-    b = case w of { W8 -> 8; W16 -> 16; W32 -> 32; W64 -> 64; WSize -> 32; WPtr -> 32 }
-
--- the name of a raw type in the IR (that of its C type, as in `int32_t`, without `_t`, except
--- for the types of a width that depends on the platform)
-rawName :: Raw -> String
-rawName r
-  = case r of
-      RChar    -> "char"
-      RFloat64 -> "float64"
-      RFloat32 -> "float32"
-      RInt (IntType Signed WSize)   -> "ssize_t"
-      RInt (IntType Unsigned WSize) -> "size_t"
-      RInt (IntType Signed WPtr)    -> "intptr_t"
-      RInt (IntType Unsigned WPtr)  -> "uintptr_t"
-      RInt (IntType Signed w)       -> "int" ++ show (widthBits w)
-      RInt (IntType Unsigned w)     -> "uint" ++ show (widthBits w)
-
--- the raw types
-allRaws :: [Raw]
-allRaws = [RChar, RFloat64, RFloat32]
-          ++ [RInt (IntType s w) | s <- [Signed,Unsigned], w <- [W8, W16, W32, W64, WSize, WPtr]]
-
--- the bits of a width on a 64-bit platform
-widthBits :: Width -> Int
-widthBits w = case w of { W8 -> 8; W16 -> 16; W32 -> 32; W64 -> 64; WSize -> 64; WPtr -> 64 }
 
 -- The description `k; p : V` of a credit's block: the tag k in its header and its contents p,
 -- an unevaluated value of type V with |V| = n. A description carries no ownership: its names
@@ -435,14 +302,6 @@ data Fill = Full | MaybeEmpty
 -- t ::= A | S | R: the type of a variable. A V is bound as one variable per part (`Bind`).
 data Ty = A AType | S SType | R RType
           deriving (Eq,Ord,Show)
-
--- the type of a variable as a value (`[var]`): ⟨S | 𝟙⟩ or ⟨𝟙 | R⟩
-varType :: Ty -> Maybe VType
-varType t
-  = case t of
-      S s -> Just (scanV s)
-      R r -> Just (rawV r)
-      A _ -> Nothing
 
 -- a datatype declaration `data T⟨ā⟩ := A` (see `AType`). A lazy datatype has a lazy sum as its
 -- body. Without a body (`int`, `string`, open types, ...) the named type is abstract. The labels
@@ -472,9 +331,9 @@ data ConLabel = ConLabel{ lblCon :: Name, lblFields :: [Field], lblDecls :: [May
 
 type TypeDefs = M.Map Name TypeDef
 
--- Immediates: the literals of raw types, and the small integers of `int*` (`isSmallInt`). The
+-- Immediates: the literals of raw types, and the small integers of `int*` (`Build.isSmallInt`). The
 -- type of a literal, `type(l)` (`Query.litType`), is `int*` (a builtin abstract type, `APrim`)
--- or a raw type. A raw integer literal is in the range of its type (`intRange`).
+-- or a raw type. A raw integer literal is in the range of its type (`Types.intRange`).
 newtype SLit = LitSmallInt Integer deriving (Eq,Ord,Show)
 
 data RLit = LitInt IntType Integer
@@ -500,43 +359,11 @@ instance Ord RLit where
   compare _ LitFloat{} = GT
   compare (LitFloat32 x) (LitFloat32 y) = compare (castFloatToWord32 x) (castFloatToWord32 y)
 
--- Constants: the literals that allocate, a big integer (not `isSmallInt`) or a string. A
+-- Constants: the literals that allocate, a big integer (not `Build.isSmallInt`) or a string. A
 -- constant is a fresh block of a builtin abstract type, `type(c)` (`Query.constType`).
 data Constant = ConstInt Integer
            | ConstString String
            deriving (Eq,Ord,Show)
-
--- Integers that every runtime holds in an `int*` without an allocation (on 32-bit platforms
--- too).
-isSmallInt :: Integer -> Bool
-isSmallInt n = -(2^(29::Int)) <= n && n < 2^(29::Int)
-
--- an `int*` literal: an immediate if it is small, otherwise a constant
-intLit :: Integer -> VVal
-intLit n = if isSmallInt n then VVal (SLit (LitSmallInt n)) RUnit else constVal (ConstInt n)
-
--- a `string*` literal
-stringLit :: String -> VVal
-stringLit s = constVal (ConstString s)
-
--- a pointer to a constant
-constVal :: Constant -> VVal
-constVal c = VVal (Ptr (APrim (constPrim c)) (Constant c)) RUnit
-
-constPrim :: Constant -> Prim
-constPrim c
-  = case c of
-      ConstInt _ -> PInt
-      ConstString _ -> PString
-
--- the integer of an integer literal value: an immediate, or a pointer to a constant
-intValue :: VVal -> Maybe Integer
-intValue val
-  = case val of
-      VVal (SLit (LitSmallInt n)) RUnit -> Just n
-      VVal SUnit (RLit (LitInt _ n)) -> Just n
-      VVal (Ptr _ (Constant (ConstInt n))) RUnit -> Just n
-      _ -> Nothing
 
 -- Variables are paths, as in the paper: a root followed by the steps of the destructurings
 -- that lead to the variable, outermost first. For example, `let ptr x = z.left` binds
@@ -586,11 +413,6 @@ instance Show Step where
              SOpen c   -> show c
              SSome     -> "some"
 
-isSplitStep :: Step -> Bool
-isSplitStep SLo{} = True
-isSplitStep SHi{} = True
-isSplitStep _ = False
-
 -- the constructor of an alternative of a sum, for reading the IR: steps and types compare by tag
 newtype Con = Con Name
 
@@ -604,10 +426,6 @@ instance Ord Con where
 instance Show Con where
   show (Con c) = show (unqualifyFull c)
 
--- an alternative without a constructor of its own, named by its tag
-tagCon :: Int -> Con
-tagCon i = Con (newName ("inj" ++ show i))
-
 -- the name of a field of a product, for reading the IR: steps and types compare by position
 newtype Field = Field Name
 
@@ -620,80 +438,10 @@ instance Ord Field where
 instance Show Field where
   show (Field f) = show (unqualify f)
 
--- a field without a name of its own, named by its position (the fields of a constructor are
--- named as in the source, `TypeInfo.conFieldNames`)
-posField :: Int -> Field
-posField i = Field (newName ("field" ++ show i))
-
-root :: Name -> Path
-root x = Path x []
-
 -- The binder of a value of a type ⟨S | R⟩: a variable for each part, both always named, also
 -- when their part is 𝟙.
 data Bind = Bind{ bindScan :: Path, bindRaw :: Path }
           deriving (Eq,Ord,Show)
-
-bindPaths :: Bind -> [Path]
-bindPaths (Bind s r) = [s,r]
-
-mapBind :: (Path -> Path) -> Bind -> Bind
-mapBind f (Bind s r) = Bind (f s) (f r)
-
--- The binder named x of a value of type t: x names the part that holds the value (the scan
--- part of a pair or of a unit), and the other part has the name x@' (`partner`). So a value of
--- one sort is the variable x (`bindVal`).
-bindAt :: VType -> Path -> Bind
-bindAt t x
-  | rawOnly t = Bind (partner x) x
-  | otherwise = scanBind x
-
--- the value of the binder named x at type t (`bindAt`, `bindVal`)
-valAt :: VType -> Path -> VVal
-valAt t x = bindVal (bindAt t x) t
-
--- the binder named x of a value whose raw part is 𝟙
-scanBind :: Path -> Bind
-scanBind x = Bind x (partner x)
-
--- the variable of a binder at a type of one sort (`bindVal`), Nothing at a pair type
-bindVar :: Bind -> VType -> Maybe Path
-bindVar (Bind x y) t@(VType _ r)
-  | rawOnly t = Just y
-  | r == unitR = Just x
-  | otherwise = Nothing
-
--- Koka names may end in primes but contain no @ (only hidden names do, never before a prime),
--- so x@' is not also the name of another variable
-partner :: Path -> Path
-partner (Path x ss) = Path (nameMapStem x (++ "@'")) ss
-
--- the variables of a binder at type t, with their types
-bindTys :: Bind -> VType -> [(Path,Ty)]
-bindTys (Bind x y) (VType s r) = [(x,S s),(y,R r)]
-
--- the variables of parameters, with their types
-paramTys :: [(Bind,Mode,VType)] -> [(Path,Ty)]
-paramTys ps = concat [bindTys x t | (x,_,t) <- ps]
-
-bindVal :: Bind -> VType -> VVal
-bindVal (Bind x y) t@(VType _ r)
-  = VVal (if rawOnly t then SUnit else SVar x) (if r == unitR then RUnit else RVar y)
-
--- the values that a binder gives both of its variables, including a part of unit type
-bindParts :: Bind -> VVal -> [(Path,Val)]
-bindParts (Bind x y) (VVal s r) = [(x,SV s),(y,RV r)]
-
--- the parts of the contents of a box z (`[unbox]`)
-contentsOf :: Path -> Bind
-contentsOf (Path x ss) = Bind (Path x (ss ++ [SScan])) (Path x (ss ++ [SRaw]))
-
--- the binders of parameters
-paramPaths :: [(Bind,Mode,VType)] -> [Path]
-paramPaths ps = concat [bindPaths x | (x,_,_) <- ps]
-
--- the name under which the type of the hole is bound in the one-hole value of a context
-nameHole :: Path
-nameHole = root (newHiddenName "hole")
 
 -- Values `Γ ⊢ v :q t`. As in the paper, a borrowed value is structural: a variable,
 -- literal, `()`, `null` or function, or a type application, tuple, injection, pack, `some` or
@@ -793,7 +541,7 @@ data SVal
   --   x :q S ⊢ x :q ⟨S | 𝟙⟩        x : R ⊢ x :q ⟨𝟙 | R⟩
   --
   -- As in the paper, a variable is a value only at an unboxed type. A V of both sorts is the
-  -- `[pair]` of its variables (`bindVal`). A boxed variable (bound by
+  -- `[pair]` of its variables (`Traversal.bindVal`). A boxed variable (bound by
   -- `[case-a]`, `[deref]` or `[unfold]`) is only an operand: of a destructuring, `[unscalar]`,
   -- `[drop]`, `[dup]`, `[if-unique]` or `[app]`. It cannot be stored again as a boxed value.
   = SVar Path
@@ -817,8 +565,8 @@ data SVal
   --  ──────────────────────────────────────────────── [tuple]
   --   Γ₁, ..., Γₙ ⊢ (v₁, ..., vₙ) :q ⊗ᵢ fᵢ: Vᵢ
   --
-  -- The fields are named by their position (`posField`). The Vᵢ all have the same sort, so
-  -- the product is a scan type or a raw type (`sortedProd`); a pair builds a mixed value.
+  -- The fields are named by their position (`Types.posField`). The Vᵢ all have the same sort, so
+  -- the product is a scan type or a raw type (`Types.sortedProd`); a pair builds a mixed value.
   | STuple [SVal]
 
   --   Γ ⊢ v : A
@@ -909,16 +657,6 @@ scanVal s = VVal s RUnit
 rawVal :: RVal -> VVal
 rawVal r = VVal SUnit r
 
-whole :: Val -> VVal
-whole (SV s) = scanVal s
-whole (RV r) = rawVal r
-
--- Inverse of whole for values of one sort. A bare unit defaults to scan.
-onePart :: VVal -> Maybe Val
-onePart (VVal s RUnit) = Just (SV s)
-onePart (VVal SUnit r) = Just (RV r)
-onePart _ = Nothing
-
 varPathOf :: VVal -> Maybe Path
 varPathOf (VVal (SVar x) RUnit) = Just x
 varPathOf (VVal SUnit (RVar x)) = Just x
@@ -927,18 +665,13 @@ varPathOf _ = Nothing
 pattern Var :: Path -> VVal
 pattern Var x <- (varPathOf -> Just x)
 
+partPath :: Val -> Maybe Path
+partPath (SV (SVar x)) = Just x
+partPath (RV (RVar x)) = Just x
+partPath _ = Nothing
+
 pattern PartVar :: Path -> Val
-pattern PartVar x <- (whole -> Var x)
-
--- A path renaming carries no sort. Keep the sort at its occurrence.
-renameVar :: VVal -> Path -> VVal
-renameVar v = if hasRaw v then rawVar else scanVar
-
-scanVar :: Path -> VVal
-scanVar = scanVal . SVar
-
-rawVar :: Path -> VVal
-rawVar = rawVal . RVar
+pattern PartVar x <- (partPath -> Just x)
 
 pattern UnitV :: VVal
 pattern UnitV = VVal SUnit RUnit
@@ -984,13 +717,9 @@ tupleValues _ = Nothing
 pattern Tuple :: [VVal] -> VVal
 pattern Tuple vs <- (tupleValues -> Just vs)
 
-hasRaw :: VVal -> Bool
-hasRaw (VVal _ RUnit) = False
-hasRaw _ = True
-
 injection :: VVal -> Maybe (Int,VType,VVal)
 injection (VVal (SInj i t v) RUnit) = Just (i,scanV t,scanVal v)
-injection (VVal SUnit (RInj i t v)) = Just (i,VType unitS t,rawVal v)
+injection (VVal SUnit (RInj i t v)) = Just (i,VType (SProd []) t,rawVal v)
 injection _ = Nothing
 
 pattern Inj :: Int -> VType -> VVal -> VVal
@@ -1465,15 +1194,6 @@ instance Show DefInline where
 data DefPasses = DefPasses{ passReuse :: Bool, passExtract :: Bool }
                deriving (Eq,Ord,Show)
 
-allPasses :: DefPasses
-allPasses = DefPasses True True
-
--- the optional passes that run on a definition: all of them on a value
-passesOf :: Def -> DefPasses
-passesOf def = case def of
-                 DefFun{ defPasses = pa } -> pa
-                 DefVal{} -> allPasses
-
 -- Koka's `fip` annotation of a function (as `Common.Syntax.Fip`), which `Passes.CheckFip` checks
 data Fip = Fip   { fipAlloc_ :: !FipAlloc }
          | Fbip  { fipAlloc_ :: !FipAlloc, fipTail :: !Bool }
@@ -1515,42 +1235,11 @@ instance Show Fip where
       showTail t = if t then "tail" else ""
       unwords' = intercalate " " . filter (not . null)
 
-fipAlloc :: Fip -> FipAlloc
-fipAlloc fip
-  = case fip of
-      Fip n    -> n
-      Fbip n _ -> n
-      NoFip _  -> AllocUnlimited
-
--- no annotation
-isFipTop :: Fip -> Bool
-isFipTop (NoFip False) = True
-isFipTop _             = False
-
--- `fipSubsumes f1 f2`: a function annotated with f2 may stand for one annotated with f1
--- (as `Common.Syntax.fipSubsumes`)
-fipSubsumes :: Fip -> Fip -> Bool
-fipSubsumes f1 f2
-  = case (f1,f2) of
-      (NoFip _, Fip _)         -> True
-      (NoFip t1, _)            -> not t1 || fipTail f2
-      (Fbip a1 t1, Fbip a2 t2) -> a1 >= a2 && (not t1 || t2)
-      (Fbip a1 _, Fip a2)      -> a1 >= a2
-      (Fip a1, Fip a2)         -> a1 >= a2
-      _                        -> False
-
 -- signatures Σ
 data Sig = SigFun [TVar] [(Mode,VType)] Mode VType Fip  -- f : ∀ā. (q̄ V̄) -> q W, with its annotation
          | SigVal [TVar] VType                          -- x : ∀ā. V
          | SigCon [TVar] [VType] Name                   -- C : ∀ā. V̄ -> T⟨ā⟩, a constructor of an open type T
          deriving (Eq,Ord,Show)
-
--- the annotation of the global `f` (none if it is no function)
-fipOf :: Sigs -> Name -> Fip
-fipOf sigs f
-  = case M.lookup f sigs of
-      Just (SigFun _ _ _ _ fip) -> fip
-      _ -> NoFip False
 
 type Sigs = M.Map Name Sig
 

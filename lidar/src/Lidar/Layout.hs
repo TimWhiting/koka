@@ -20,7 +20,7 @@ module Lidar.Layout( leaves, isEnum, sumTypes, CT(..), SumTag(..), EnumSize(..),
 import Data.List( sortOn )
 import qualified Data.Ord as Ord
 import Lidar.Syntax
-import Lidar.Types( Sort(..), sortOf, scanPart, rawPart )
+import Lidar.Types( Sort(..), sortOf, scanPart, rawPart, rawV, viewSum, widthBits )
 
 -- The leaves of a type in source order, with all scan leaves before the raw leaves.
 leaves :: VType -> [VType]

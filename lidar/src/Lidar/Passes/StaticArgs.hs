@@ -61,7 +61,8 @@ import Data.Functor.Identity( Identity(..) )
 import Lidar.Name( Name )
 import Lidar.Syntax
 import Lidar.Types( Types(..) )
-import Lidar.Traversal( bindersE, descendAll, descendE, fvE, fvV, joinCaptures, joinRecCaptures, jumpArgs, lamsV, within )
+import Lidar.Traversal( bindersE, descendAll, descendE, fvE, fvV, joinCaptures, joinRecCaptures, jumpArgs, lamsV, within
+                      , bindVal, bindParts, paramPaths )
 import Lidar.Passes.Common( mapAll, belowAny, borrowedOf, letGlobs, Scope(..), bindAlt, bindScope, defScope, inScope, restrictScope, scopeOf, substEIn, substJump, valueAt )
 
 staticArgsProgram :: Program -> Program

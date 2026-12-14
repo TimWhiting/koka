@@ -35,7 +35,7 @@ import Data.Functor.Identity( Identity(..) )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Passes.Common( mapAll )
-import Lidar.Traversal( bindersE, descendE, fvE, jumpArgs, keep )
+import Lidar.Traversal( bindersE, descendE, fvE, jumpArgs, keep, paramPaths )
 
 sinkJoinsProgram :: Program -> Program
 sinkJoinsProgram prog = prog{ progDefs = [d{ defBody = sjE (defBody d) } | d <- progDefs prog] }

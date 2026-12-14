@@ -32,8 +32,10 @@ import Data.Maybe( fromMaybe )
 import Data.Functor.Identity( Identity(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Types( scanPart )
-import Lidar.Traversal( Visit(..), child, descendA, descendE, fvV, jumpArgs, mapA, mapV, destructAOf, dsAlts, dsBuild, dsScrut, visitV, visitS, visitVal, descendS, destructVWith )
+import Lidar.Types( scanPart, passesOf )
+import Lidar.Traversal( Visit(..), child, descendA, descendE, fvV, jumpArgs, mapA, mapV, destructAOf, dsAlts, dsBuild
+                      , dsScrut, visitV, visitS, visitVal, descendS, destructVWith, bindPaths, scanBind, bindTys
+                      , paramTys, contentsOf, nameHole, whole )
 import Lidar.Passes.Common( defGamma, dropValue, trivialTy, NameSupply, freshFor, freshPathFrom, perBody, reuseChildren, scopeOf, substJump )
 import Lidar.Env( Env, envOf, boxContents, reuseSize, dataBody, M, ask, asks, evalM, get, gets, liftE, local, modify, put, state )
 import Lidar.Query( Gamma, bindAll, altTypesV, inferV, inferAVar, globType, lamGamma, inferVar, altTypes, destructGamma, copyCreditGamma, reuseCredit, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma, inferE, noJoins )
@@ -163,7 +165,7 @@ ruE expr
                                   Just (S (SReuse _ _ d)) -> [d]
                                   _ -> [Nothing]
               modify (\s -> s{ rsPassed = M.insertWith (zipWith (++)) j (map (maybe [] described) rs) (rsPassed s) })
-              return (Jump j ts (vs' ++ [maybe (VNoReuse n Nothing) scanVar r | (r,n) <- zip rs ns]))
+              return (Jump j ts (vs' ++ [maybe (VNoReuse n Nothing) (\x -> VVal (SVar x) RUnit) r | (r,n) <- zip rs ns]))
       CaseLit v alts def
         -> do es <- branches [([],e) | e <- map snd alts ++ [def]]
               return (CaseLit v (zip (map fst alts) es) (last es))
@@ -262,7 +264,7 @@ finishJoin j tvs ps body rs entry
        let describe d = case nub d of
                           [Just c@(Contents _ v _)] | all (`M.member` g) (foldMap fvV v) -> Just c
                           _ -> Nothing
-       return (Join j tvs (ps ++ [(bindAt unitV r,Owned,scanV (SReuse MaybeEmpty n (describe d))) | ((r,n),d) <- zip rs (ds ++ repeat [])]) body entry')
+       return (Join j tvs (ps ++ [(scanBind r,Owned,scanV (SReuse MaybeEmpty n (describe d))) | ((r,n),d) <- zip rs (ds ++ repeat [])]) body entry')
 
 -- `drop x; e` as `let r = reuse x in drop x.contents; e` (reading the contents first)
 reuseDrop :: Path -> Path -> VExpr -> R VExpr

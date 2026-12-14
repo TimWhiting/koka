@@ -54,7 +54,9 @@ import Data.Functor.Identity( Identity(..) )
 import Control.Monad( unless, when )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( Visit(..), descendA, descendAll, descendE, descendV, destructAOf, destructVOf, dsAlts, dsScrut, canonical, globalsE, within, keep )
+import Lidar.Types( fipAlloc, isFipTop, fipSubsumes, fipOf )
+import Lidar.Traversal( Visit(..), descendA, descendAll, descendE, descendV, destructAOf, destructVOf, dsAlts, dsScrut
+                      , canonical, globalsE, within, keep, bindTys, nameHole )
 import Lidar.Pretty( ppr )
 import Lidar.Passes.Common( recGroups, trivialTy )
 import Lidar.Env( Env(..), envOf, M, ask, asks, gets, liftE, local, modify, runM, state )

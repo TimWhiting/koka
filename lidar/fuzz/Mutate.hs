@@ -25,7 +25,7 @@ module Mutate( mutate ) where
 import qualified Data.Map as M
 import Test.QuickCheck hiding ( Fun )
 import Lidar
-import Lidar.Traversal( Visit(..), descendE, descendA, bindersE, descendS, descendR )
+import Lidar.Traversal( Visit(..), descendE, descendA, bindersE, descendS, descendR, paramPaths )
 import Shrink( contexts, splits )
 
 -- Apply 1–3 mutations, and name their kinds.

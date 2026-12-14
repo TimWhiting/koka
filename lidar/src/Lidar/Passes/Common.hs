@@ -20,7 +20,8 @@ import Data.Maybe( listToMaybe, fromMaybe )
 import Control.Monad( foldM, guard )
 import Control.Monad.State( runState, state )
 import Lidar.Syntax
-import Lidar.Types( scanPart, Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents, withToken, unToken )
+import Lidar.Types( scanPart, Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents, withToken
+                  , unToken, viewOrNull )
 import Lidar.Traversal
 import Lidar.Env( Env(..), M, dataBody, ask, local )
 import Lidar.Query( Gamma, bindAll, bindParams, sortedTy, inferVar, inferV, globType, altTypes, lamGamma, tokenTy, uniqueGamma, destructGamma, copyCreditGamma, reuseBoxGamma, allocCreditGamma, lockGamma )
@@ -214,7 +215,7 @@ dropValue trivial fresh scope x t e
                 alts <- mapM dropAlt (zip [0..] ts)
                 -- A continuation can bind roots. Keep it outside the case,
                 -- rather than copying its binders into every alternative.
-                return (Let (bindAt unitV u) unitV (reuseChildren scope (CaseV (SV (SVar x)) alts)) e)
+                return (Let (scanBind u) (VType (SProd []) (RProd [])) (reuseChildren scope (CaseV (SV (SVar x)) alts)) e)
         SExists tvs s'
           -> do let y = child x SPack
                 u <- fresh
@@ -224,13 +225,13 @@ dropValue trivial fresh scope x t e
                     bs = take (length tvs) (filter (`S.notMember` used) [0..])
                     s'' = inst tvs (map AVar bs) s'
                 body <- dropValue trivial fresh (bindPack y bs scope) y (S s'') (Ret UnitV)
-                return (Let (bindAt unitV u) unitV (reuseChildren scope (Unpack (SVar x) bs y body)) e)
+                return (Let (scanBind u) (VType (SProd []) (RProd [])) (reuseChildren scope (Unpack (SVar x) bs y body)) e)
         -- the null is not dropped: it may have a garbage tag
         SOrNull s'
           -> do let y = child x SSome
                 u <- fresh
                 body <- dropValue trivial fresh (bindScope [y] scope) y (S s') (Ret UnitV)
-                return (Let (bindAt unitV u) unitV (reuseChildren scope (IsNull (SVar x) (Ret UnitV) (y,body))) e)
+                return (Let (scanBind u) (VType (SProd []) (RProd [])) (reuseChildren scope (IsNull (SVar x) (Ret UnitV) (y,body))) e)
         SReuse _ _ _ -> return (Free x e)
         SContext _ _ _ -> return (Drop x e)
         -- a cell is linear and never dropped, which `Check` rejects
@@ -717,7 +718,7 @@ subGammas env g expr
       JoinRec _ ds _ -> return ([bindParams (joinParams d) g | d <- ds] ++ [g])
       Dup{} -> return [g]
       IfUnique x _ _ -> return [uniqueGamma g x, g]
-      IfFull r _ _ -> do t <- inferV env g (scanVar r)
+      IfFull r _ _ -> do t <- inferV env g (VVal (SVar r) RUnit)
                          case t of
                            VType (SReuse _ n p) (RProd []) -> return [M.insert r (S (SReuse Full n p)) g, M.delete r g]
                            _ -> Left ("test of a non-credit: " ++ ppr t)

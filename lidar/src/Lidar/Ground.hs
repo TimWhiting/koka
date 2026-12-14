@@ -32,7 +32,7 @@ import qualified Data.Set as S
 import Data.Maybe( mapMaybe )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( fvA )
+import Lidar.Traversal( fvA, bindPaths, bindAt )
 import Lidar.Types( inst )
 
 -- | The body of a ground value: its bindings, in order, and its result. The values of the

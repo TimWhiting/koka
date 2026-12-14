@@ -18,8 +18,10 @@ import Data.Monoid( All(..) )
 import Data.Functor.Identity( Identity(..) )
 import Lidar.Name
 import Lidar.Syntax
+import Lidar.Types( varType )
 import Lidar.Passes.Common( defGamma, descendTyped, lamsTyped, NameSupply, freshFor, freshNameFrom, perBody, renameE )
-import Lidar.Traversal( Visit(..), bindersE, descendE, fvA, fvE, fvV, hasRegion, keep )
+import Lidar.Traversal( Visit(..), bindersE, descendE, fvA, fvE, fvV, hasRegion, keep, root, bindPaths, bindAt, valAt
+                      , paramPaths )
 import Lidar.Env( Env, envOf, M, evalM, liftE, state )
 import Lidar.Query( Gamma, bindParams, inferVar, tokenTy )
 

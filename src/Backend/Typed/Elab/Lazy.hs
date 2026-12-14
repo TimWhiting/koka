@@ -22,7 +22,7 @@ import Type.Type( lazyName, conInfoName )
 import Lidar.Syntax
 import Backend.Typed.LidarName( toLidar )
 import Lidar.Env( Env(..), LazyInfo(..), reuseSize, lazySides )
-import Lidar.Traversal( descendAll, fvE )
+import Lidar.Traversal( descendAll, fvE, bindPaths, bindVar )
 import Backend.Typed.Elab.TypeInfo( conFieldTypes, lazyIndirectIndex )
 import Backend.Typed.Elab.Monad( E, fresh )
 

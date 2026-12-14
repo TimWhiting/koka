@@ -28,7 +28,8 @@ import Test.QuickCheck
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Layout( layout, checkLayout )
-import Lidar.Types( Sort(..), alphaEq, orNull, partType, prodFields )
+import Lidar.Types( Sort(..), alphaEq, orNull, partType, prodFields, rawV, viewProd, sortedProd, sortedSum, existsV
+                  , allRaws, tagCon, posField )
 import Lidar.Build( mixedSum )
 import Lidar.Env( Env(..), dataBody )
 import Gen.Names
@@ -115,7 +116,7 @@ sumOfAlts ts = maybe (mixedSum [(c,s,r) | (c,t) <- ts, let (s,r) = partType Scan
 -- An unboxed type with a valid layout; `?` only at the top if `nullable`.
 genVType :: TyScope -> Bool -> Int -> Gen VType
 genVType sc nullable d
-  = do t <- (`suchThat` validLayout) $ frequency ([ (4, rawV . RRaw <$> genRaw), (5, scanV . SPtr <$> genAType sc d), (1, return unitV) ]
+  = do t <- (`suchThat` validLayout) $ frequency ([ (4, rawV . RRaw <$> genRaw), (5, scanV . SPtr <$> genAType sc d), (1, return (VType (SProd []) (RProd []))) ]
                        ++ [ (2, genProd) | d > 0 ]
                        ++ [ (2, genSum) | d > 0 ]
                        ++ [ (1, genExists) | d > 0 ]
@@ -128,7 +129,7 @@ genVType sc nullable d
                  fs <- labels n posField Field
                  return (productOf (zip fs ts))
     genSum = do n <- choose (1,3)
-                ts <- replicateM n (frequency [(2, return unitV), (3, genVType sc False (d-1))])
+                ts <- replicateM n (frequency [(2, return (VType (SProd []) (RProd []))), (3, genVType sc False (d-1))])
                 cs <- labels n tagCon Con
                 return (sumOfAlts (zip cs ts))
     genExists = do let b = 1000 + d
@@ -210,7 +211,7 @@ genRefType sc n k cnames
                                     sc' = if exists then sc{ tsVars = b : tsVars sc } else sc
                                 ts <- replicateM nf (genVType sc' False 2)
                                 let contents = case (fs,ts) of
-                                                 ([],[]) -> unitV
+                                                 ([],[]) -> VType (SProd []) (RProd [])
                                                  ([_],[t]) -> t
                                                  _ -> productOf (zip fs ts)
                                 return (ABox (if exists then existsV [b] contents else contents), fs)) ]
@@ -236,7 +237,7 @@ genValueType sc n cnames
                                               fs <- map (Field . newName) <$> distinctStems nf labelStems
                                               ts <- replicateM nf (genVType sc False 1)
                                               let t = case ts of
-                                                        [] -> unitV
+                                                        [] -> VType (SProd []) (RProd [])
                                                         [t1] -> t1
                                                         _ -> productOf (zip fs ts)
                                               return (t, ConLabel (newQualified (nameModule n) c) fs (map (const Nothing) fs))

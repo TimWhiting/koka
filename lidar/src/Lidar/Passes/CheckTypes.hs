@@ -16,8 +16,8 @@ import qualified Data.Set as S
 import Data.Functor.Const( Const(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( Visit(..), descendA, descendB, descendE, descendV, fvA, pathOf, scrutVar )
-import Lidar.Types( Types(..), Sort(..), sortOf )
+import Lidar.Traversal( Visit(..), descendA, descendB, descendE, descendV, fvA, pathOf, scrutVar, paramPaths )
+import Lidar.Types( Types(..), Sort(..), sortOf, rawV )
 import Lidar.Pretty( ppr )
 import Lidar.Env( Env, envOf )
 import Lidar.Query( bindParams, checkE, signature, noJoins )
@@ -34,7 +34,7 @@ checkParts :: Program -> [String]
 checkParts prog = S.toList (S.fromList (concatMap check (concatMap subtypes (programTypes prog))))
   where
     check t@(VType s r)
-      = ["raw part without raw leaves: " ++ ppr t | r /= unitR, rawV r /= VType unitS r]
+      = ["raw part without raw leaves: " ++ ppr t | r /= RProd [], rawV r /= VType (SProd []) r]
      ++ ["scan sum of units: " ++ ppr t | SSum ts <- [s], all ((== Unit) . sortOf . scanV . snd) ts]
 
 -- a type and the types in it, also under pointers and in function types

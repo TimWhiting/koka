@@ -56,7 +56,8 @@ import Data.Monoid( Any(..), All(..) )
 import Control.Monad.State
 import Lidar.Syntax
 import Lidar.Types( collapse )
-import Lidar.Traversal( Visit(..), child, descendA, descendAll, descendE, descendV, fvE, fvV )
+import Lidar.Traversal( Visit(..), child, descendA, descendAll, descendE, descendV, fvE, fvV, bindPaths, bindVal
+                      , contentsOf )
 import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, substJump )
 
 type C a = State NameSupply a
@@ -74,7 +75,7 @@ fillE expr
         -> do c <- state (freshPathFrom "fc")
               let (t,fill) = filled z (bindScan r) n p e c
                   ps' = [if k == i then (r,m,t) else b | (k,b) <- zip [0..] ps]
-                  s' = substJump j (\ts vs -> Jump j ts [if k == i then scanVar c else v | (k,v) <- zip [0..] vs]) s
+                  s' = substJump j (\ts vs -> Jump j ts [if k == i then VVal (SVar c) RUnit else v | (k,v) <- zip [0..] vs]) s
               Join j tvs ps' <$> fillE e <*> (IfUnique z <$> fillE u <*> (fill <$> fillE s'))
       -- the definition of `reuse` (`reuseDef`)
       Let r (VType (SReuse MaybeEmpty n p) (RProd [])) (IfUnique z u (Dup 1 y (Drop z' (Ret VNoReuse{})))) e
@@ -82,7 +83,7 @@ fillE expr
         -> do c <- state (freshPathFrom "fc")
               u' <- fillE u
               let (t,fill) = filled z (bindScan r) n p e c
-              Let r t (IfUnique z u' (fill (Dup 1 y (Drop z (Ret (scanVar c)))))) <$> fillE e
+              Let r t (IfUnique z u' (fill (Dup 1 y (Drop z (Ret (VVal (SVar c) RUnit)))))) <$> fillE e
       _ -> descendAll (\_ -> fillE) expr
 
 -- the description of a credit for the block of `z`

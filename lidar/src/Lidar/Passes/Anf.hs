@@ -36,7 +36,7 @@ import Data.Maybe( fromMaybe )
 import Data.Monoid( Sum(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( bindersE, descendAll, descendE, fvE, subexprs, keep )
+import Lidar.Traversal( bindersE, descendAll, descendE, fvE, subexprs, keep, root, bindAt, bindVal )
 import Lidar.Passes.Common( NameSupply, freshFor, freshNameFrom, perBody )
 import Lidar.Env( M, evalM, state )
 

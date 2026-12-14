@@ -39,7 +39,7 @@ import qualified Data.Map as M
 import Lidar.Syntax
 import Lidar.Types( scanPart )
 import Lidar.Build( compose )
-import Lidar.Traversal( child, fieldsAt, scrutVar, stepsFrom, subexprs, within )
+import Lidar.Traversal( child, fieldsAt, scrutVar, stepsFrom, subexprs, within, scanBind, bindTys )
 import Lidar.Passes.Common( trivialTy, defGamma, typedChildren, NameSupply, freshFor, freshNameFrom, perBody, projectAll, scopeOf )
 import Lidar.Env( Env, envOf, boxContents, M, ask, evalM, liftE, local, state )
 import Lidar.Query( Gamma, bindAll, inferAVar, reuseCredit, reuseBoxGamma, reuseDef )
@@ -102,7 +102,7 @@ reuseBox t r = reads False []
           Unfold x _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
           Drop y e | Just f <- fieldOf y -> reads plain (ds ++ [(Drop y,f)]) e
           -- a dropped sum
-          Let u (VType (SProd []) (RProd [])) e1 e | Just f <- scrutVar e1 >>= fieldOf -> bind (bindTys u unitV) (reads plain (ds ++ [(Let u unitV e1,f)]) e)
+          Let u t@(VType (SProd []) (RProd [])) e1 e | Just f <- scrutVar e1 >>= fieldOf -> bind (bindTys u t) (reads plain (ds ++ [(Let u t e1,f)]) e)
           _ -> expand plain ds expr
     expand plain ds e
       = do (env,g) <- ask
@@ -117,7 +117,7 @@ reuseBox t r = reads False []
            else do j <- state (freshNameFrom "dsj")
                    let (ps,give,giveNone)
                          | plain = ([],Free (child t SCredit) (Jump j [] []),Jump j [] [])
-                         | otherwise = ([(scanBind r,Owned,t')],Jump j [] [scanVar (child t SCredit)],Jump j [] [VNoReuse n desc])
+                         | otherwise = ([(scanBind r,Owned,t')],Jump j [] [VVal (SVar (child t SCredit)) RUnit],Jump j [] [VNoReuse n desc])
                    return (Join j [] ps body (IfUnique t (Destruct t (dropped give)) (passed (Drop t giveNone))))
 
 -- Duplicate `v : t` except for its fields `xs`, which the unique branch drops.

@@ -20,7 +20,10 @@ import Control.Monad( zipWithM_, unless, when, forM_ )
 import Lidar.Name
 import Prettyprinter( Pretty )
 import Lidar.Syntax
-import Lidar.Traversal( bindersE, boxTag, child, destructAOf, destructVOf, dsAlts, dsScrut, fvA, fvE, fvV, holes, joinCaptures, joinRecCaptures, within )
+import Lidar.Build( isSmallInt, constPrim )
+import Lidar.Traversal( bindersE, boxTag, child, destructAOf, destructVOf, dsAlts, dsScrut, fvA, fvE, fvV, holes
+                      , joinCaptures, joinRecCaptures, within, isSplitStep, root, bindAt, bindTys, paramTys, bindVal
+                      , contentsOf, paramPaths, nameHole )
 import Lidar.Types
 import Lidar.Pretty( ppr )
 import Lidar.Env( Env(..), Q, funSig, dataBody, lazySides, openFields, boxContents, reuseSize, noHeapCredit )
@@ -63,7 +66,7 @@ bindParams ps = bindAll (paramTys ps)
 -- the type of a value of one sort as that of a variable (the inverse of `varType`)
 sortedTy :: VType -> Q Ty
 sortedTy t@(VType s r)
-  | r == unitR = return (S s)
+  | RProd [] <- r = return (S s)
   | rawOnly t = return (R r)
   | otherwise = Left ("a pair where a value of one sort is expected: " ++ ppr t)
 
@@ -164,7 +167,7 @@ inferExpr env g js expr
                        A _ -> return ()
                        _ -> Left ("drop of an unboxed value: " ++ ppr t)
                      inferE env g js e
-      Free r e -> do t <- inferV env g (scanVar r)
+      Free r e -> do t <- inferV env g (VVal (SVar r) RUnit)
                      case t of
                        VType (SReuse _ _ _) (RProd []) -> inferE env g js e
                        _ -> Left ("free of a non-credit: " ++ ppr t)
@@ -177,7 +180,7 @@ inferExpr env g js expr
                                _ -> () <$ (inferAVar g x >>= boxContents >>= reuseSize)
                              branches env [inferE env (uniqueGamma g x) js e1, inferE env g js e2]
       -- the credit is full in the first branch and empty in the second
-      IfFull r e1 e2 -> do t <- inferV env g (scanVar r)
+      IfFull r e1 e2 -> do t <- inferV env g (VVal (SVar r) RUnit)
                            case t of
                              VType (SReuse _ n p) (RProd []) -> branches env [inferE env (M.insert r (S (SReuse Full n p)) g) js e1, inferE env (M.delete r g) js e2]
                              _ -> Left ("test of a non-credit: " ++ ppr t)
@@ -440,7 +443,7 @@ reuseDef g t r e
        c <- reuseCredit g t
        case c of
          VType (SReuse _ n desc) (RProd []) -> do let shared = Dup 1 (child t SScan) (Drop t (Ret (VNoReuse n desc)))
-                                                  return (Let (bindAt c r) c (IfUnique t (Destruct t (Ret (scanVar (child t SCredit)))) shared) e)
+                                                  return (Let (bindAt c r) c (IfUnique t (Destruct t (Ret (VVal (SVar (child t SCredit)) RUnit))) shared) e)
          _ -> Left ("reuse of a box without a block: " ++ show t)
 
 -- The context of the body of `[alloc-credit]`: the binder is a credit with the tag of `z` and unknown
@@ -668,7 +671,7 @@ inferA env g val
                        signature [t | (_,_,t) <- ps] r
                        checkE env (lamGamma ps e g) noJoins e r
                        return (AFun [(m,t) | (_,m,t) <- ps] r)
-      BoxAt r v -> do tr <- inferV env g (scanVar r)
+      BoxAt r v -> do tr <- inferV env g (VVal (SVar r) RUnit)
                       checkVType tr
                       tv <- inferV env g v
                       noHeapCredit tv
@@ -697,7 +700,7 @@ inferR env g val =
       case t of
         R r -> return r
         _ -> Left ("expected raw variable " ++ show x ++ ", got " ++ ppr t)
-    RUnit -> return unitR
+    RUnit -> return (RProd [])
     RLit l -> checkLit l >> return (rawPart (litType l))
     RInj i t v -> case t of
       RSum ts | 0 <= i, i < length ts -> checkV env g (rawVal v) (rawV (snd (ts !! i))) >> return t
@@ -713,7 +716,7 @@ inferS env g val =
       case t of
         S s -> return s
         _ -> Left ("expected scan variable " ++ show x ++ ", got " ++ ppr t)
-    SUnit -> return unitS
+    SUnit -> return (SProd [])
     SLit (LitSmallInt n)
       | isSmallInt n -> return (SPtr (APrim PInt))
       | otherwise -> Left ("out of range small integer " ++ show n)

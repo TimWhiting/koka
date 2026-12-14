@@ -29,8 +29,10 @@ import Data.Functor.Const( Const(..) )
 import Data.Monoid( Any(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Types( vtInt, scanPart, pairType, inst, forallA, orNull, withToken, atAny, traverseReuseContents )
-import Lidar.Traversal( Visit(..), Destructuring(..), descendV, destructAOf, destructVWith )
+import Lidar.Build( constPrim )
+import Lidar.Types( vtInt, scanPart, pairType, inst, forallA, orNull, withToken, atAny, traverseReuseContents, rawV
+                  , sortedProd, varType, posField )
+import Lidar.Traversal( Visit(..), Destructuring(..), descendV, destructAOf, destructVWith, bindTys, nameHole )
 import Lidar.Env( Env(..), envOf, funSig, dataBody, lazySides )
 import Lidar.Query( Gamma, litType, bindAll, bindParams, sortedTy, globType, altTypes, lamGamma, destructGamma, copyCreditGamma, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma )
 import Lidar.Parse( parsedRaw )
@@ -186,7 +188,7 @@ annAlts c expr mt alts w
 -- a value checked against the type that its position expects
 checkV :: Ctx -> VVal -> VType -> An VVal
 -- An injection of units can first acquire its raw sort from the expected type.
-checkV _ v (VType (SProd []) t) | t /= unitR, Just r <- parsedRaw v = rawVal <$> checkR r t
+checkV _ v (VType (SProd []) t) | t /= RProd [], Just r <- parsedRaw v = rawVal <$> checkR r t
 checkV c (VVal s r) (VType a b) = VVal <$> checkS c s a <*> checkR r b
 
 checkS :: Ctx -> SVal -> SType -> An SVal
@@ -236,7 +238,7 @@ synthR :: Ctx -> RVal -> Maybe VType
 synthR c val
   = case val of
       RVar x -> M.lookup x (ctxGamma c) >>= varType
-      RUnit -> Just unitV
+      RUnit -> Just (VType (SProd []) (RProd []))
       RLit l -> Just (litType l)
       RTuple vs -> do ts <- mapM (synthR c) vs
                       sortedProd (zip (map posField [0..]) ts)
@@ -246,7 +248,7 @@ synthS :: Ctx -> SVal -> Maybe (VType, An SVal)
 synthS c val
   = case val of
       SVar x -> M.lookup x (ctxGamma c) >>= varType >>= done
-      SUnit -> done unitV
+      SUnit -> done (VType (SProd []) (RProd []))
       SLit _ -> done vtInt
       Hole -> M.lookup nameHole (ctxGamma c) >>= varType >>= done
       NoReuse n p -> Just (scanV (SReuse MaybeEmpty n p), NoReuse n <$> traverse (annContents c) p)

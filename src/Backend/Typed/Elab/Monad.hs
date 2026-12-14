@@ -25,6 +25,7 @@ import Type.Type( Type )
 import Kind.Newtypes
 import Lidar.Build( K )
 import Lidar.Syntax
+import Lidar.Traversal( root, bindAt, valAt )
 import Backend.Typed.LidarName( toLidar )
 import Lidar.Types( withToken )
 import Backend.Typed.Elab.TypeInfo
