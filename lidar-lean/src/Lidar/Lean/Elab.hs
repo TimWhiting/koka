@@ -39,7 +39,7 @@ import Control.Monad( zipWithM, mfilter )
 import Data.Char( isAlphaNum, isDigit )
 import Data.List( sortOn )
 import Lidar
-import Lidar.Build( K, compose, prodVal, packPayload )
+import Lidar.Build( K, compose, prodVal, bindToken, retToken, packPayload )
 import Lidar.Env( M, evalM, asks, local, get, put )
 import Lidar.Types( Types(alphaEq), prodV, Sort(..), partFields, vtInt, vtString, withToken, unToken, tokenParam )
 import Lidar.Layout( isEnum )
@@ -259,9 +259,10 @@ elabCode res code
                     (Just _, D.Return y) | y == x, alphaEq te res -> return (kv e)
                     (Just te0, _) ->
                       do p <- fresh "p"
-                         let field i = child p (SField i (posField i))
-                         body <- bindValue x n tx (Ret (Var (field 0))) te0 (tokenIn (Just (field 1)) (elabCode res k))
-                         return (kv (Let p te e (Proj (Var p) 0 (field 0) (Proj (Var p) 1 (field 1) body))))
+                         y <- fresh "value"
+                         world <- fresh "k"
+                         body <- bindValue x n tx (Ret (Var y)) te0 (tokenIn (Just world) (elabCode res k))
+                         return (kv (Let p te e (bindToken te0 p y world body)))
                     (Nothing, _) -> kv <$> bindValue x n tx e te (elabCode res k)
       D.Fun f k ->
         do (kl,lam) <- elabLam f
@@ -289,8 +290,9 @@ elabCode res code
       D.Return x -> case unToken res of
                       Just r0 -> do (k,v) <- localVal x r0
                                     tvs <- tokenArgs
-                                    if null tvs then fail "a result of an action without a token"
-                                      else return (k (Ret (Tuple (v : tvs))))
+                                    case tvs of
+                                      [world] -> k <$> retToken fresh r0 v world
+                                      _ -> fail "a result of an action without a token"
                       Nothing -> do (k,v) <- localVal x res
                                     return (k (Ret v))
       D.Unreach _ -> return (Unreachable Nothing res)
@@ -497,9 +499,11 @@ resultAny r e
   = case unToken r of
       Just r0 | alphaEq r0 anyT -> return e
       Just r0 -> do p <- fresh "p"
-                    let field i = child p (SField i (posField i))
-                    (kr,w) <- coerce r0 anyT (Var (field 0))
-                    return (Let p r e (Proj (Var p) 0 (field 0) (Proj (Var p) 1 (field 1) (kr (Ret (Tuple [w, Var (field 1)]))))))
+                    y <- fresh "value"
+                    world <- fresh "k"
+                    (kr,w) <- coerce r0 anyT (Var y)
+                    ret <- retToken fresh anyT w (Var world)
+                    return (Let p r e (bindToken r0 p y world (kr ret)))
       Nothing | alphaEq r anyT -> return e
       Nothing -> do y <- fresh "r"
                     (kr,w) <- coerce r anyT (Var y)
