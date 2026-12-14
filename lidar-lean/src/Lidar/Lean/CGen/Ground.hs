@@ -164,6 +164,7 @@ genVal val
       Lit (LitChar c) -> return (leavesOnly [GScalar (toInteger (ord c))])
       Inj i t UnitV | Right [_] <- leanLeaves t -> return (leavesOnly [GScalar (toInteger i)])
       Inj{} -> fail "a static value sum with payloads"
+      Pair s r -> genVal (Tuple [s,r])
       Tuple vs -> leavesOnly . concatMap valLeaves <$> mapM genVal vs
       Ptr _ (Constant (ConstString s)) -> do o <- stringObject s
                                              return (Val [GObj o] (Just s) Nothing)

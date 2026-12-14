@@ -328,6 +328,7 @@ genV cx val
                               es <- genV cx v
                               return (("((" ++ cType (LScalar (sumTag l)) ++ ")" ++ show i ++ ")") : injLeaves l i es)
       Inj _ t _ -> fail ("an injection into " ++ show t)
+      Pair s r -> (++) <$> genV cx s <*> genV cx r
       Tuple vs -> concat <$> mapM (genV cx) vs
       Ptr _ a -> (:[]) <$> genA cx 0 a
       Hole -> fail "a constructor context"
