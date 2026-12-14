@@ -17,7 +17,7 @@ import Common.Syntax( BuildType(..) )
 import Kind.Newtypes( Newtypes )
 import qualified Core.Core as C
 import Backend.Typed.Typed( typedFromCore )
-import Backend.Typed.Elab.Types( sourcePayload )
+import Backend.Typed.Elab.Types( sourceFields )
 import Backend.Typed.Elab.Foreign( foreignOf )
 import Lidar.Pretty( ppr )
 import Common.Name( Name )
@@ -43,7 +43,7 @@ typedCFromCore buildType sourceDir enableReuse enableClosed checkAll newtypes im
       | otherwise         = Right (hdr,csrc)
     (hdr,csrc,errs) = cgenModule cenv tprog
 
-    cenv    = CEnv (toLidar modName) (map (toLidar . C.coreProgName) imports) assumeUnreachable (sourcePayload newtypes)
+    cenv    = CEnv (toLidar modName) (map (toLidar . C.coreProgName) imports) assumeUnreachable (sourceFields newtypes)
 
     -- Release builds (`-O1` and up without `--debug`) assume that `unreachable` is not
     -- reached; the other builds keep the abort of Koka's `impossible`.

@@ -81,7 +81,7 @@ dataBody env t
 pointerShape :: Env -> Ty -> Maybe AType
 pointerShape env t
   = case t of
-      V (VPtr a) -> shape S.empty a
+      V (VScan (SPtr a)) -> shape S.empty a
       A a -> shape S.empty a
       _ -> Nothing
   where

@@ -197,7 +197,7 @@ genBinderType :: Ctx -> VType -> G VType
 genBinderType ctx t
   = g (frequency ([ (4, genVType (scope ctx) True 1), (1, return t) ]
                   ++ [ (3, elements vs) | let vs = [v | Bound _ (V v) _ <- cVars ctx], not (null vs) ]
-                  ++ [ (1, uncurry (VCtx MaybeEmpty) <$> elements cs) | let cs = geCtxs (cEnv ctx), not (null cs) ]))
+                  ++ [ (1, (\(a,b) -> VScan (SContext MaybeEmpty a b)) <$> elements cs) | let cs = geCtxs (cEnv ctx), not (null cs) ]))
 
 genLet :: Ctx -> Int -> Int -> VType -> G (Maybe VExpr)
 genLet ctx n1 n2 t
@@ -209,7 +209,7 @@ genLet ctx n1 n2 t
 
 isCtx :: VType -> Bool
 isCtx t = case t of
-            VCtx{} -> True
+            VScan SContext{} -> True
             _ -> False
 
 -- a let binder, unique if its expression has a unique result
@@ -274,9 +274,9 @@ genJoin ctx n1 n2 t
 genGen :: Ctx -> Int -> VType -> G (Maybe VExpr)
 genGen ctx n t
   = case t of
-      VPtr (AForall tvs a) -> do tvs' <- mapM (const freshTVar) tvs
-                                 let a' = inst tvs (map AVar tvs') a
-                                 Just . Gen tvs' <$> genE (nested ctx){ cTVars = tvs' ++ cTVars ctx } n (VPtr a')
+      VScan (SPtr (AForall tvs a)) -> do tvs' <- mapM (const freshTVar) tvs
+                                         let a' = inst tvs (map AVar tvs') a
+                                         Just . Gen tvs' <$> genE (nested ctx){ cTVars = tvs' ++ cTVars ctx } n (VScan (SPtr a'))
       _ -> return Nothing
 
 -- Operations on the contexts in scope: plugging the hole of a unique one (whose result is
@@ -288,15 +288,15 @@ genCtxOp ctx n t
   where
     types = geTypes (cEnv ctx)
     plug = takeUnique ctx isCtx >>= \mx -> case mx of
-             Just (x, VCtx _ a b) -> do mv <- genVal ctx (argFuel n) (VPtr b)
-                                        traverse (bindResult ctx n t False (VPtr a) . Plug (Var x)) mv
+             Just (x, VScan (SContext _ a b)) -> do mv <- genVal ctx (argFuel n) (VScan (SPtr b))
+                                                    traverse (bindResult ctx n t False (VScan (SPtr a)) . Plug (Var x)) mv
              _ -> return Nothing
     append = takeUnique ctx isCtx >>= \mx -> case mx of
-               Just (x, VCtx _ a b) -> do c <- g (elements (b : holeTypes types 3 b))
-                                          md <- genValAt Unique ctx (argFuel n) (VCtx MaybeEmpty b c)
-                                          traverse (bindResult ctx n t True (VCtx MaybeEmpty a c) . Append (Var x)) md
+               Just (x, VScan (SContext _ a b)) -> do c <- g (elements (b : holeTypes types 3 b))
+                                                      md <- genValAt Unique ctx (argFuel n) (VScan (SContext MaybeEmpty b c))
+                                                      traverse (bindResult ctx n t True (VScan (SContext MaybeEmpty a c)) . Append (Var x)) md
                _ -> return Nothing
-    copy = case [(x,u) | Bound x (V u@VCtx{}) _ <- cVars ctx] of
+    copy = case [(x,u) | Bound x (V u@(VScan SContext{})) _ <- cVars ctx] of
              [] -> return Nothing
              xs -> do (x,u) <- g (elements xs)
                       Just <$> bindResult ctx n t True u (CtxCopy (Var x))
@@ -377,30 +377,34 @@ binder z s = maybe freshRoot (const (freshStep s)) z
 destructV :: Ctx -> Int -> VType -> Maybe Path -> VVal -> VType -> G (Maybe VExpr)
 destructV ctx n t z v u
   = case u of
-      VProd fs -> do i <- g (choose (0, length fs - 1))
-                     let (f,ti) = fs !! i
-                     x <- binder z (SField i f)
-                     Just . Proj v i x <$> genE (bind x (V ti) ctx) n t
-      VSum ts -> do alts <- forM (zip [0..] ts) $ \(i,(c,ti)) ->
-                              do x <- binder z (SInjV i c)
-                                 e <- genE (bind x (V ti) ctx) (share (length ts)) t
-                                 return (i,x,e)
-                    Just . CaseV v <$> g (shuffle alts)
-      VPtr a -> do rare <- g (frequency [(1, return True), (5, return False)])
-                   tryOptions [ (if usable a then 4 else 0, deref a)
-                              , (if a == AAny || rare then 1 else 0, cast) ]
-      VRaw r -> do k <- g (choose (0,3))
-                   ls <- g (sortOn show . dedup <$> replicateM k (genLit r))
-                   alts <- forM [l | Just l <- ls] $ \l -> (,) l <$> genE ctx (share (k+1)) t
-                   Just . CaseLit v alts <$> genE ctx (share (k+1)) t
-      VExists bs b -> do tvs <- mapM (const freshTVar) bs
-                         x <- freshRoot
-                         let b' = inst bs (map AVar tvs) b
-                         Just . Unpack v tvs x <$> genE (bind x (V b') ctx){ cTVars = tvs ++ cTVars ctx } n t
-      VOrNull b -> do x <- freshRoot
-                      e1 <- genE ctx (share 2) t
-                      e2 <- genE (bind x (V b) ctx) (share 2) t
-                      return (Just (IsNull v e1 (x,e2)))
+      _ | Just fs <- viewProd u
+        -> do i <- g (choose (0, length fs - 1))
+              let (f,ti) = fs !! i
+              x <- binder z (SField i f)
+              Just . Proj v i x <$> genE (bind x (V ti) ctx) n t
+      _ | Just ts <- viewSum u
+        -> do alts <- forM (zip [0..] ts) $ \(i,(c,ti)) ->
+                        do x <- binder z (SInjV i c)
+                           e <- genE (bind x (V ti) ctx) (share (length ts)) t
+                           return (i,x,e)
+              Just . CaseV v <$> g (shuffle alts)
+      VScan (SPtr a) -> do rare <- g (frequency [(1, return True), (5, return False)])
+                           tryOptions [ (if usable a then 4 else 0, deref a)
+                                      , (if a == AAny || rare then 1 else 0, cast) ]
+      VRaw (RRaw r) -> do k <- g (choose (0,3))
+                          ls <- g (sortOn show . dedup <$> replicateM k (genLit r))
+                          alts <- forM [l | Just l <- ls] $ \l -> (,) l <$> genE ctx (share (k+1)) t
+                          Just . CaseLit v alts <$> genE ctx (share (k+1)) t
+      _ | Just (bs,b) <- viewExists u
+        -> do tvs <- mapM (const freshTVar) bs
+              x <- freshRoot
+              let b' = inst bs (map AVar tvs) b
+              Just . Unpack v tvs x <$> genE (bind x (V b') ctx){ cTVars = tvs ++ cTVars ctx } n t
+      _ | Just b <- viewOrNull u
+        -> do x <- freshRoot
+              e1 <- genE ctx (share 2) t
+              e2 <- genE (bind x (V b) ctx) (share 2) t
+              return (Just (IsNull v e1 (x,e2)))
       _ -> return Nothing
   where
     deref a = do x <- freshRoot
@@ -408,7 +412,7 @@ destructV ctx n t z v u
     -- unchecked: any pointer type
     cast = do b <- g (genAType (scope ctx) 1)
               x <- freshRoot
-              Just . LetCast v b x <$> genE (bind x (V (VPtr b)) ctx) n t
+              Just . LetCast v b x <$> genE (bind x (V (VScan (SPtr b))) ctx) n t
     -- a boxed operand that a destructuring or an application can use
     usable a = case a of
                  ABox _ -> True
@@ -428,7 +432,7 @@ destructA ctx n t z ls a
       ABox u -> do x <- freshRoot
                    Just . Unbox z x <$> genE (bind x (V u) ctx) n t
       AScalar r -> do x <- freshRoot
-                      Just . Unscalar z x <$> genE (bind x (V (VRaw r)) ctx) n t
+                      Just . Unscalar z x <$> genE (bind x (V (VRaw (RRaw r))) ctx) n t
       ACon tn _ | Right b <- dataBody (lidarEnv (cEnv ctx)) a
         -> do x <- freshRoot
               let labels = tdefLabels <$> M.lookup tn (geTypes (cEnv ctx))
@@ -505,21 +509,22 @@ genValAt m ctx n t
     deeper = n > 0
     structural
       = case t of
-          VUnit -> [(1, return (Just UnitV))]
-          VRaw r -> [(1, fmap Lit <$> g (genLit r))]
-          VPtr (APrim PInt) -> [(1, Just . Lit . LitSmallInt <$> g (choose (-(2^(29::Int)), 2^(29::Int) - 1)))]
+          VScan (SProd []) -> [(1, return (Just UnitV))]
+          VRaw (RRaw r) -> [(1, fmap Lit <$> g (genLit r))]
+          VScan (SPtr (APrim PInt)) -> [(1, Just . Lit . LitSmallInt <$> g (choose (-(2^(29::Int)), 2^(29::Int) - 1)))]
                                ++ [(1, Just . intLit <$> g (elements [2^(29::Int), -(2^(29::Int)) - 1, 2^(100::Int)])) | not unique]
-          VPtr (APrim PString) -> [(1, Just . stringLit <$> g genString) | not unique]
-          VPtr AAny -> [(2, do a <- g (genAType (scope ctx) 1)
-                               mv <- genValAt m ctx n (VPtr a)
-                               return (Up <$> mfilter typed mv))]
-          VPtr a -> [(2, fmap (\v -> Ptr (annot a v) v) <$> genAVal ctx (n-1) a) | not unique, deeper || cheap a]
-          VSum ts -> [(1, tryOptions [(1, fmap (Inj i t) <$> genValAt m ctx (n-1) ti) | (i,(_,ti)) <- zip [0..] ts]) | deeper]
-          VProd fs -> [(1, fmap Tuple <$> allJust [genValAt m ctx (n-1) ti | (_,ti) <- fs]) | deeper]
-          VExists bs b -> [(1, do tys <- g (replicateM (length bs) (genAType (scope ctx) 1))
-                                  fmap (Pack t tys) <$> genValAt m ctx (n-1) (inst bs tys b)) | deeper]
-          VOrNull b -> [(1, return (Just (Null b))), (2, fmap Some <$> genValAt m ctx n b)]
-          VCtx f a b -> [(2, genContext ctx n f a b)]
+          VScan (SPtr (APrim PString)) -> [(1, Just . stringLit <$> g genString) | not unique]
+          VScan (SPtr AAny) -> [(2, do a <- g (genAType (scope ctx) 1)
+                                       mv <- genValAt m ctx n (VScan (SPtr a))
+                                       return (Up <$> mfilter typed mv))]
+          VScan (SPtr a) -> [(2, fmap (\v -> Ptr (annot a v) v) <$> genAVal ctx (n-1) a) | not unique, deeper || cheap a]
+          VScan (SContext f a b) -> [(2, genContext ctx n f a b)]
+          _ | Just ts <- viewSum t -> [(1, tryOptions [(1, fmap (Inj i t) <$> genValAt m ctx (n-1) ti) | (i,(_,ti)) <- zip [0..] ts]) | deeper]
+            | Just fs <- viewProd t -> [(1, fmap (prodValue t) <$> allJust [genValAt m ctx (n-1) ti | (_,ti) <- fs]) | deeper]
+            | Just (bs,b) <- viewExists t -> [(1, do tys <- g (replicateM (length bs) (genAType (scope ctx) 1))
+                                                     fmap (Pack t tys) <$> genValAt m ctx (n-1) (inst bs tys b)) | deeper]
+            | Just b <- viewOrNull t -> [(1, return (Just (Null b))), (2, fmap Some <$> genValAt m ctx n b)]
+            | VPair (SOrNull s) r <- t -> [(1, return (Just (Null (VPair s r)))), (2, fmap Some <$> genValAt m ctx n (VPair s r))]
           _ -> []
     -- a function as its signature, an alpha-equivalent type (as `Annotate` gives it)
     annot a v = case v of
@@ -549,17 +554,17 @@ genContext ctx n f a b
           _ -> return Nothing
     field k v
       = case v of
-          VPtr a' -> tryOptions ([(3, return (Just Hole)) | alphaEq a' b] ++ [(1, path (k-1) a') | k > 0])
-          VProd fs -> do let here = [i | (i,(_,t)) <- zip [0..] fs, holed t]
-                         if null here then return Nothing else
-                           do i <- g (elements here)
-                              allJust [if j == i then field k t else genVal ctx (argFuel k) t | (j,(_,t)) <- zip [0 :: Int ..] fs]
-                                >>= return . fmap Tuple
+          VScan (SPtr a') -> tryOptions ([(3, return (Just Hole)) | alphaEq a' b] ++ [(1, path (k-1) a') | k > 0])
+          _ | Just fs <- viewProd v
+            -> do let here = [i | (i,(_,t)) <- zip [0..] fs, holed t]
+                  if null here then return Nothing else
+                    do i <- g (elements here)
+                       allJust [if j == i then field k t else genVal ctx (argFuel k) t | (j,(_,t)) <- zip [0 :: Int ..] fs]
+                         >>= return . fmap (prodValue v)
           _ -> return Nothing
     holed t = case t of
-                VPtr a' -> alphaEq a' b || has a'
-                VProd fs -> any (holed . snd) fs
-                _ -> False
+                VScan (SPtr a') -> alphaEq a' b || has a'
+                _ -> maybe False (any (holed . snd)) (viewProd t)
 
 -- a unique variable of a type, which is then used up
 useUnique :: Ctx -> VType -> G (Maybe VVal)
@@ -580,7 +585,7 @@ genAVal ctx n a
   = case a of
       AUnit -> return (Just UnitA)
       ABox u -> fmap Box <$> genVal ctx n u
-      AScalar r -> fmap Scalar <$> genVal ctx n (VRaw r)
+      AScalar r -> fmap Scalar <$> genVal ctx n (VRaw (RRaw r))
       ASum ts -> tryOptions [(1, fmap (InjA i a) <$> genAVal ctx (n-1) ti) | (i,ti) <- ts]
       ACon _ _ | Right b <- dataBody (lidarEnv (cEnv ctx)) a -> fmap (Fold a) <$> genAVal ctx n b
       ACon tn tys | cs@(_:_) <- openCons (cEnv ctx) tn
@@ -607,3 +612,10 @@ genAVal ctx n a
                       captured = S.intersection (S.fromList (map fst available)) (fvA closure)
                   modify (\st -> st{ gsConsumed = S.union captured (gsConsumed st) })
                   return (Just closure)
+
+-- the value of a product or a pair with the values of its fields
+prodValue :: VType -> [VVal] -> VVal
+prodValue t vs
+  = case (t,vs) of
+      (VPair{},[s,r]) -> Pair s r
+      _ -> Tuple vs

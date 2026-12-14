@@ -31,19 +31,28 @@ instance TypeMatch Ty where
   matchWith tvs sub (V a) (V b) = matchVWith tvs sub a b
   matchWith _ _ _ _ = Nothing
 
+-- Raw types have no type variables, so only the scan parts can bind them.
 matchVWith :: [TVar] -> Sub -> VType -> VType -> Maybe Sub
 matchVWith tvs sub pat t
   = case (pat,t) of
-      (VPtr p, VPtr s)       -> matchAWith tvs sub p s
-      (VSum ps, VSum ts) | length ps == length ts
-        -> foldM (\sb (p,s) -> matchVWith tvs sb p s) sub (zip (map snd ps) (map snd ts))
-      (VProd ps, VProd ts) | length ps == length ts
-        -> foldM (\sb (p,s) -> matchVWith tvs sb p s) sub (zip (map snd ps) (map snd ts))
-      (VCtx f p q, VCtx g s u) | f == g -> matchAWith tvs sub p s >>= \sub' -> matchAWith tvs sub' q u
-      (VCell n p, VCell m s) | n == m -> matchAWith tvs sub p s
-      (VOrNull p, VOrNull s) -> matchVWith tvs sub p s
-      (VExists as p, VExists bs s) | length as == length bs
-        -> matchVWith tvs sub p (inst bs (map AVar as) s)
+      (VScan p, VScan s) -> matchSWith tvs sub p s
+      (VPair p r, VPair s q) | alphaEq (VRaw r) (VRaw q) -> matchSWith tvs sub p s
+      (VRaw _, VRaw _) | alphaEq pat t -> Just sub
+      _ -> Nothing
+
+matchSWith :: [TVar] -> Sub -> SType -> SType -> Maybe Sub
+matchSWith tvs sub pat t
+  = case (pat,t) of
+      (SPtr p, SPtr s)       -> matchAWith tvs sub p s
+      (SSum ps, SSum ts) | length ps == length ts
+        -> foldM (\sb (p,s) -> matchSWith tvs sb p s) sub (zip (map snd ps) (map snd ts))
+      (SProd ps, SProd ts) | length ps == length ts
+        -> foldM (\sb (p,s) -> matchSWith tvs sb p s) sub (zip (map snd ps) (map snd ts))
+      (SContext f p q, SContext g s u) | f == g -> matchAWith tvs sub p s >>= \sub' -> matchAWith tvs sub' q u
+      (SCell n p, SCell m s) | n == m -> matchAWith tvs sub p s
+      (SOrNull p, SOrNull s) -> matchSWith tvs sub p s
+      (SExists as p, SExists bs s) | length as == length bs
+        -> matchSWith tvs sub p (inst bs (map AVar as) s)
       _ -> if pat == t then Just sub else Nothing
 
 matchAWith :: [TVar] -> Sub -> AType -> AType -> Maybe Sub

@@ -347,7 +347,7 @@ extractOperands gs names body = (body',reverse ops)
 
 operandType :: VVal -> Maybe VType
 operandType v = case v of
-                  Ptr t _ -> Just (VPtr t)
+                  Ptr t _ -> Just (VScan (SPtr t))
                   _ -> Nothing
 
 -- The closed lets that stay: those that non-closed code still uses after the extraction of its

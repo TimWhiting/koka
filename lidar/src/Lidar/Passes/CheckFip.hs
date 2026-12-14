@@ -181,7 +181,7 @@ isFull r
        t <- typeOfVar r
        return (S.member r full || isFullType t)
   where
-    isFullType (V (VReuse Full _ _)) = True
+    isFullType (V (VScan (SReuse Full _ _))) = True
     isFullType _ = False
 
 -- whether a value is a full credit
@@ -198,7 +198,7 @@ untracked t
        return (trivialTy env t || isInt t)
   where
     isInt (A a) = isIntA a
-    isInt (V (VPtr a)) = isIntA a
+    isInt (V (VScan (SPtr a))) = isIntA a
     isInt _ = False
     isIntA a = a == APrim PInt
 
@@ -258,7 +258,7 @@ fipE expr
         -> do env <- asks fEnv
               t <- liftE (globType env g ts)
               bind [(x,V t)] (fipE e)
-      Total k e -> bind [(k,V VWorld)] (fipE e)
+      Total k e -> bind [(k,V (VScan SWorld))] (fipE e)
       Drop x e
         -> do t <- typeOfVar x
               u <- untracked t
@@ -337,7 +337,7 @@ fipE expr
     operands vs = do cs <- mapM fipV vs
                      return (mconcat cs,False)
     isFun t = case t of
-                V (VPtr a) -> isFunA a
+                V (VScan (SPtr a)) -> isFunA a
                 A a        -> isFunA a
                 _          -> False
     isFunA a = case a of
@@ -409,7 +409,7 @@ fipV :: VVal -> F Cost
 fipV v
   = case v of
       Ptr t a -> fipA (Just t) a
-      Context b k -> bind [(nameHole,V (VPtr b))] (fipV k)
+      Context b k -> bind [(nameHole,V (VScan (SPtr b)))] (fipV k)
       _ -> mconcat <$> sequence (getConst (descendV (\a -> Const [fipA Nothing a]) (\w -> Const [fipV w]) v))
 
 -- the cost of a boxed value, given the type of the pointer to it unless it is the payload of a

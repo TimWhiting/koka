@@ -136,7 +136,7 @@ ruE expr
               -- Keep descriptions that are still in scope through credit aliases.
               re <- ask
               t' <- case t of
-                      VReuse _ _ Nothing -> liftE (inferE (reEnv re) (reGamma re) noJoins e1')
+                      VScan (SReuse _ _ Nothing) -> liftE (inferE (reEnv re) (reGamma re) noJoins e1')
                       _ -> return t
               Let x t' e1' <$> bind [(x,V t')] (ruE e2)
       LetGlob x g ts e
@@ -156,7 +156,7 @@ ruE expr
               rs  <- mapM takeCredit ns
               g   <- asks reGamma
               let described r = case M.lookup r g of
-                                  Just (V (VReuse _ _ d)) -> [d]
+                                  Just (V (VScan (SReuse _ _ d))) -> [d]
                                   _ -> [Nothing]
               modify (\s -> s{ rsPassed = M.insertWith (zipWith (++)) j (map (maybe [] described) rs) (rsPassed s) })
               return (Jump j ts (vs' ++ [maybe (NoReuse n Nothing) Var r | (r,n) <- zip rs ns]))
@@ -187,7 +187,7 @@ ruE expr
       Free r e
         -> do t <- typeOfName r
               case t of
-                V (VReuse _ n _) -> offer r n return (Free r) e
+                V (VScan (SReuse _ n _)) -> offer r n return (Free r) e
                 _ -> fail ("free of a non-credit: " ++ show r)
       IfUnique x e1 e2
         -> do g <- asks reGamma
@@ -227,7 +227,7 @@ ruE expr
       CtxCopy{} -> plain
       CastEv{} -> plain
       Exceptional{} -> plain
-      Total k e -> Total k <$> bind [(k,V VWorld)] (ruE e)
+      Total k e -> Total k <$> bind [(k,V (VScan SWorld))] (ruE e)
       Memoize{} -> plain
       Dup n x e -> Dup n x <$> ruE e
       -- destructuring forms are handled above
@@ -257,7 +257,7 @@ finishJoin j tvs ps body rs entry
        let describe d = case nub d of
                           [Just c@(Contents _ v _)] | all (`M.member` g) (foldMap fvV v) -> Just c
                           _ -> Nothing
-       return (Join j tvs (ps ++ [(r,Owned,VReuse MaybeEmpty n (describe d)) | ((r,n),d) <- zip rs (ds ++ repeat [])]) body entry')
+       return (Join j tvs (ps ++ [(r,Owned,VScan (SReuse MaybeEmpty n (describe d))) | ((r,n),d) <- zip rs (ds ++ repeat [])]) body entry')
 
 -- `drop x; e` as `let r = reuse x in drop x.contents; e` (reading the contents first)
 reuseDrop :: Path -> Path -> VExpr -> R VExpr
@@ -273,7 +273,7 @@ reuseDrop x r e
 offer :: Path -> Int -> (VExpr -> R VExpr) -> (VExpr -> VExpr) -> VExpr -> R VExpr
 offer r n use unusedOp e
   = do credits >>= setCredits . ((r,n) :)
-       t <- asks (M.findWithDefault (V (VReuse MaybeEmpty n Nothing)) r . reGamma)
+       t <- asks (M.findWithDefault (V (VScan (SReuse MaybeEmpty n Nothing))) r . reGamma)
        e' <- bind [(r,t)] (ruE e)
        unused <- any ((== r) . fst) <$> credits
        if unused then do spend r
@@ -321,7 +321,7 @@ emptyE es expr
   = case expr of
       Join j tvs ps e1 e0
         -> let e0' = emptyE es e0
-               isEmpty (_,_,VReuse{}) vs = all isNoReuse vs
+               isEmpty (_,_,VScan SReuse{}) vs = all isNoReuse vs
                isEmpty _ _ = False
                gone = zipWith isEmpty ps (transpose (jumpArgs j e0') ++ repeat [])
                keep xs = [x | (x,False) <- zip xs gone]
@@ -338,7 +338,7 @@ emptyE es expr
 emptyV :: M.Map Path VType -> VVal -> VVal
 emptyV es val
   = case val of
-      Var r | Just (VReuse _ n p) <- M.lookup r es -> NoReuse n p
+      Var r | Just (VScan (SReuse _ n p)) <- M.lookup r es -> NoReuse n p
       _ -> mapV (emptyA es) (emptyV es) val
 
 emptyA :: M.Map Path VType -> AVal -> AVal
@@ -351,7 +351,7 @@ emptyA es val
 -- values: inner boxes are allocated first
 
 ruV :: VVal -> R VVal
-ruV (Context b k) = Context b <$> bind [(nameHole,V (VPtr b))] (ruV k)
+ruV (Context b k) = Context b <$> bind [(nameHole,V (VScan (SPtr b)))] (ruV k)
 ruV v = descendV ruA ruV v
 
 ruA :: AVal -> R AVal

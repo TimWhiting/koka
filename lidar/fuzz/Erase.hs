@@ -17,7 +17,7 @@
 module Erase( eraseProgram ) where
 
 import Lidar.Syntax
-import Lidar.Types( rebuildProd )
+import Lidar.Types( mapScan )
 import Lidar.Parse( unknownA, unknownV )
 
 eraseProgram :: Program -> Program
@@ -34,20 +34,18 @@ params ps = [(x,m,vt t) | (x,m,t) <- ps]
 
 -- the values in the descriptions of a type
 vt :: VType -> VType
-vt t
-  = case t of
-      VPtr a -> VPtr (at a)
-      VUnit -> t
-      VSum ts -> VSum [(c,vt s) | (c,s) <- ts]
-      VProd fs -> rebuildProd t [(f,vt s) | (f,s) <- fs]
-      VRaw _ -> t
-      VExists vs b -> VExists vs (vt b)
-      VReuse f n p -> VReuse f n (contents <$> p)
-      VCtx f a b -> VCtx f (at a) (at b)
-      VCell n a -> VCell n (at a)
-      VOrNull b -> VOrNull (vt b)
-      VWorld -> t
+vt = mapScan st
   where
+    st t = case t of
+      SPtr a -> SPtr (at a)
+      SSum ts -> SSum [(c,st s) | (c,s) <- ts]
+      SProd fs -> SProd [(f,st s) | (f,s) <- fs]
+      SExists vs b -> SExists vs (st b)
+      SReuse f n p -> SReuse f n (contents <$> p)
+      SContext f a b -> SContext f (at a) (at b)
+      SCell n a -> SCell n (at a)
+      SOrNull b -> SOrNull (st b)
+      SWorld -> t
     contents (Contents k v s) = Contents k (eraseV <$> v) (vt s)
 
 at :: AType -> AType
@@ -96,8 +94,8 @@ eraseV val
       Pack _ ts v -> Pack unknownV (map at ts) (eraseV v)
       TyApp v ts -> TyApp (eraseV v) (map at ts)
       Up v -> Up (eraseV v)
-      NoReuse n p -> case vt (VReuse MaybeEmpty n p) of
-                       VReuse _ _ p' -> NoReuse n p'
+      NoReuse n p -> case vt (VScan (SReuse MaybeEmpty n p)) of
+                       VScan (SReuse _ _ p') -> NoReuse n p'
                        _ -> val
       Hole -> val
       Context _ v -> Context unknownA (eraseV v)

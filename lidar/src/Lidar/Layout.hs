@@ -17,38 +17,41 @@ module Lidar.Layout( leaves, isEnum, sumTypes, CT(..), SumTag(..), EnumSize(..),
                            , checkLayout, scanOf, sumScan, blockSize, sizeAlign, fieldOffsets
                            ) where
 
-import Data.List( foldl', sortOn )
+import Data.List( sortOn )
 import qualified Data.Ord as Ord
 import Lidar.Syntax
-import Lidar.Types( Sort(..), sortOf )
+import Lidar.Types( Sort(..), sortOf, scanPart, rawPart )
 
--- The product view of a pair puts all scan leaves before the raw leaves.
+-- The leaves of a type in source order, with all scan leaves before the raw leaves.
 leaves :: VType -> [VType]
-leaves t
-  = case t of
-      VProd fs -> concatMap (leaves . snd) fs
-      VExists _ b -> leaves b
-      VUnit -> []
-      VPtr _ -> [t]
-      VSum _ -> [t]
-      VRaw _ -> [t]
-      VReuse _ _ _ -> [t]
-      VCtx _ a b -> [VPtr a, VPtr b]
-      VCell _ _ -> [t]
-      VOrNull b -> leaves b
-      VWorld -> []
+leaves t = map VScan (scanLeaves (scanPart t)) ++ map VRaw (rawLeaves (rawPart t))
+  where
+    scanLeaves s = case s of
+      SProd fs -> concatMap (scanLeaves . snd) fs
+      SExists _ b -> scanLeaves b
+      SOrNull b -> scanLeaves b
+      SContext _ a b -> [SPtr a, SPtr b]
+      SWorld -> []
+      SPtr _ -> [s]
+      SSum _ -> [s]
+      SReuse _ _ _ -> [s]
+      SCell _ _ -> [s]
+    rawLeaves r = case r of
+      RProd fs -> concatMap (rawLeaves . snd) fs
+      ROrNull b -> rawLeaves b
+      RSum _ -> [r]
+      RRaw _ -> [r]
 
+-- a raw sum of units
 isEnum :: VType -> Bool
 isEnum t
   = case t of
-      VSum ts -> all ((== Unit) . sortOf . snd) ts
+      VRaw (RSum ts) -> all ((== Unit) . sortOf . rawV . snd) ts
       _ -> False
 
 -- Payload types in tag order. A mixed sum has two tags, each read separately.
 sumTypes :: VType -> Either String [VType]
-sumTypes (VScan (SSum ts)) = Right (map (VScan . snd) ts)
-sumTypes (VRaw' (RSum ts)) = Right (map (rawV . snd) ts)
-sumTypes t = Left ("expected a value sum, got " ++ show t)
+sumTypes t = maybe (Left ("expected a value sum, got " ++ show t)) (Right . map snd) (viewSum t)
 
 data SumTag = BoxedTag | RawTag EnumSize
             deriving (Eq,Show)
@@ -87,25 +90,24 @@ shapeIsHeap _ = Nothing
 layout :: VType -> CT
 layout t
   = case t of
-      VRaw r      -> CPrim r
-      VExists _ b -> layout b
-      VReuse _ _ _  -> CReuse
-      VSum ts | isEnum t -> CEnum (enumSize (length ts))
-      VSum ts     -> let tag = if sortOf t == Raw then RawTag (enumSize (length ts)) else BoxedTag
-                     in CSum tag (map (altLayout . snd) ts)
-      VProd _     -> case map layout (leaves t) of
-                       [] -> CUnit
-                       [ct] -> ct
-                       cts  -> CProd (orderFields (zip [0..] cts))
-      VUnit       -> CUnit
-      VPtr _      -> CBox
-      -- Koka's `cctx`: `res` and the address of the hole, which is boxed as a value
-      -- (`kk_field_addr_t`), so duplicating and dropping it does nothing
-      VCtx _ a b  -> layout (VProd [(posField 0,VPtr a),(posField 1,VPtr b)])
+      VScan (SExists _ b) -> layout (VScan b)
+      VScan (SOrNull b) -> layout (VScan b)
+      VRaw (ROrNull b) -> layout (rawV b)
+      VScan (SSum ts) -> CSum BoxedTag (map (altLayout . VScan . snd) ts)
+      VRaw (RSum ts) | isEnum t -> CEnum (enumSize (length ts))
+                     | otherwise -> CSum (RawTag (enumSize (length ts))) (map (altLayout . rawV . snd) ts)
+      VRaw (RRaw r) -> CPrim r
+      VScan (SReuse _ _ _) -> CReuse
+      VScan (SPtr _) -> CBox
       -- a cell is the pointer to its block
-      VCell _ _   -> CBox
-      VOrNull b   -> layout b
-      VWorld      -> CUnit
+      VScan (SCell _ _) -> CBox
+      -- Products and pairs, units and the token, and Koka's `cctx`: `res` and the address of
+      -- the hole, which is boxed as a value (`kk_field_addr_t`), so duplicating and dropping
+      -- it does nothing
+      _ -> case map layout (leaves t) of
+             [] -> CUnit
+             [ct] -> ct
+             cts -> CProd (orderFields (zip [0..] cts))
   where
     altLayout s = case layout s of
                     CUnit -> Nothing

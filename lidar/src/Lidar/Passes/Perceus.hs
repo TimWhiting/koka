@@ -359,7 +359,7 @@ settle :: PEnv -> Live -> Path -> VExpr -> P VExpr
 settle pe live z body
   = do t <- tyOfVar pe z
        case t of
-         V v@VProd{} -> do
+         V v | Just _ <- viewProd v -> do
            let fields = [f | f@(_,_,s) <- fieldsAt z v, not (trivialTy (peEnv pe) (V s))]
                missing = [f | f@(y,_,_) <- fields, M.notMember y (peGamma pe)]
            projectAll (scopeOf []) z missing <$> enter (bind pe [(y,V s) | (y,_,s) <- missing]) live [y | (y,_,_) <- fields] (Done body)
@@ -401,11 +401,11 @@ dropNames pe xs e = foldM (\body x -> step body (longestAlias pe x)) e (reverse 
   where
     step body x = do t <- tyOfVar pe x
                      case t of
-                       V (VCell _ _) -> fail ("a cell that is not filled: " ++ show x)
+                       V (VScan (SCell _ _)) -> fail ("a cell that is not filled: " ++ show x)
                        _ -> return ()
                      let discard = dropValue (trivialTy (peEnv pe)) (fresh "d") (scopeOf (M.keys (peGamma pe))) x t body
                      case (t,childrenOf pe x) of
-                       (V VProd{},_) -> discard
+                       (V v,_) | Just _ <- viewProd v -> discard
                        (_,ps@(_:_)) | not (pointer t) -> dropNames pe ps body
                        _ -> discard
 
@@ -505,7 +505,7 @@ percExpr pe live expr
       CastEv u t e -> fmap (CastEv u t) <$> percE pe live e
       Exceptional e -> fmap Exceptional <$> percE pe live e
       Total k e
-        -> do let pe' = bind pe [(k,V VWorld)]
+        -> do let pe' = bind pe [(k,V (VScan SWorld))]
               (u,e') <- percB pe' live e
               (,) (removeWithin k u) . Total k <$> enter pe' (S.union live u) [k] e'
       CaseLit v alts def
@@ -612,7 +612,7 @@ dupsOf pe xs = concat <$> mapM one xs
     one x = do t <- tyOfVar pe x
                case t of
                  _ | trivialVar pe x || persistent pe x -> return []
-                 V (VCell _ _) -> fail ("duplication of a cell: " ++ show x)
+                 V (VScan (SCell _ _)) -> fail ("duplication of a cell: " ++ show x)
                  _ -> return [x]
 
 -- values
@@ -677,7 +677,7 @@ useVal _ _ Borrowed i v = return (id,i,v)
 useVal pe moving Unique i v
   = do (k,j,w) <- useVal pe moving Owned i v
        case w of
-         Var x | Just (V t@VCtx{}) <- M.lookup x (peGamma pe)
+         Var x | Just (V t@(VScan SContext{})) <- M.lookup x (peGamma pe)
            -> do c <- fresh "ctx"
                  return (k . Let c t (CtxCopy w),j,Var c)
          _ -> return (k,j,w)

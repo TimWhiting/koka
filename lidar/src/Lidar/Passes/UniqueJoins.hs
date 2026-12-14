@@ -73,8 +73,8 @@ uniqueScope env ps body
 -- a context, or a context that may be null (whose `[is-null]` binds the context itself)
 isCtx :: VType -> Bool
 isCtx t = case t of
-            VCtx{} -> True
-            VOrNull s -> isCtx s
+            VScan SContext{} -> True
+            VScan (SOrNull s) -> isCtx (VScan s)
             _ -> False
 
 -- what flows into a binder: a value, the result of a call, a unique context (of `[ctx-append]`
@@ -124,7 +124,7 @@ facts env js expr
         -> let js' = M.union (M.fromList [(j,[m | (_,m,_) <- ps]) | JoinDef j _ ps _ <- ds]) js
            in mconcat [point ps (hasCopy body) (fvE body `S.difference` S.fromList [x | (x,_,_) <- ps])
                              (concatMap (jumpArgs j . joinBody) ds)
-                       <> mempty{ fFlows = [(x,FVal v) | vs <- jumpArgs j e, ((x,_,VOrNull _),v) <- zip ps vs] }
+                       <> mempty{ fFlows = [(x,FVal v) | vs <- jumpArgs j e, ((x,_,u),v) <- zip ps vs, Just _ <- [viewOrNull u]] }
                        <> facts env js' body
                       | JoinDef j _ ps body <- ds]
               <> facts env js' e

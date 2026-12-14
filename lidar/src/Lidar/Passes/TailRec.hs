@@ -119,17 +119,9 @@ sharesLoops d
       DefFun{ defArgs = args } -> all (\(_,_,t) -> null (mentionedT t)) args
       DefVal{} -> False
 
--- Borrowed arguments and tokens stay separate. Until all mixed values are products,
--- keep opaque mixed arguments (e.g. a mixed value sum) as shared parameters too.
+-- Borrowed arguments, tokens and trees of units other than 𝟙 stay separate.
 packs :: (Path,Mode,VType) -> Bool
-packs (_,m,t) = m /= Borrowed && not (holdsToken t) && canSplit t
-  where
-    canSplit u = case sortOf u of
-                   Mixed -> case u of
-                              VProd fs -> all (canSplit . snd) fs
-                              _ -> False
-                   Unit -> u == VUnit
-                   _ -> True
+packs (_,m,t) = m /= Borrowed && not (holdsToken t) && (sortOf t /= Unit || t == unitV)
 
 -- Project only mixed products, keeping each single-sort argument intact. The paths
 -- identify the pieces when rebuilding the original arguments at the jump.
@@ -236,7 +228,7 @@ mutual ds
         env = M.fromList (bindings ++ zip direct (map Var zs))
         restore x t
           | Just v <- M.lookup x env = v
-          | t == VUnit = UnitV
+          | t == unitV = UnitV
           | VPair{} <- t, [(a,_,u),(b,_,v)] <- fieldsAt x t = Pair (restore a u) (restore b v)
           | otherwise = Tuple [restore y u | (y,_,u) <- fieldsAt x t]
     wrapper i d

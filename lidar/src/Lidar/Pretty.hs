@@ -177,22 +177,42 @@ prettyPair s r = angles (s <+> "|" <+> r)
 prettyV :: PP ann -> VType -> Doc ann
 prettyV pp t
   = case t of
-      VPtr a@(AVar _)   -> prettyA pp a <> "*"
-      VPtr a@(ACon _ _) -> prettyA pp a <> "*"
-      VPtr AAny  -> "any*"
-      VPtr a@(APrim _) -> prettyA pp a <> "*"
-      VPtr a     -> parens (prettyA pp a) <> "*"
-      VReuse f n contents -> pretty ("reuse" ++ (if f == Full then "!" else "") ++ show n) <> prettyContents pp contents
-      VUnit      -> "I"
-      VSum ts    -> infixes "(+)" [labelled (show c) ("inj" ++ show i) (prettyV pp s) | (i,(c,s)) <- zip [0 :: Int ..] ts]
-      VPair s r  -> prettyPair (prettyV pp (VScan s)) (prettyV pp (rawV r))
-      VProd fs   -> infixes "(x)" [labelled (show f) ("field" ++ show i) (prettyV pp s) | (i,(f,s)) <- zip [0 :: Int ..] fs]
-      VRaw r     -> prettyRaw r
-      VExists vs b -> parens ("exists" <+> hsep (map tv vs) <> "." <+> prettyV pp b)
-      VCtx f a b -> pretty ("ctx" ++ (if f == Full then "+" else "")) <> angles (commaSep [prettyA pp a, prettyA pp b])
-      VCell n a -> pretty ("cell" ++ show n) <> angles (prettyA pp a)
-      VOrNull b -> prettyV pp b <> "?"
-      VWorld    -> "World"
+      VScan s   -> prettyS pp s
+      VRaw r    -> prettyR r
+      VPair s r -> prettyPair (prettyS pp s) (prettyR r)
+
+prettyS :: PP ann -> SType -> Doc ann
+prettyS pp t
+  = case t of
+      SPtr a@(AVar _)   -> prettyA pp a <> "*"
+      SPtr a@(ACon _ _) -> prettyA pp a <> "*"
+      SPtr AAny  -> "any*"
+      SPtr a@(APrim _) -> prettyA pp a <> "*"
+      SPtr a     -> parens (prettyA pp a) <> "*"
+      SReuse f n contents -> pretty ("reuse" ++ (if f == Full then "!" else "") ++ show n) <> prettyContents pp contents
+      SProd []   -> "I"
+      SSum ts    -> sumDoc (prettyS pp) ts
+      SProd fs   -> prodDoc (prettyS pp) fs
+      SExists vs b -> parens ("exists" <+> hsep (map tv vs) <> "." <+> prettyS pp b)
+      SContext f a b -> pretty ("ctx" ++ (if f == Full then "+" else "")) <> angles (commaSep [prettyA pp a, prettyA pp b])
+      SCell n a -> pretty ("cell" ++ show n) <> angles (prettyA pp a)
+      SOrNull b -> prettyS pp b <> "?"
+      SWorld    -> "World"
+
+prettyR :: RType -> Doc ann
+prettyR t
+  = case t of
+      RRaw r     -> prettyRaw r
+      RProd []   -> "I"
+      RSum ts    -> sumDoc prettyR ts
+      RProd fs   -> prodDoc prettyR fs
+      ROrNull b  -> prettyR b <> "?"
+
+sumDoc :: (t -> Doc ann) -> [(Con,t)] -> Doc ann
+sumDoc pr ts = infixes "(+)" [labelled (show c) ("inj" ++ show i) (pr s) | (i,(c,s)) <- zip [0 :: Int ..] ts]
+
+prodDoc :: (t -> Doc ann) -> [(Field,t)] -> Doc ann
+prodDoc pr fs = infixes "(x)" [labelled (show f) ("field" ++ show i) (pr s) | (i,(f,s)) <- zip [0 :: Int ..] fs]
 
 -- a component of a sum or product with its label, unless that is the default one for its
 -- position (`tagCon`, `posField`)
@@ -430,12 +450,13 @@ prettyTypeDef (TypeDef n vs body labels)
       = case (labels,v) of
           ([],_)     -> prettyV fullPath v
           ([l],_)    -> valt l v
-          (_,VSum ts) -> parens (hsep (punctuate " +" [valt l t | (l,(_,t)) <- zip labels ts]))
+          _ | Just ts <- viewSum v -> parens (hsep (punctuate " +" [valt l t | (l,(_,t)) <- zip labels ts]))
           _          -> prettyV fullPath v
-    valt (ConLabel c fs _) t = nm (unqualify c) <> colon <+> prettyV fullPath (fields fs t)
-    fields [f] (VExists ws t) = VExists ws (fields [f] t)
-    fields [f] t = VProd [(f,t)]
-    fields _ t = t
+    valt (ConLabel c fs _) t = nm (unqualify c) <> colon <+> fields fs t
+    -- a single field is printed as a product of one field
+    fields [f] (VScan (SExists ws t)) = parens ("exists" <+> hsep (map tv ws) <> "." <+> fields [f] (VScan t))
+    fields [f] t = prodDoc (prettyV fullPath) [(f,t)]
+    fields _ t = prettyV fullPath t
 
 -- a signature without a definition: an external function or value, or a constructor of an open
 -- datatype

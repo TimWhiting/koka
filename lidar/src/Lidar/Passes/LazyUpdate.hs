@@ -47,8 +47,7 @@ import qualified Data.Set as S
 import Data.Functor.Const( Const(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Build( prodVal, padFields, packPayload )
-import Lidar.Types( prodV )
+import Lidar.Build( padFields, packFields )
 import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, perDef, substE, substJump )
 import Lidar.Traversal( child, descendE, fvE, fvV, lamsV )
 import Lidar.Pretty( ppr )
@@ -69,7 +68,7 @@ fresh s = state (\(ns,js) -> let (x,ns') = freshPathFrom ("lz" ++ s) ns in (x,(n
 lazyUpdateProgram :: LazyInfo -> Program -> (Program,[String])
 lazyUpdateProgram info prog
   = let (prog',errs) = perDef (\d -> evalM (lazyDef d) (LEnv (envOf prog) info Nothing) (freshFor d, M.empty)) prog
-        cells = M.fromList [(f,c) | DefFun f _ ((_,_,c@VCell{}):_) _ _ _ _ _ <- progDefs prog']
+        cells = M.fromList [(f,c) | DefFun f _ ((_,_,c@(VScan SCell{})):_) _ _ _ _ _ <- progDefs prog']
     in (prog'{ progSigs = M.mapWithKey (withCell cells) (progSigs prog) }, errs)
   where
     withCell cells f sig
@@ -86,10 +85,10 @@ lazyDef def
          DefFun{ defName = f, defArgs = (x,m,t):ps, defBody = body }
            | Just (_,n,_) <- M.lookup f (lzCons info)
            -> case t of
-                VPtr a@(ACon tc _) | M.member tc (lzIndirect info)
-                  -> (\body' -> def{ defArgs = (x,m,VCell n a):ps, defBody = body' }) <$> cellE (M.singleton x (n,a)) body
+                VScan (SPtr a@(ACon tc _)) | M.member tc (lzIndirect info)
+                  -> (\body' -> def{ defArgs = (x,m,VScan (SCell n a)):ps, defBody = body' }) <$> cellE (M.singleton x (n,a)) body
                 _ -> fail ("a lazy constructor function whose first parameter is not a lazy value: " ++ show x)
-           | S.member f (lzLocked info), VPtr a <- t
+           | S.member f (lzLocked info), VScan (SPtr a) <- t
            -> (\body' -> def{ defBody = body' }) <$> local (\le -> le{ leLocked = Just (x,a) }) (cellE M.empty body)
          _ -> (\body -> def{ defBody = body }) <$> cellE M.empty (defBody def)
 
@@ -127,7 +126,7 @@ cellE cs expr
            -> do vs' <- mapM cellV vs
                  if m <= n then return (Call f ts (Var c : vs'))
                    else do let fields = padFields fs (drop 1 vs')   -- without `recurse`
-                           (p,w) <- packPayload fresh (prodV fs) (prodVal fields)
+                           (p,w) <- packFields fresh (zip (map posField [0..]) fs) fields
                            con <- conValue a k w
                            p <$> indirect c a con
          Jump j ts vs
@@ -145,7 +144,7 @@ cellE cs expr
            | captured@(_:_) <- filter ((`S.member` fvE e1) . fst) ([(c,a) | (c,(_,a)) <- M.toList cs] ++ maybe [] pure locked)
            -> do params <- mapM (\(c,a) -> (\c' -> (c,c',a)) <$> fresh "cell") captured
                  let rename y = lookup y [(c,Var c') | (c,c',_) <- params]
-                     ps' = ps ++ [(c',Owned,VPtr a) | (_,c',a) <- params]
+                     ps' = ps ++ [(c',Owned,VScan (SPtr a)) | (_,c',a) <- params]
                      e2' = substJump j (\ts vs -> Jump j ts (vs ++ [Var c | (c,_,_) <- params])) e2
                  cellE cs (Join j tvs ps' (substE rename e1) e2')
          -- the jumps come first, and give the parameters that are cells
@@ -154,10 +153,10 @@ cellE cs expr
                  sizes <- gets (M.findWithDefault M.empty j . snd)
                  ps' <- mapM (\(i,(x,m,t)) -> case (M.lookup i sizes, t) of
                                                (Nothing,_) -> return (x,m,t)
-                                               (Just n,VPtr a) -> return (x,m,VCell n a)
+                                               (Just n,VScan (SPtr a)) -> return (x,m,VScan (SCell n a))
                                                (Just _,_) -> fail ("a cell passed to a parameter of " ++ show j ++ " that is not a pointer"))
                              (zip [0 :: Int ..] ps)
-                 e1' <- cellE (M.fromList [(x,(n,a)) | (x,_,VCell n a) <- ps']) e1
+                 e1' <- cellE (M.fromList [(x,(n,a)) | (x,_,VScan (SCell n a)) <- ps']) e1
                  return (Join j tvs ps' e1' e2')
          _ | not (S.disjoint (M.keysSet cs) (operands expr)) -> fail ("unexpected use of a cell in " ++ ppr expr)
            | otherwise -> descendE pure cellV (\_ e -> cellE cs e) expr
@@ -195,9 +194,9 @@ indirect c a v
   = do i <- indirectOf a
        r <- fresh "r"
        p <- fresh "p"
-       return (Let r (VPtr a) (Ret v)
+       return (Let r (VScan (SPtr a)) (Ret v)
                 (IfUnique c (Free c (Ret (Var r)))
-                            (Let p (VPtr a) (Memoize (Var c) Delay i (Var r)) (Ret (Var r)))))
+                            (Let p (VScan (SPtr a)) (Memoize (Var c) Delay i (Var r)) (Ret (Var r)))))
 
 -- the lazy constructor with tag k and fields v̄ at the type of a cell
 conValue :: AType -> Int -> VVal -> L VVal
@@ -206,7 +205,7 @@ conValue a k w
        b <- liftE (dataBody env a)
        (thunks,_) <- sidesOf a
        case lookup k thunks of
-         Just (ABox VExists{}) -> existential
+         Just (ABox (VScan SExists{})) -> existential
          Just (ABox (VPair SExists{} _)) -> existential
          Just (ABox _) -> return (Ptr a (Fold a (InjLazy Delay b (InjA k (ASum thunks) (Box w)))))
          _ -> fail ("no lazy constructor " ++ show k ++ " in " ++ ppr (A a))

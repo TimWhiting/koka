@@ -92,13 +92,9 @@ isTrivialWith unfold t
       A a -> trivialA a
   where
     trivialV v = case v of
-                   VRaw' _          -> True
+                   VRaw _           -> True
                    VPair s _        -> trivialS s
                    VScan s          -> trivialS s
-                   VProduct fs      -> all (trivialV . snd) fs
-                   VAlternatives ts -> all (trivialV . snd) ts
-                   VExistential _ b -> trivialV b
-                   VNullable b      -> trivialV b
     trivialS s = case s of
                    SProd fs     -> all (trivialS . snd) fs
                    SSum ts      -> all (trivialS . snd) ts
@@ -162,12 +158,12 @@ mentionedE :: VExpr -> [Path]
 mentionedE e = annotations ++ getConst (descendE (Const . (:[])) (Const . mentionedV) (\xs body -> Const (xs ++ mentionedE body)) e)
   where annotations = case e of
           Let _ t _ _ -> mentionedT t
-          LetGlob _ _ ts _ -> concatMap (mentionedT . VPtr) ts
+          LetGlob _ _ ts _ -> concatMap (mentionedT . VScan . SPtr) ts
           CastEv u t _ -> mentionedT u ++ mentionedT t
           Unreachable _ t -> mentionedT t
-          Call _ ts _ -> concatMap (mentionedT . VPtr) ts
-          Jump _ ts _ -> concatMap (mentionedT . VPtr) ts
-          LetCast _ b _ _ -> mentionedT (VPtr b)
+          Call _ ts _ -> concatMap (mentionedT . VScan . SPtr) ts
+          Jump _ ts _ -> concatMap (mentionedT . VScan . SPtr) ts
+          LetCast _ b _ _ -> mentionedT (VScan (SPtr b))
           Join _ _ ps _ _ -> concatMap mentionedT [t | (_,_,t) <- ps]
           JoinRec t ds _ -> concatMap mentionedT (t : [t' | d <- ds, (_,_,t') <- joinParams d])
           _ -> []
@@ -177,10 +173,10 @@ mentionedV v = annotations ++ getConst (descendV (Const . mentionedA) (Const . m
   where annotations = case v of
           Var x -> [x]
           Inj _ t _ -> mentionedT t
-          Ptr a _ -> mentionedT (VPtr a)
-          Pack t ts _ -> mentionedT t ++ concatMap (mentionedT . VPtr) ts
-          TyApp _ ts -> concatMap (mentionedT . VPtr) ts
-          Context a _ -> mentionedT (VPtr a)
+          Ptr a _ -> mentionedT (VScan (SPtr a))
+          Pack t ts _ -> mentionedT t ++ concatMap (mentionedT . VScan . SPtr) ts
+          TyApp _ ts -> concatMap (mentionedT . VScan . SPtr) ts
+          Context a _ -> mentionedT (VScan (SPtr a))
           Null t -> mentionedT t
           NoReuse _ p -> case p of Nothing -> []; Just (Contents _ w t) -> foldMap mentionedV w ++ mentionedT t
           _ -> []
@@ -190,10 +186,10 @@ mentionedA a = case a of
   Lam ps t e -> [x | (x,_,_) <- ps] ++ concatMap (mentionedT . (\(_,_,s) -> s)) ps ++ mentionedT t ++ mentionedE e
   _ -> annotations ++ getConst (descendA (Const . (:[])) (Const . mentionedA) (Const . mentionedV) a)
   where annotations = case a of
-          InjA _ t _ -> mentionedT (VPtr t)
-          Fold t _ -> mentionedT (VPtr t)
-          InjLazy _ t _ -> mentionedT (VPtr t)
-          OpenCon _ ts _ -> concatMap (mentionedT . VPtr) ts
+          InjA _ t _ -> mentionedT (VScan (SPtr t))
+          Fold t _ -> mentionedT (VScan (SPtr t))
+          InjLazy _ t _ -> mentionedT (VScan (SPtr t))
+          OpenCon _ ts _ -> concatMap (mentionedT . VScan . SPtr) ts
           _ -> []
 
 -- Discard an owned value by destructuring it down to boxed operands and credits.
@@ -207,22 +203,23 @@ dropValue trivial fresh scope x t e
   = case t of
       A _ -> return (Drop x e)
       V v -> case v of
-        VPtr _ -> do let y = child x SDeref
-                     return (reuseChildren scope (Deref (Var x) y (Drop y e)))
-        VProd{} -> do let fields = [f | f@(_,_,s) <- fieldsAt x v, not (trivial (V s))]
-                          inner = bindScope [y | (y,_,_) <- fields] scope
-                      body <- foldM (\rest (y,_,s) -> dropValue trivial fresh inner y (V s) rest) e (reverse fields)
-                      return (projectAll scope x fields body)
-        VSum ts -> do u <- fresh
-                      alts <- mapM dropAlt (zip [0..] ts)
-                      -- A continuation can bind roots. Keep it outside the case,
-                      -- rather than copying its binders into every alternative.
-                      return (Let u VUnit (reuseChildren scope (CaseV (Var x) alts)) e)
-          where
-            dropAlt (i,(c,s)) = do let y = child x (SInjV i c)
-                                   body <- dropValue trivial fresh (bindScope [y] scope) y (V s) (Ret UnitV)
-                                   return (i,y,body)
-        VExists tvs s
+        VScan (SPtr _) -> do let y = child x SDeref
+                             return (reuseChildren scope (Deref (Var x) y (Drop y e)))
+        _ | Just _ <- viewProd v
+          -> do let fields = [f | f@(_,_,s) <- fieldsAt x v, not (trivial (V s))]
+                    inner = bindScope [y | (y,_,_) <- fields] scope
+                body <- foldM (\rest (y,_,s) -> dropValue trivial fresh inner y (V s) rest) e (reverse fields)
+                return (projectAll scope x fields body)
+        _ | Just ts <- viewSum v
+          -> do u <- fresh
+                let dropAlt (i,(c,s)) = do let y = child x (SInjV i c)
+                                           body <- dropValue trivial fresh (bindScope [y] scope) y (V s) (Ret UnitV)
+                                           return (i,y,body)
+                alts <- mapM dropAlt (zip [0..] ts)
+                -- A continuation can bind roots. Keep it outside the case,
+                -- rather than copying its binders into every alternative.
+                return (Let u unitV (reuseChildren scope (CaseV (Var x) alts)) e)
+        _ | Just (tvs,s) <- viewExists v
           -> do let y = child x SPack
                 u <- fresh
                 -- Keep the continuation outside the existential's scope.
@@ -231,22 +228,22 @@ dropValue trivial fresh scope x t e
                     bs = take (length tvs) (filter (`S.notMember` used) [0..])
                     s' = inst tvs (map AVar bs) s
                 body <- dropValue trivial fresh (bindPack y bs scope) y (V s') (Ret UnitV)
-                return (Let u VUnit (reuseChildren scope (Unpack (Var x) bs y body)) e)
+                return (Let u unitV (reuseChildren scope (Unpack (Var x) bs y body)) e)
         -- the null is not dropped: it may have a garbage tag
-        VOrNull s
+        _ | Just s <- viewOrNull v
           -> do let y = child x SSome
                 u <- fresh
                 body <- dropValue trivial fresh (bindScope [y] scope) y (V s) (Ret UnitV)
-                return (Let u VUnit (reuseChildren scope (IsNull (Var x) (Ret UnitV) (y,body))) e)
-        VReuse _ _ _ -> return (Free x e)
-        VCtx _ _ _ -> return (Drop x e)
+                return (Let u unitV (reuseChildren scope (IsNull (Var x) (Ret UnitV) (y,body))) e)
+        VScan (SReuse _ _ _) -> return (Free x e)
+        VScan (SContext _ _ _) -> return (Drop x e)
         -- a cell is linear and never dropped, which `Check` rejects
-        VCell _ _ -> return (Drop x e)
+        VScan (SCell _ _) -> return (Drop x e)
         -- a token is left unused only on a path that diverges (`let x = unreachable in …`, after
         -- a test for null); it has no representation, and `CheckLinear` rejects it elsewhere
-        VWorld -> return e
-        VUnit -> return e
-        VRaw _ -> return e
+        VScan SWorld -> return e
+        -- units and raw values
+        _ -> return e
 
 -- project fields of a product variable around an expression, reusing those in scope
 projectAll :: Scope -> Path -> [(Path,Int,VType)] -> VExpr -> VExpr
@@ -299,7 +296,7 @@ withoutNull :: Path -> VType -> VExpr -> Maybe (VType,VExpr)
 withoutNull x t body
   = do t' <- nonNullType t
        (fields,x0,(y,e)) <- case body of
-                              IsNull (Var x') _ alt | x' == x, VOrNull{} <- t -> Just (id,x,alt)
+                              IsNull (Var x') _ alt | x' == x, Just _ <- viewOrNull t -> Just (id,x,alt)
                               Proj (Var x1) i x0 (Proj (Var x2) j k (IsNull (Var x0') _ alt))
                                 | x1 == x, x2 == x, x0' == x0, Just _ <- unToken t
                                 -> Just (Proj (Var x) i x0 . Proj (Var x) j k, x0, alt)
@@ -312,8 +309,8 @@ withoutNull x t body
 nonNullType :: VType -> Maybe VType
 nonNullType t
   = case t of
-      VOrNull u -> Just u
-      _ | Just (VOrNull u) <- unToken t -> Just (withToken u)
+      _ | Just u <- viewOrNull t -> Just u
+        | Just u <- unToken t >>= viewOrNull -> Just (withToken u)
       _ -> Nothing
 
 -- `v` for `some v`, and `(v, k)` for `(some v, k)`
@@ -482,8 +479,8 @@ substContents :: Subst -> Contents -> Contents
 substContents sub (Contents k p t) = Contents k (substV sub <$> p) (substVType sub t)
 
 substAType :: Subst -> AType -> AType
-substAType sub a = case substVType sub (VPtr a) of
-                     VPtr b -> b
+substAType sub a = case substVType sub (VScan (SPtr a)) of
+                     VScan (SPtr b) -> b
                      _ -> a
 
 substName :: Subst -> Path -> Path
@@ -668,7 +665,7 @@ subGammas env g expr
       Let x t _ _ -> return [g, M.insert x (V t) g]
       LetGlob x y ts _ -> do t <- globType env y ts
                              return [M.insert x (V t) g]
-      Total k _ -> return [M.insert k (V VWorld) g]
+      Total k _ -> return [M.insert k (V (VScan SWorld)) g]
       Gen _ _ -> return [M.filter (not . tokenTy) g]
       Join _ _ ps _ _ -> return [bindAll [(x,V t) | (x,_,t) <- ps] g, g]
       JoinRec _ ds _ -> return ([bindAll [(x,V t) | (x,_,t) <- joinParams d] g | d <- ds] ++ [g])
@@ -676,7 +673,7 @@ subGammas env g expr
       IfUnique x _ _ -> return [uniqueGamma g x, g]
       IfFull r _ _ -> do t <- inferV env g (Var r)
                          case t of
-                           VReuse _ n p -> return [M.insert r (V (VReuse Full n p)) g, M.delete r g]
+                           VScan (SReuse _ n p) -> return [M.insert r (V (VScan (SReuse Full n p))) g, M.delete r g]
                            _ -> Left ("test of a non-credit: " ++ ppr t)
       Destruct z _ -> pure <$> destructGamma g z
       CopyCredit z r _ -> pure <$> copyCreditGamma g z r
@@ -697,7 +694,7 @@ subTypes w expr
       CastEv u _ _ -> [u]
       Total _ _ -> [withToken w]
       Gen tvs _ -> case w of
-                     VPtr (AForall tvs' a) -> [VPtr (inst tvs' (map AVar tvs) a)]
+                     VScan (SPtr (AForall tvs' a)) -> [VScan (SPtr (inst tvs' (map AVar tvs) a))]
                      _ -> error ("Lidar.Passes.Common.subTypes: a generalization of type " ++ ppr w)
       _ -> map (const w) (subexprs expr)
 

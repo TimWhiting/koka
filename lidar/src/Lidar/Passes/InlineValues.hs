@@ -201,12 +201,12 @@ reuseE expr
        let under g' = local (const (env,g',facts)) . reuseE
        case expr of
          CaseV (Var z) alts | Right (V t) <- inferVar g z, enumType t
-           -> CaseV (Var z) <$> sequence [(,,) i x <$> local (const (env,M.insert x (V VUnit) g,M.insert z (Inj i t UnitV) facts)) (reuseE e)
+           -> CaseV (Var z) <$> sequence [(,,) i x <$> local (const (env,M.insert x (V unitV) g,M.insert z (Inj i t UnitV) facts)) (reuseE e)
                                            | (i,x,e) <- alts]
          _ -> descendTyped env g reuseV under expr
 
 enumType :: VType -> Bool
-enumType (VSum ts) = not (null ts) && all ((== VUnit) . snd) ts
+enumType (VRaw (RSum ts)) = not (null ts) && all ((== RProd []) . snd) ts
 enumType _ = False
 
 reuseV :: VVal -> Reuse VVal
@@ -219,7 +219,7 @@ reuseA val
                       v' <- reuseV v
                       t <- liftE (inferVar g r)
                       return (BoxAt r (case t of
-                        V (VReuse _ _ (Just (Contents _ (Just old) _))) -> restore g facts old v'
+                        V (VScan (SReuse _ _ (Just (Contents _ (Just old) _)))) -> restore g facts old v'
                         _ -> v'))
       Lam ps r e -> Lam ps r <$> local (\(env,g,_) -> (env,lamGamma ps e g,M.empty)) (reuseE e)
       _ -> descendA pure reuseA reuseV val

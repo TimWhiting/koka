@@ -30,7 +30,7 @@ import qualified Type.TypeVar as TV
 import Lidar.Syntax
 import Backend.Typed.LidarName( toLidar )
 import qualified Lidar.Name as L
-import Lidar.Build( K, compose, prodVal, padFields, packPayload, bindToken, retToken, fieldsOf )
+import Lidar.Build( K, compose, padFields, packFields, bindToken, retToken, fieldsOf )
 import Lidar.Traversal( child )
 import Backend.Typed.Elab.Types( typeDefs )
 import Backend.Typed.Elab.TypeInfo
@@ -1038,9 +1038,7 @@ elabConWith info vargs con args
        exSub <- tr (existsSub (conExists con) fields argTys)
        (ks,vs) <- unzip <$> mapM (\(t,arg) -> elabValAt t arg) (zip (map (subst exSub) fields) args)
        e <- env
-       let payload = prodVal (padFields fields vs)
-           t = prodFields (zip (conFieldNames con) fields)
-       (k,w) <- packPayload fresh t payload
+       (k,w) <- packFields fresh (zip (conFieldNames con) fields) (padFields fields vs)
        v <- conValue (envTypes e) (toLidar (dataInfoName info)) vargs idx exSub w
        return (compose ks . k, v)
 
@@ -1346,7 +1344,7 @@ conBranch tl vargs con y (Just br@(C.Branch [pat] _))
         fields <- fieldTypes vargs con
         let exIds = [typevarId tv | tv <- exists, tvarStar tv]
             exSub = M.fromList (zip (conExists con) (map AVar exIds))
-        (k,payload) <- openCon y (prodFields (zip (conFieldNames con) fields)) exIds
+        (k,payload) <- openCon y (zip (conFieldNames con) fields) exIds
         -- the padding of a thunk has no binder
         getters <- destructure (zip3 (map subBinder subs ++ repeat Nothing) (conFieldNames con) (map (subst exSub) fields)) (id,payload)
         body <- withFields getters (branchBody tl br)
@@ -1354,19 +1352,22 @@ conBranch tl vargs con y (Just br@(C.Branch [pat] _))
       _ -> branchBody tl br
 conBranch _ _ _ _ (Just _) = failE "unexpected branch after matching"
 
-openCon :: Payload -> VType -> [TVar] -> E (K,VVal)
-openCon y t exIds
+-- the payload of a constructor with fields `fs`: their product if they have one sort, and
+-- otherwise a tuple of their values (`joinFields`)
+openCon :: Payload -> [(Field,VType)] -> [TVar] -> E (K,VVal)
+openCon y fs exIds
   = do (k,v) <- case y of
                   BoxedCon a -> unboxK a
                   ValueCon w -> return (id,w)
-       case boxPayload t of
+       case t of
          VPair{} -> do (p,[s,r]) <- fieldsOf fresh [scanField,rawField] v
                        (q,u) <- unpack s
-                       (h,w) <- joinProduct t u r
+                       (h,w) <- joinFields fs u r
                        return (k . p . q . h,w)
          _ -> do (p,w) <- unpack v
                  return (k . p,w)
   where
+    t = prodFields fs
     unpack v | null exIds || sortOf t == Raw = return (id,v)
              | otherwise = unpackK v exIds
 

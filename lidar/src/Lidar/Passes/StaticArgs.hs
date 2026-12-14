@@ -85,9 +85,9 @@ credited expr = M.union here (getConst (descendAll (\_ e -> Const (credited e)) 
     here = case expr of
              Join _ _ ps _ _ -> credits ps
              JoinRec _ ds _ -> M.unions (map (credits . joinParams) ds)
-             Let x (VReuse _ _ p) _ _ -> M.singleton x p
+             Let x (VScan (SReuse _ _ p)) _ _ -> M.singleton x p
              _ -> M.empty
-    credits ps = M.fromList [(x,p) | (x,_,VReuse _ _ p) <- ps]
+    credits ps = M.fromList [(x,p) | (x,_,VScan (SReuse _ _ p)) <- ps]
 
 -- Variables used implicitly by jumps to each join in scope.
 type Captures = M.Map Name (S.Set Path)
@@ -134,9 +134,9 @@ jaE decl joins outer borrowed scope expr
                invariant _ _ = Nothing
                ys = once (zipWith invariant ps args)
                -- the description of every credit that the jumps pass to a credit without one
-               describe (x,m,VReuse f n Nothing) vs
+               describe (x,m,VScan (SReuse f n Nothing)) vs
                  | (p:qs) <- [descOf v | v <- vs, not (isNoReuse v)], all (== p) qs, Just d <- p, described d
-                 = (x,m,VReuse f n (Just d))
+                 = (x,m,VScan (SReuse f n (Just d)))
                describe p _ = p
                descOf v = case v of
                             Var y -> M.findWithDefault Nothing y (dCredits decl)

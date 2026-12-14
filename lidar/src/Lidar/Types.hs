@@ -9,8 +9,8 @@
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 {-# LANGUAGE PatternSynonyms, ViewPatterns #-}
 module Lidar.Types( Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents, collapse
-                          , isPtr, forallA, prodV, prodFields, pairType, rebuildProd, Sort(..), sortOf
-                          , partType, partFields, boxPayload
+                          , isPtr, forallA, scanPart, rawPart, mapScan, traverseScan, prodV, prodFields, pairType
+                          , Sort(..), sortOf, partType, partFields
                           , checkDupType, isShape, containsLinear, wellNull, yields, eraseEv, castEvTypes, pattern Nullable, orNull, unNull, underNull
                           , withToken, unToken, isToken, holdsToken, tokenParam
                           , applyA, atAny, vtInt, vtString, vtChar, vtFloat
@@ -32,6 +32,11 @@ instance Types VType where
   subst     = substV
   ftv       = ftvV
   alphaEq   = eqV
+
+instance Types SType where
+  subst   = substS
+  ftv     = tvarsS withoutBound
+  alphaEq = eqS
 
 instance Types AType where
   subst     = substA
@@ -56,20 +61,19 @@ mapReuseContents :: (Maybe Contents -> Maybe Contents) -> VType -> VType
 mapReuseContents f = runIdentity . traverseReuseContents (Identity . f)
 
 traverseReuseContents :: Applicative f => (Maybe Contents -> f (Maybe Contents)) -> VType -> f VType
-traverseReuseContents f = goV
+traverseReuseContents f = traverseScan goS
   where
-    goV t = case t of
-      VPtr a -> VPtr <$> goA a
-      VSum ts -> VSum <$> traverse (\(c,s) -> (,) c <$> goV s) ts
-      VProd fs -> rebuildProd t <$> traverse (\(f,s) -> (,) f <$> goV s) fs
-      VExists vs b -> VExists vs <$> goV b
-      VReuse fl n p -> VReuse fl n <$> f p
-      VCtx fl a b -> VCtx fl <$> goA a <*> goA b
-      VCell n a -> VCell n <$> goA a
-      VOrNull b -> VOrNull <$> goV b
-      VWorld -> pure t
-      VUnit -> pure t
-      VRaw _ -> pure t
+    goS t = case t of
+      SPtr a -> SPtr <$> goA a
+      SSum ts -> SSum <$> traverse (traverse goS) ts
+      SProd fs -> SProd <$> traverse (traverse goS) fs
+      SExists vs b -> SExists vs <$> goS b
+      SReuse fl n p -> SReuse fl n <$> f p
+      SContext fl a b -> SContext fl <$> goA a <*> goA b
+      SCell n a -> SCell n <$> goA a
+      SOrNull b -> SOrNull <$> goS b
+      SWorld -> pure t
+    goV = traverseScan goS
     goA a = case a of
       ABox t -> ABox <$> goV t
       AScalar _ -> pure a
@@ -89,44 +93,63 @@ forallA :: [TVar] -> AType -> AType
 forallA [] a  = a
 forallA tvs a = AForall tvs a
 
+-- the scan part S of ⟨S | R⟩
+scanPart :: VType -> SType
+scanPart t
+  = case t of
+      VScan s -> s
+      VPair s _ -> s
+      VRaw _ -> unitS
+
+-- the raw part R of ⟨S | R⟩
+rawPart :: VType -> RType
+rawPart t
+  = case t of
+      VRaw r -> r
+      VPair _ r -> r
+      VScan _ -> RProd []   -- a tree of units is in the scan part, so that `pairV (scanPart t) (rawPart t) == t`
+
+-- a function applied to the scan part of a type
+mapScan :: (SType -> SType) -> VType -> VType
+mapScan f = runIdentity . traverseScan (Identity . f)
+
+traverseScan :: Applicative f => (SType -> f SType) -> VType -> f VType
+traverseScan f t
+  = case t of
+      VScan s -> VScan <$> f s
+      VPair s r -> (`pairV` r) <$> f s
+      VRaw _ -> pure t
+
 -- the product of fields named by their position (`prodFields`)
 prodV :: [VType] -> VType
 prodV = prodFields . zip (map posField [0..])
 
--- the product of fields; one field is not wrapped
+-- The product of fields; one field is not wrapped. Fields of different sorts make a pair of the
+-- product of the scan parts and that of the raw parts, in source order (`partFields`).
 prodFields :: [(Field,VType)] -> VType
-prodFields []      = VUnit
+prodFields []      = unitV
 prodFields [(_,t)] = t
-prodFields fs      = VProd fs
+prodFields fs
+  | Just t <- sortedProd fs = t
+  | otherwise = pairV (one SProd [(f,scanPart t) | (f,t) <- partFields Scan fs])
+                      (one RProd [(f,rawPart t) | (f,t) <- partFields Raw fs])
+  where
+    one _ [(_,x)] = x
+    one prod xs   = prod xs
 
 -- [pair]. A missing part adds neither a field nor a projection.
 pairType :: VType -> VType -> Either String VType
 pairType s r
-  | Just a <- viewScan s, Just b <- viewRaw r
-  = Right (case (a,b) of
-             (SProd [],_) -> rawV b
-             (_,RProd []) -> s
-             _ -> VPair a b)
+  | Just a <- viewScan s, Just b <- viewRaw r = Right (pairV a b)
   | otherwise = Left "expected a scan part followed by a raw part"
 
--- Keep unit-only alternatives on the side that carries the tag. Within a mixed
--- product they go with the scanned fields. Only that part needs existential binders.
-partType :: Sort -> VType -> Either String (VType,VType)
+-- The scan part and the raw part of a type, as types. A tree of units goes to the side `units`.
+partType :: Sort -> VType -> (VType,VType)
 partType units t
   = case sortOf t of
-      Unit | units == Raw -> Right (VUnit,t)
-      Unit -> Right (t,VUnit)
-      Scan -> Right (t,VUnit)
-      Raw  -> Right (VUnit,t)
-      Mixed -> case t of
-        VExists tvs b -> do (s,r) <- partType Scan b
-                            return (VExists tvs s,r)
-        VProd fs -> do let field (f,u) = do pair <- partType Scan u
-                                            return ((f,pair),u)
-                       parts <- mapM field fs
-                       let fields side pick = prodFields [(f,pick pair) | ((f,pair),_) <- partFields side parts]
-                       return (fields Scan fst, fields Raw snd)
-        _ -> Left "unexpected mixed constructor field"
+      Unit | units == Raw -> (unitV,t)
+      Raw -> (unitV,t)
+      _ -> (VScan (scanPart t),rawV (rawPart t))
 
 -- Fields of one part of a mixed product, in source order. Keep units on the scan side.
 partFields :: Sort -> [(a,VType)] -> [(a,VType)]
@@ -136,41 +159,18 @@ partFields side = filter (belongs . sortOf . snd)
     belongs Unit  = side == Scan
     belongs s     = s == side
 
--- Only mixed products need a pair. The scan part carries any witnesses.
-boxPayload :: VType -> VType
-boxPayload t
-  | sortOf t == Mixed, Right (s,r) <- partType Scan t, Right u <- pairType s r = u
-  | otherwise = t
-
--- VProd also views pairs. Preserve the distinction when mapping their fields.
-rebuildProd :: VType -> [(Field,VType)] -> VType
-rebuildProd VPair{} [(_,s),(_,r)] | Right t <- pairType s r = t
-rebuildProd _ fs = VProd fs
-
 -- the top type `any` of `[up]`, which also instantiates unconstrained type variables
 atAny :: AType
 atAny = AAny
 
 vtInt, vtString, vtChar, vtFloat :: VType
-vtInt    = VPtr (APrim PInt)
-vtString = VPtr (APrim PString)
-vtChar   = VRaw RChar
-vtFloat  = VRaw RFloat64
+vtInt    = VScan (SPtr (APrim PInt))
+vtString = VScan (SPtr (APrim PString))
+vtChar   = VRaw (RRaw RChar)
+vtFloat  = VRaw (RRaw RFloat64)
 
 substV :: Sub -> VType -> VType
-substV sub t
-  = case t of
-      VPtr a    -> VPtr (substA sub a)
-      VSum ts   -> VSum [(c,substV sub s) | (c,s) <- ts]
-      VProd fs  -> rebuildProd t [(f,substV sub s) | (f,s) <- fs]
-      VExists tvs b -> let (tvs',sub') = underBinders sub tvs (ftvV b) (allTVars b) in VExists tvs' (substV sub' b)
-      VUnit     -> t
-      VRaw _    -> t
-      VReuse f n p -> VReuse f n (fmap (substContents sub) p)
-      VCtx f a b -> VCtx f (substA sub a) (substA sub b)
-      VCell n a -> VCell n (substA sub a)
-      VOrNull b -> VOrNull (substV sub b)
-      VWorld    -> t
+substV sub = mapScan (substS sub)
 
 substA :: Sub -> AType -> AType
 substA sub a
@@ -232,23 +232,9 @@ withoutBound vs = filter (`notElem` vs)
 allTVars :: VType -> [TVar]
 allTVars = tvarsV (++)
 
+-- the variables of a type; raw types have none
 tvarsV :: ([TVar] -> [TVar] -> [TVar]) -> VType -> [TVar]
-tvarsV bind t
-  = case t of
-      VPtr a        -> varsA a
-      VSum ts       -> concatMap (varsV . snd) ts
-      VProd fs      -> concatMap (varsV . snd) fs
-      VExists vs b  -> bind vs (varsV b)
-      VUnit         -> []
-      VRaw _        -> []
-      VReuse _ _ p  -> maybe [] (tvarsContents bind) p
-      VCtx _ a b    -> varsA a ++ varsA b
-      VCell _ a     -> varsA a
-      VOrNull b     -> varsV b
-      VWorld        -> []
-  where
-    varsV = tvarsV bind
-    varsA = tvarsA bind
+tvarsV bind = tvarsS bind . scanPart
 
 tvarsA :: ([TVar] -> [TVar] -> [TVar]) -> AType -> [TVar]
 tvarsA bind a
@@ -273,17 +259,8 @@ tvarsA bind a
 isPtr :: VType -> Bool
 isPtr t
   = case t of
-      VPtr _      -> True
-      VUnit       -> False
-      VSum _      -> False
-      VProd _     -> False
-      VRaw _      -> False
-      VExists _ _ -> False
-      VReuse _ _ _  -> False
-      VCtx _ _ _  -> False
-      VCell _ _   -> False
-      VOrNull _   -> False
-      VWorld      -> False
+      VScan (SPtr _) -> True
+      _ -> False
 
 -- The sort of a value: scanned (pointers and linear resources, which Perceus and CheckLinear
 -- track), raw (raw values and enumerations, copied freely), unit (neither), or mixed (both).
@@ -291,47 +268,28 @@ data Sort = Unit | Scan | Raw | Mixed
           deriving (Eq,Show)
 
 -- A sum takes the sort of its alternatives, and keeps a boxed tag if it is a scan sum. A sum of
--- units is an enumeration, so it is raw.
+-- units is an enumeration, so it is raw. A tree of units has the sort `Unit`.
 sortOf :: VType -> Sort
 sortOf t
   = case t of
-      VScan s -> scanSort s
-      VRaw' _ -> Raw
+      VScan s | units s -> Unit
+              | otherwise -> Scan
+      VRaw _ -> Raw
       VPair _ _ -> Mixed
-      VProduct fs -> joinSorts (map (sortOf . snd) fs)
-      VExistential _ b -> sortOf b
-      VNullable b -> sortOf b
-      VAlternatives ts -> case joinSorts (map (sortOf . snd) ts) of
-                        Unit -> Raw
-                        s    -> s
   where
-    scanSort (SProd fs) = joinSorts (map (scanSort . snd) fs)
-    scanSort (SExists _ s) = scanSort s
-    scanSort (SOrNull s) = scanSort s
-    scanSort _ = Scan
-
-    joinSorts = foldr both Unit
-    both Unit s = s
-    both s Unit = s
-    both s s' | s == s'   = s
-              | otherwise = Mixed
+    units s = case s of
+      SProd fs -> all (units . snd) fs
+      SExists _ b -> units b
+      SOrNull b -> units b
+      _ -> False
 
 eqV :: VType -> VType -> Bool
 eqV s t
   = case (s,t) of
-      (VPtr a, VPtr b)       -> eqA a b
-      (VSum ss, VSum ts)     -> eqVs (map snd ss) (map snd ts)
-      (VPair a b, VPair c d) -> eqV (VScan a) (VScan c) && b == d
-      (VPair{}, _) -> False
-      (_, VPair{}) -> False
-      (VProd fs, VProd gs)   -> eqVs (map snd fs) (map snd gs)
-      (VExists as a, VExists bs b) | length as == length bs
-        -> eqV a (inst bs (map AVar as) b)
-      (VReuse f n p, VReuse g m q) -> f == g && n == m && eqContentsMaybe p q
-      (VCtx f a b, VCtx g c d) -> f == g && eqA a c && eqA b d
-      (VCell n a, VCell m b) -> n == m && eqA a b
-      (VOrNull a, VOrNull b) -> eqV (unNull a) (unNull b)
-      _                      -> s == t
+      (VScan a, VScan b)     -> eqS a b
+      (VRaw a, VRaw b)       -> eqR a b
+      (VPair a b, VPair c d) -> eqS a c && eqR b d
+      _                      -> False
 
 -- Contents are descriptions, so only their structural forms need type substitution.
 substContents :: Sub -> Contents -> Contents
@@ -402,10 +360,10 @@ collapse v
     parentAt _ _ = Nothing
 
 eqVs :: [VType] -> [VType] -> Bool
-eqVs ss ts = length ss == length ts && and (zipWith eqV ss ts)
+eqVs = eqList eqV
 
 eqAs :: [AType] -> [AType] -> Bool
-eqAs ss ts = length ss == length ts && and (zipWith eqA ss ts)
+eqAs = eqList eqA
 
 eqA :: AType -> AType -> Bool
 eqA s t
@@ -427,9 +385,9 @@ eqA s t
 checkDupType :: Ty -> Either String ()
 checkDupType t
   = case t of
-      V (VReuse _ _ _) -> Left "dup of a reuse credit"
-      V (VCell _ _) -> Left "dup of a cell"
-      V VWorld -> Left "dup of a token"
+      V (VScan SReuse{}) -> Left "dup of a reuse credit"
+      V (VScan SCell{}) -> Left "dup of a cell"
+      V (VScan SWorld) -> Left "dup of a token"
       _ -> Right ()
 
 -- Boxed sum alternatives must have a tag determined by their construction: sums are flat and
@@ -448,29 +406,29 @@ isShape a = case a of
 -- Credits, cells and tokens have ownership but no reference count: duplication cannot create
 -- another owner, so they are not stored in a heap block or captured by a closure.
 containsLinear :: Ty -> Bool
-containsLinear = go
+containsLinear = goT
   where
-    go (V v) = case v of
-       VPtr a -> go (A a)
-       VProd fs -> any (go . V . snd) fs
-       VSum ts -> any (go . V . snd) ts
-       VExists _ b -> go (V b)
-       VUnit -> False
-       VRaw _ -> False
-       VReuse _ _ _ -> True
-       VCtx _ _ _ -> False
-       VCell _ _ -> True
-       VWorld -> True
-       VOrNull b -> go (V b)
-    go (A a) = case a of
-       ABox v -> go (V v)
+    goT (V v) = goS (scanPart v)
+    goT (A a) = goA a
+    goS s = case s of
+       SPtr a -> goA a
+       SProd fs -> any (goS . snd) fs
+       SSum ts -> any (goS . snd) ts
+       SExists _ b -> goS b
+       SReuse _ _ _ -> True
+       SContext _ _ _ -> False
+       SCell _ _ -> True
+       SWorld -> True
+       SOrNull b -> goS b
+    goA a = case a of
+       ABox v -> goT (V v)
        AScalar _ -> False
-       ASum ts -> any (go . A . snd) ts
-       AForall _ b -> go (A b)
-       ALam _ b -> go (A b)
-       ALazy l b -> go (A l) || go (A b)
-       ACon _ ts -> any (go . A) ts
-       AApp _ ts -> any (go . A) ts
+       ASum ts -> any (goA . snd) ts
+       AForall _ b -> goA b
+       ALam _ b -> goA b
+       ALazy l b -> goA l || goA b
+       ACon _ ts -> any goA ts
+       AApp _ ts -> any goA ts
        AVar _ -> False
        AFun _ _ -> False
        AUnit -> False
@@ -485,20 +443,19 @@ wellNull ty
       V t -> goV t
       A a -> goA a
   where
-    goV t = case t of
-      VOrNull b -> not (containsLinear (V b)) && goV b
-      VPtr a -> goA a
-      VSum ts -> all (goV . snd) ts
-      VProd fs -> all (goV . snd) fs
-      VExists _ b -> goV b
-      VReuse _ _ p -> maybe True (\(Contents _ _ s) -> goV s) p
-      VCtx _ a b -> goA a && goA b
-      VCell _ a -> goA a
-      VWorld -> True
-      VUnit -> True
-      VRaw _ -> True
+    goV t = goS (scanPart t)
+    goS t = case t of
+      SOrNull b -> not (containsLinear (V (VScan b))) && goS b
+      SPtr a -> goA a
+      SSum ts -> all (goS . snd) ts
+      SProd fs -> all (goS . snd) fs
+      SExists _ b -> goS b
+      SReuse _ _ p -> maybe True (\(Contents _ _ s) -> goV s) p
+      SContext _ a b -> goA a && goA b
+      SCell _ a -> goA a
+      SWorld -> True
     goA a = case a of
-      ABox v -> noNull v && goV v
+      ABox v -> noNullS (scanPart v) && noNullR (rawPart v) && goV v
       AFun ps r -> all (goV . snd) ps && goV r
       ASum ts -> all (goA . snd) ts
       AForall _ b -> goA b
@@ -512,29 +469,39 @@ wellNull ty
       AAny -> True
       APrim _ -> True
     -- the unboxed parts of the contents of a block
-    noNull v = case v of
-      VOrNull _ -> False
-      VSum ts -> all (noNull . snd) ts
-      VProd fs -> all (noNull . snd) fs
-      VExists _ b -> noNull b
+    noNullS s = case s of
+      SOrNull _ -> False
+      SSum ts -> all (noNullS . snd) ts
+      SProd fs -> all (noNullS . snd) fs
+      SExists _ b -> noNullS b
       _ -> True
+    noNullR r = case r of
+      ROrNull _ -> False
+      RSum ts -> all (noNullR . snd) ts
+      RProd fs -> all (noNullR . snd) fs
+      RRaw _ -> True
 
--- A nullable pair uses the niche of its scan part. Every non-unit scan
--- value admissible under ? has a pointer or sum tag (linear types are excluded).
--- Some and Null introduce the whole value. IsNull tests just the marked part.
+-- `V?` is the type V with `?` on the scan part, or on the raw part of a raw type. Some and
+-- Null introduce the whole value, and IsNull tests just the marked part.
 pattern Nullable :: VType -> VType
 pattern Nullable t <- (nullable -> Just t)
 
 nullable :: VType -> Maybe VType
-nullable (VPair (SOrNull s) r) = Just (VPair s r)
-nullable (VOrNull t) = Just t
-nullable _ = Nothing
+nullable t
+  = case t of
+      VScan (SOrNull s) -> Just (VScan s)
+      VRaw (ROrNull r) -> Just (rawV r)
+      VPair (SOrNull s) r -> Just (VPair s r)
+      _ -> Nothing
 
 -- `V?`, where `V??` is `V?`
 orNull :: VType -> VType
-orNull t@(Nullable _) = t
-orNull (VPair s r) = VPair (SOrNull s) r
-orNull t = VOrNull t
+orNull t
+  = case t of
+      Nullable _ -> t
+      VScan s -> VScan (SOrNull s)
+      VRaw r -> VRaw (ROrNull r)
+      VPair s r -> VPair (SOrNull s) r
 
 -- the type `V` of `V?`, or the type itself
 unNull :: VType -> VType
@@ -559,7 +526,7 @@ yields t
 castEvTypes :: VType -> VType -> Bool
 castEvTypes u t
   = case (u,t) of
-      (VOrNull p@(VPtr _), VPtr _) -> alphaEq p t
+      (VScan (SOrNull p@(SPtr _)), VScan (SPtr _)) -> alphaEq (VScan p) t
       _ | Just u0 <- unToken u, Just t0 <- unToken t -> castEvTypes u0 t0
       _ -> False
 
@@ -567,21 +534,26 @@ castEvTypes u t
 -- or a token parameter of a function is left out), also under boxes, type arguments and
 -- function types
 eraseEv :: VType -> VType
-eraseEv t
-  = case t of
-      VOrNull v -> eraseEv v
-      VWorld -> VUnit
-      VPtr a -> VPtr (eraseA a)
-      VSum ts -> VSum [(c,eraseEv s) | (c,s) <- ts]
-      VPair s r -> rebuildProd t [(scanField,eraseEv (VScan s)),(rawField,eraseEv (rawV r))]
-      VProd fs -> prodFields [(f,eraseEv s) | (f,s) <- fs, not (isToken s)]
-      VExists vs b -> VExists vs (eraseEv b)
-      VReuse fl n p -> VReuse fl n (fmap (\(Contents k v s) -> Contents k v (eraseEv s)) p)
-      VCtx fl a b -> VCtx fl (eraseA a) (eraseA b)
-      VCell n a -> VCell n (eraseA a)
-      VUnit -> t
-      VRaw _ -> t
+eraseEv t = pairV (eraseS (scanPart t)) (eraseR (rawPart t))
   where
+    eraseS s = case s of
+      SOrNull v -> eraseS v
+      SWorld -> unitS
+      SPtr a -> SPtr (eraseA a)
+      SSum ts -> SSum [(c,eraseS x) | (c,x) <- ts]
+      SProd fs -> case [(f,eraseS x) | (f,x) <- fs, x /= SWorld] of
+                    [(_,x)] -> x
+                    gs -> SProd gs
+      SExists vs b -> SExists vs (eraseS b)
+      SReuse fl n p -> SReuse fl n (fmap (\(Contents k v x) -> Contents k v (eraseEv x)) p)
+      SContext fl a b -> SContext fl (eraseA a) (eraseA b)
+      SCell n a -> SCell n (eraseA a)
+    eraseR r = case r of
+      ROrNull v -> eraseR v
+      RSum ts -> RSum [(c,eraseR x) | (c,x) <- ts]
+      RProd [(_,x)] -> eraseR x
+      RProd fs -> RProd [(f,eraseR x) | (f,x) <- fs]
+      RRaw _ -> r
     eraseA a = case a of
       ABox v -> ABox (eraseEv v)
       ASum ts -> ASum [(i,eraseA s) | (i,s) <- ts]
@@ -601,37 +573,93 @@ eraseEv t
 isToken :: VType -> Bool
 isToken t
   = case t of
-      VWorld -> True
+      VScan SWorld -> True
       _ -> False
 
 -- whether a value of a type holds a token (not behind a pointer)
 holdsToken :: VType -> Bool
-holdsToken t
-  = case t of
-      VWorld -> True
-      VProd fs -> any (holdsToken . snd) fs
-      VSum ts -> any (holdsToken . snd) ts
-      VExists _ b -> holdsToken b
+holdsToken = go . scanPart
+  where
+    go s = case s of
+      SWorld -> True
+      SProd fs -> any (go . snd) fs
+      SSum ts -> any (go . snd) ts
+      SExists _ b -> go b
       _ -> False
 
 -- the result `V` of a token-threaded function as `V ⊗ World`
 withToken :: VType -> VType
-withToken (VRaw' r) = VPair SWorld r
-withToken (VPair s r) = VPair (SProd [(posField 0,s),(posField 1,SWorld)]) r
-withToken v = prodV [v,VWorld]
+withToken (VRaw r) = VPair SWorld r
+withToken t = pairV (SProd [(posField 0,scanPart t),(posField 1,SWorld)]) (rawPart t)
 
 -- the result `V` of `V ⊗ World`, if it is one
 unToken :: VType -> Maybe VType
 unToken t
   = case t of
       VPair SWorld r -> Just (rawV r)
-      VPair (SProd [(_,s),(_,SWorld)]) r -> Just (VPair s r)
-      VProd [(_,v),(_,VWorld)] -> Just v
+      VPair (SProd [(_,s),(_,SWorld)]) r -> Just (pairV s r)
+      VScan (SProd [(_,s),(_,SWorld)]) -> Just (VScan s)
       _ -> Nothing
 
 -- the parameters of a function without its token, and whether it has one
 tokenParam :: [(a,VType)] -> ([(a,VType)],Bool)
 tokenParam ps
   = case reverse ps of
-      (_,VWorld) : rest -> (reverse rest,True)
+      (_,VScan SWorld) : rest -> (reverse rest,True)
       _ -> (ps,False)
+
+
+substS :: Sub -> SType -> SType
+substS sub t
+  = case t of
+      SPtr a    -> SPtr (substA sub a)
+      SSum ts   -> SSum [(c,substS sub s) | (c,s) <- ts]
+      SProd fs  -> SProd [(f,substS sub s) | (f,s) <- fs]
+      SExists tvs b -> let (tvs',sub') = underBinders sub tvs (tvarsS withoutBound b) (tvarsS (++) b) in SExists tvs' (substS sub' b)
+      SReuse f n p -> SReuse f n (fmap (substContents sub) p)
+      SContext f a b -> SContext f (substA sub a) (substA sub b)
+      SCell n a -> SCell n (substA sub a)
+      SOrNull b -> SOrNull (substS sub b)
+      SWorld    -> t
+
+tvarsS :: ([TVar] -> [TVar] -> [TVar]) -> SType -> [TVar]
+tvarsS bind t
+  = case t of
+      SPtr a        -> varsA a
+      SSum ts       -> concatMap (varsS . snd) ts
+      SProd fs      -> concatMap (varsS . snd) fs
+      SExists vs b  -> bind vs (varsS b)
+      SReuse _ _ p  -> maybe [] (tvarsContents bind) p
+      SContext _ a b -> varsA a ++ varsA b
+      SCell _ a     -> varsA a
+      SOrNull b     -> varsS b
+      SWorld        -> []
+  where
+    varsS = tvarsS bind
+    varsA = tvarsA bind
+
+-- Equality ignores the names of fields and constructors.
+eqS :: SType -> SType -> Bool
+eqS s t
+  = case (s,t) of
+      (SPtr a, SPtr b)       -> eqA a b
+      (SSum ss, SSum ts)     -> eqList eqS (map snd ss) (map snd ts)
+      (SProd fs, SProd gs)   -> eqList eqS (map snd fs) (map snd gs)
+      (SExists as a, SExists bs b) | length as == length bs
+        -> eqS a (substS (M.fromList (zip bs (map AVar as))) b)
+      (SReuse f n p, SReuse g m q) -> f == g && n == m && eqContentsMaybe p q
+      (SContext f a b, SContext g c d) -> f == g && eqA a c && eqA b d
+      (SCell n a, SCell m b) -> n == m && eqA a b
+      (SOrNull a, SOrNull b) -> eqS a b
+      _                      -> s == t
+
+eqR :: RType -> RType -> Bool
+eqR s t
+  = case (s,t) of
+      (RSum ss, RSum ts)     -> eqList eqR (map snd ss) (map snd ts)
+      (RProd fs, RProd gs)   -> eqList eqR (map snd fs) (map snd gs)
+      (ROrNull a, ROrNull b) -> eqR a b
+      _                      -> s == t
+
+eqList :: (a -> a -> Bool) -> [a] -> [a] -> Bool
+eqList eq xs ys = length xs == length ys && and (zipWith eq xs ys)

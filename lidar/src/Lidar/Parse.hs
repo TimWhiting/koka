@@ -44,7 +44,7 @@ unknownA :: AType
 unknownA = ACon (newHiddenName "unknown") []
 
 unknownV :: VType
-unknownV = VPtr unknownA
+unknownV = VScan (SPtr unknownA)
 
 --------------------------------------------------------------------------
 -- Tokens
@@ -372,7 +372,7 @@ tyP :: P Ty
 tyP = choice
         [ do kw "forall"; vs <- many1 tvarP; sym "."; A . AForall vs <$> aP
         , do t <- baseTyP
-             t' <- (sym "*" >> (V . VPtr <$> asA t)) <|> return t
+             t' <- (sym "*" >> (V . VScan . SPtr <$> asA t)) <|> return t
              nullable t' ]
   where
     nullable t = (sym "?" >> (asV t >>= nullable . V . orNull)) <|> return t
@@ -384,13 +384,13 @@ baseTyP
       , kw "Scalar" >> (A . AScalar <$> parensP rawP)
       , A AUnit <$ tokenP (\t -> if t == TInt 1 then Just () else Nothing)
       , do (s,r) <- pairP vP; V <$> either fail return (pairType s r)
-      , V VUnit <$ kw "I"
-      , V VWorld <$ kw "World"
-      , V . VRaw <$> rawP
+      , V unitV <$ kw "I"
+      , V (VScan SWorld) <$ kw "World"
+      , V . VRaw . RRaw <$> rawP
       , do (f,n) <- (do kw "reuse"; sym "!"; n <- intP; return (Full,n)) <|> ((,) MaybeEmpty <$> numbered "reuse")
-           V . VReuse f n <$> optionMaybe contentsP
-      , do kw "ctx"; f <- option MaybeEmpty (Full <$ sym "+"); sym "<"; a <- aP; sym ","; b <- aP; sym ">"; return (V (VCtx f a b))
-      , do n <- numbered "cell"; V . VCell n <$> anglesP aP
+           V . VScan . SReuse f n <$> optionMaybe contentsP
+      , do kw "ctx"; f <- option MaybeEmpty (Full <$ sym "+"); sym "<"; a <- aP; sym ","; b <- aP; sym ">"; return (V (VScan (SContext f a b)))
+      , do n <- numbered "cell"; V . VScan . SCell n <$> anglesP aP
       , do v <- tvarP; mts <- optionMaybe (anglesP (commaSep aP)); return (A (maybe (AVar v) (AApp v) mts))
       , A AAny <$ kw "any"
       , A (APrim PInt) <$ kw "int"
@@ -418,7 +418,10 @@ contentsP = bracketsP (do k <- (Nothing <$ kw "_") <|> (Just <$> intP)
 parenTyP :: P Ty
 parenTyP
   = choice
-      [ do kw "exists"; vs <- many1 tvarP; sym "."; b <- vP; sym ")"; return (V (VExists vs b))
+      [ do kw "exists"; vs <- many1 tvarP; sym "."; b <- vP; sym ")"
+           case b of
+             VScan s -> return (V (VScan (SExists vs s)))
+             _ -> fail ("an existential over a type that is not a scan type: " ++ ppr b)
       , do sym "\\"; vs <- many1 tvarP; sym "."; b <- aP; sym ")"; return (A (ALam vs b))
       , sym ")" >> funTail []
       , do ts <- sepBy1 sumAlt (sym "+"); sym ")"; return (A (ASum ts))
@@ -431,8 +434,9 @@ parenTyP
           [ do op <- opP
                rest <- (sym ")" >> return []) <|> (do c <- component; cs <- many (opP >> component); sym ")"; return (c:cs))
                ts <- mapM (\(l',s) -> (,) l' <$> asV s) ((l,t) : rest)
-               return (V (if op == "+" then VSum [(maybe (tagCon i) (Con . labelName) l', s) | (i,(l',s)) <- zip [0..] ts]
-                                       else VProd [(maybe (posField i) (Field . labelName) l', s) | (i,(l',s)) <- zip [0..] ts]))
+               let made = if op == "+" then sortedSum [(maybe (tagCon i) (Con . labelName) l', s) | (i,(l',s)) <- zip [0..] ts]
+                                       else sortedProd [(maybe (posField i) (Field . labelName) l', s) | (i,(l',s)) <- zip [0..] ts]
+               maybe (fail "a sum or product of mixed sorts") (return . V) made
           , do sym "~>"; s <- aP; sym ")"; a <- asA t; return (A (ALazy a s))
           , do sym ","; ps <- sepBy1 ((,) <$> modeP <*> tyP) (sym ","); sym ")"; funTail ((m,t) : ps)
           , sym ")" >> (funTail [(m,t)] <|> (A <$> asA t)) ]
@@ -843,27 +847,28 @@ dataP = do kw "data"
 -- value constructors label their product of fields, even a single field.
 valueBodyP :: Name -> P (VType,[ConLabel])
 valueBodyP tname
-  = (do r <- rawP; return (VRaw r, []))
+  = (do r <- rawP; return (VRaw (RRaw r), []))
     <|> (do lookAhead (sym "<")
             t <- vP
             case viewMixedSum t of
               Just alts -> return (t,[ConLabel (conOf tname (show c)) (fields s ++ fields r) [] | (c,s,r) <- alts])
               Nothing -> fail "expected a pair of sums with the same constructors")
     <|> (do alts <- (sym "(" *> sepBy1 altP (sym "+") <* sym ")") <|> ((:[]) <$> altP)
-            let labels = [ConLabel (conOf tname c) (fields v) [] | (c,v) <- alts]
-                ts = [unlabel v | (_,v) <- alts]
-            return (case ts of
-                      [t] -> t
-                      _   -> VSum (zip (map (Con . lblCon) labels) ts), labels))
+            let labels = [ConLabel (conOf tname c) fs [] | (c,fs,_) <- alts]
+                ts = [v | (_,_,v) <- alts]
+            t <- case ts of
+                   [t] -> return t
+                   _   -> maybe (fail "a value sum of mixed sorts") return (sortedSum (zip (map (Con . lblCon) labels) ts))
+            return (t,labels))
   where
-    altP = do c <- labelP; sym ":"; v <- vP; return (c,v)
-    fields v = case v of
-                 VProd fs -> map fst fs
-                 VExists _ b -> fields b
-                 _ -> []
+    altP = do c <- labelP; sym ":"; (fs,v) <- try oneField <|> ((\v -> (fields v,unlabel v)) <$> vP); return (c,fs,v)
+    -- a single field, which may have a pair type (see `Pretty.prettyTypeDef`)
+    oneField = do sym "("; f <- labelP; sym ":"; v <- vP; sym "("; kw "x"; sym ")"; sym ")"
+                  return ([Field (labelName f)],v)
     unlabel v = case v of
-                  VProd [(_,t)] -> t
-                  VExists vs b -> VExists vs (unlabel b)
+                  VScan (SProd [(_,t)]) -> VScan t
+                  VRaw (RProd [(_,t)]) -> rawV t
+                  VScan (SExists vs b) -> existsV vs (unlabel (VScan b))
                   _ -> v
 
 bodyP :: P Body
@@ -881,10 +886,12 @@ bodyP = (sym "(" >> (lazy <|> sumP)) <|> (BOne <$> altP')
                      return (t, case t of
                                   ABox v -> fields v
                                   _ -> []))
-    fields v = case v of
-                 VProd fs -> map fst fs
-                 VExists _ b -> fields b
-                 _ -> []
+
+-- the fields of a constructor's product, also under an existential
+fields :: VType -> [Field]
+fields v
+  | Just (_,b) <- viewExists v = fields b
+  | otherwise = maybe [] (map fst) (viewProd v)
 
 -- a constructor of a datatype: it is in the module of the datatype, and may have a local qualifier
 conOf :: Name -> String -> Name

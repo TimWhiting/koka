@@ -9,7 +9,7 @@
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 
 -- Whole-program type validation; Query implements the typing rules.
-module Lidar.Passes.CheckTypes( checkProgram, checkTypes, checkSorts ) where
+module Lidar.Passes.CheckTypes( checkProgram, checkTypes, checkParts ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
@@ -25,33 +25,43 @@ import Lidar.Passes.Common( outside, tvarsE )
 
 checkProgram :: Program -> [String]
 checkProgram prog
-  = checkSorts prog ++ [show (defName d) ++ ": " ++ err | d <- progDefs prog, Left err <- [checkPaths d >> checkTypeVars d >> checkDef (envOf prog) d]]
+  = checkParts prog ++ [show (defName d) ++ ": " ++ err | d <- progDefs prog, Left err <- [checkPaths d >> checkTypeVars d >> checkDef (envOf prog) d]]
 
--- Sums have one sort. Only mixed pairs have part projections, so a unit
--- part must be omitted, including in signatures without a definition.
-checkSorts :: Program -> [String]
-checkSorts prog = S.toList (S.fromList (concatMap check (concatMap subtypes (programTypes prog))))
+-- Types are in their canonical form (see `VType`): only mixed pairs have part projections, so
+-- a unit part is omitted, a tree of units is a scan type, and a sum of units is a raw
+-- enumeration. This holds in signatures without a definition as well.
+checkParts :: Program -> [String]
+checkParts prog = S.toList (S.fromList (concatMap check (concatMap subtypes (programTypes prog))))
   where
-    check t@(VSum _) | sortOf t == Mixed = ["sum of mixed sort: " ++ ppr t]
-    check t@(VPair s r) | s == SProd [] || r == RProd [] = ["pair with an empty part: " ++ ppr t]
-    check _ = []
+    check t = case t of
+      VPair s r | s == SProd [] || r == RProd [] -> ["pair with an empty part: " ++ ppr t]
+      VRaw r | rawV r /= t -> ["raw type without raw leaves: " ++ ppr t]
+      VScan (SSum ts) | all ((== Unit) . sortOf . VScan . snd) ts -> ["scan sum of units: " ++ ppr t]
+      _ -> []
 
 -- a type and the types in it, also under pointers and in function types
 subtypes :: VType -> [VType]
 subtypes t
   = t : case t of
-          VPtr a -> inA a
-          VSum ts -> concatMap (subtypes . snd) ts
-          VProd fs -> concatMap (subtypes . snd) fs
-          VExists _ b -> subtypes b
-          VReuse _ _ p -> maybe [] (\(Contents _ _ s) -> subtypes s) p
-          VCtx _ a b -> inA a ++ inA b
-          VCell _ a -> inA a
-          VOrNull b -> subtypes b
-          VUnit -> []
-          VRaw _ -> []
-          VWorld -> []
+          VScan s -> inS s
+          VRaw r -> inR r
+          VPair s r -> subtypes (VScan s) ++ subtypes (rawV r)
   where
+    inS s = case s of
+      SPtr a -> inA a
+      SSum ts -> concatMap (subtypes . VScan . snd) ts
+      SProd fs -> concatMap (subtypes . VScan . snd) fs
+      SExists _ b -> subtypes (VScan b)
+      SReuse _ _ p -> maybe [] (\(Contents _ _ x) -> subtypes x) p
+      SContext _ a b -> inA a ++ inA b
+      SCell _ a -> inA a
+      SOrNull b -> subtypes (VScan b)
+      SWorld -> []
+    inR r = case r of
+      RSum ts -> concatMap (subtypes . rawV . snd) ts
+      RProd fs -> concatMap (subtypes . rawV . snd) fs
+      ROrNull b -> subtypes (rawV b)
+      RRaw _ -> []
     inA a = case a of
       ABox v -> subtypes v
       ASum ts -> concatMap (inA . snd) ts
@@ -68,7 +78,7 @@ programTypes :: Program -> [VType]
 programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (progDefs prog)
                     ++ concatMap (\d -> vars (tdefParams d) ++ body (tdefBody d)) (M.elems (progTypes prog))
   where
-    vars = map (VPtr . AVar)
+    vars = map (VScan . SPtr . AVar)
     sig s = case s of
       SigFun vs ps _ r _ -> vars vs ++ (r : map snd ps)
       SigVal vs t -> vars vs ++ [t]
@@ -102,8 +112,8 @@ programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (pr
                      Jump _ ts _ -> concatMap at ts
                      Call _ ts _ -> concatMap at ts
                      LetCast _ b _ _ -> at b
-                     Gen vs _ -> map (VPtr . AVar) vs
-                     Unpack _ vs _ _ -> map (VPtr . AVar) vs
+                     Gen vs _ -> map (VScan . SPtr . AVar) vs
+                     Unpack _ vs _ _ -> map (VScan . SPtr . AVar) vs
                      _ -> []
     vt v = here ++ getConst (descendV (Const . avTypes) (Const . vt) v)
       where here = case v of
@@ -127,7 +137,7 @@ programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (pr
 -- their paths, so the elaborated program is checked for these only, not by `checkPaths`.
 checkTypes :: Program -> [String]
 checkTypes prog
-  = checkSorts prog ++ [show (defName d) ++ ": " ++ err | d <- progDefs prog, Left err <- [checkTypeVars d >> checkDef (envOf prog) d]]
+  = checkParts prog ++ [show (defName d) ++ ": " ++ err | d <- progDefs prog, Left err <- [checkTypeVars d >> checkDef (envOf prog) d]]
 
 -- The variables are named by their paths (see `Syntax.Path`): the binder of a destructuring
 -- of a variable is the variable followed by the step of the form, every other binder is a

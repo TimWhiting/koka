@@ -7,13 +7,13 @@
 -----------------------------------------------------------------------------
 
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
-module Backend.Typed.Elab.Coerce( caseValue, unpackK, joinProduct, coerce, coerceInst, coerceExpr, coerceYielded, coerceResult, coerceTested, Test(..), yieldingCase, genVal, genPtr, applyFun, wrapped ) where
+module Backend.Typed.Elab.Coerce( caseValue, unpackK, joinFields, coerce, coerceInst, coerceExpr, coerceYielded, coerceResult, coerceTested, Test(..), yieldingCase, genVal, genPtr, applyFun, wrapped ) where
 
 import qualified Data.Map as M
 import Data.List( sortOn )
 import Data.Maybe( isJust )
 import Lidar.Syntax
-import Lidar.Build( K, compose, pairParts, fieldsOf, packPayload, mixedInj, prodVal, castTo, retToken, bindToken, yieldedWith )
+import Lidar.Build( K, compose, pairParts, fieldsOf, mixedInj, prodVal, castTo, retToken, bindToken, yieldedWith )
 import Lidar.Traversal( child, hasRegion )
 import Lidar.Types
 import Lidar.Elab.TypeMatch( match )
@@ -70,12 +70,11 @@ boxV t v
   | isMultiSum t = do r <- fresh "b"
                       body <- leafAV (VScan (SPtr (boxA t))) t v (\i a -> return (Ret (Ptr (boxA t) (injA (shapeLeaves t) i a))))
                       return (Let r (VScan (SPtr (boxA t))) body, Var r)
-  | VRaw' (RRaw r) <- t  = return (id, Ptr (AScalar r) (Scalar v))
+  | VRaw (RRaw r) <- t  = return (id, Ptr (AScalar r) (Scalar v))
   | Just s <- scalarField t = do (k1,w) <- fieldOf t v
                                  (k2,b) <- boxV s w
                                  return (k1 . k2, b)
-  | otherwise    = do (k,w) <- packPayload fresh t v
-                      return (k, Ptr (boxA t) (boxLeaf t w))
+  | otherwise    = return (id, Ptr (boxA t) (boxLeaf t v))
 
 -- the only field `w` of `v : t` (`scalarField`)
 fieldOf :: VType -> VVal -> E (K,VVal)
@@ -98,15 +97,14 @@ leafAV res t v k
   | Just ts <- valueAlts t, isMultiSum t
   = caseValue res t v id $ \i w ->
       leafAV res (snd (ts !! i)) w (k . (+ (leafStarts ts !! i)))
-  | otherwise = do (p,w) <- packPayload fresh t v
-                   p <$> k 0 (boxLeaf t w)
+  | otherwise = k 0 (boxLeaf t v)
 
 -- Match in the requested order. The two tags of a mixed sum always agree.
 caseValue :: VType -> VType -> VVal -> (Int -> Int) -> (Int -> VVal -> E VExpr) -> E VExpr
 caseValue res t v order branch
   = case t of
       VScan (SSum ts) -> cases v ts order branch
-      VRaw' (RSum ts) -> cases v ts order branch
+      VRaw (RSum ts) -> cases v ts order branch
       VPair (SSum ss) (RSum rs) | Just ts <- viewMixedSum t ->
         do (k,[s,r]) <- fieldsOf fresh [scanField,rawField] v
            fmap k $ cases s ss order $ \i x ->
@@ -143,11 +141,7 @@ unboxAV t a
         do r <- fresh "s"
            body <- caseSum (leafCons ts) (shapeLeaves t) a (\j y -> (\(k,w) -> k (Ret w)) <$> unboxLeaf t j y)
            return (Let r t body, Var r)
-      VRaw' (RRaw _) -> unbox Unscalar
-      VScan SProd{} -> unboxPayload t a
-      VRaw' RProd{} -> unboxPayload t a
-      VPair{} -> unboxPayload t a
-      VScan SExists{} -> unboxPayload t a
+      VRaw (RRaw _) -> unbox Unscalar
       _ -> unbox Unbox
   where
     unbox form = do x <- fresh "x"
@@ -166,32 +160,18 @@ unboxLeaf t j y
                  return (k . p, mixedInj parts i s r)
   -- Non-unit leaves are always boxed by boxLeaf, even raw scalars.
   | VScan (SProd []) <- t = return (id, UnitV)
-  | otherwise = unboxPayload t y
+  | otherwise = do x <- fresh "x"
+                   return (Unbox y x, Var x)
 
 unpackK :: VVal -> [TVar] -> E (K,VVal)
 unpackK v ids = do u <- fresh "e"
                    return (Unpack v ids u, Var u)
 
-unboxPayload :: VType -> Path -> E (K,VVal)
-unboxPayload t y = do x <- fresh "x"
-                      (k,w) <- unpackPayload t (Var x)
-                      return (Unbox y x . k,w)
-
-unpackPayload :: VType -> VVal -> E (K,VVal)
-unpackPayload t v
-  | VPair{} <- boxPayload t
-  = do (p,[s,r]) <- fieldsOf fresh [scanField,rawField] v
-       (q,w) <- joinProduct t s r
-       return (p . q,w)
-  | otherwise = return (id,v)
-
--- Restore source field order before binding a constructor pattern.
-joinProduct :: VType -> VVal -> VVal -> E (K,VVal)
-joinProduct t s r
-  | VPair{} <- t = return (id,Pair s r)
-  | sortOf t == Raw = return (id,r)
-  | sortOf t /= Mixed = return (id,s)
-  | Just fs <- viewProd t
+-- The fields `fs` of a constructor from the scan part `s` and the raw part `r` of its payload,
+-- in source order, before binding a constructor pattern: their product if they have one sort.
+joinFields :: [(Field,VType)] -> VVal -> VVal -> E (K,VVal)
+joinFields fs s r
+  | length fs > 1, sortOf t == Mixed
   = do let ts = zip [0::Int ..] (map snd fs)
            part side w = do let indices = map fst (partFields side ts)
                                 names = map fst (partFields side fs)
@@ -199,9 +179,10 @@ joinProduct t s r
                             return (k, M.fromList (zip indices vs))
        (p,ss) <- part Scan s
        (q,rs) <- part Raw r
-       (ks,vs) <- unzip <$> sequence [joinProduct u (M.findWithDefault UnitV i ss) (M.findWithDefault UnitV i rs) | (i,u) <- ts]
+       (ks,vs) <- unzip <$> sequence [joinFields [f] (M.findWithDefault UnitV i ss) (M.findWithDefault UnitV i rs) | (i,f) <- zip [0..] fs]
        return (p . q . compose ks, prodVal vs)
-  | otherwise = failE "expected a mixed product"
+  | otherwise = return (id, case sortOf t of { Raw -> r; Mixed -> Pair s r; _ -> s })
+  where t = prodFields fs
 
 -- whether two types differ only in their `?`s and tokens, but not in a token at the top, so
 -- that a cast (`castV`, `castE`) or a trusted removal of a `?` (`checked`) relates them

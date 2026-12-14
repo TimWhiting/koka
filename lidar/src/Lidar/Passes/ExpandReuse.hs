@@ -78,14 +78,14 @@ fresh :: String -> X Name
 fresh s = state (\(n,u) -> let (x,n') = freshNameFrom s n in (x,(n',u)))
 
 fullOf :: [(Path,VType)] -> Full
-fullOf bs = S.fromList [x | (x,VReuse Full _ _) <- bs]
+fullOf bs = S.fromList [x | (x,VScan (SReuse Full _ _)) <- bs]
 
 -- the type of a binder, without the tag of its description if a case forgot it
 untagged :: Path -> VType -> X VType
 untagged x t
   = do u <- gets snd
        return (case t of
-                 VReuse f n (Just (Contents _ v s)) | S.member x u -> VReuse f n (Just (Contents Nothing v s))
+                 VScan (SReuse f n (Just (Contents _ v s))) | S.member x u -> VScan (SReuse f n (Just (Contents Nothing v s)))
                  _ -> t)
 
 exE :: Full -> VExpr -> X VExpr
@@ -219,7 +219,7 @@ hoist u = runStateT (descendV hoistA hoistV u) []
     hoistV v = case v of
                  Ptr a c | holes v == 0 && allocates c
                    -> do y <- lift (root <$> fresh "alloc")
-                         modify (++ [(y,VPtr a,v)])
+                         modify (++ [(y,VScan (SPtr a),v)])
                          return (Var y)
                  _ -> descendV hoistA hoistV v
     hoistA = descendA pure hoistA hoistV
@@ -258,9 +258,9 @@ pick :: (Path -> Bool) -> VExpr -> Maybe (VVal,Mode,VType)
 pick may stmt = getFirst (foldMap (First . pickV) (values stmt))
   where
     pickV v = case v of
-                Context b k@(Ptr a _) -> pickV k <|> self Unique (VCtx Full a b)
+                Context b k@(Ptr a _) -> pickV k <|> self Unique (VScan (SContext Full a b))
                 Ptr a c | holes v == 0, Just r <- boxCredit c, may r
-                  -> inner <|> self Owned (VPtr a)
+                  -> inner <|> self Owned (VScan (SPtr a))
                 _ -> inner
       where
         self m t = if any may (credits v) then Just (v,m,t) else Nothing

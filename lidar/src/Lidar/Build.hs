@@ -12,7 +12,7 @@ module Lidar.Build where
 
 import Lidar.Syntax
 import Lidar.Traversal( child )
-import Lidar.Types( Sort(..), alphaEq, boxPayload, partType, partFields, prodV, sortOf, unNull, unToken, yields )
+import Lidar.Types( Sort(..), alphaEq, partFields, prodFields, prodV, rawPart, scanPart, sortOf, unNull, unToken, yields )
 
 -- A continuation that wraps an expression.
 type K = VExpr -> VExpr
@@ -25,7 +25,7 @@ compose = foldr (.) id
 retToken :: Monad m => (String -> m Path) -> VType -> VVal -> VVal -> m VExpr
 retToken fresh t v k
   = case t of
-      VRaw' _ -> return (Ret (Pair k v))
+      VRaw _ -> return (Ret (Pair k v))
       VPair{} -> do (p,s,r) <- pairParts fresh t v
                     return (p (Ret (Pair (Tuple [s,k]) r)))
       _ -> return (Ret (Tuple [v,k]))
@@ -46,7 +46,7 @@ pairParts fresh t v
 bindToken :: VType -> Path -> Path -> Path -> K
 bindToken t x y k
   = case t of
-      VRaw' _ -> Proj (Var x) 1 y . Proj (Var x) 0 k
+      VRaw _ -> Proj (Var x) 1 y . Proj (Var x) 0 k
       VPair{} -> let a = child x (SField 0 scanField)
                      b = child x (SField 1 rawField)
                      s = child a (SField 0 (posField 0))
@@ -69,11 +69,11 @@ castTo u w z k
   | alphaEq u w = k (Var z)
   | otherwise
   = case (u,w) of
-      (VPtr _, VPtr b) -> let zc = child z SCast in LetCast (Var z) b zc <$> k (Var zc)
-      (VOrNull s, VOrNull t) -> let zs = child z SSome
-                                in IsNull (Var z) <$> k (Null t) <*> ((,) zs <$> castTo s t zs (k . Some))
-      (_, VOrNull t) -> castTo u t z (k . Some)
-      (VProd fs, VProd gs) | length fs == length gs
+      (VScan (SPtr _), VScan (SPtr b)) -> let zc = child z SCast in LetCast (Var z) b zc <$> k (Var zc)
+      (VScan (SOrNull s), VScan (SOrNull t)) -> let zs = child z SSome
+                                                in IsNull (Var z) <$> k (Null (VScan t)) <*> ((,) zs <$> castTo (VScan s) (VScan t) zs (k . Some))
+      (_, VScan (SOrNull t)) -> castTo u (VScan t) z (k . Some)
+      _ | Just fs <- viewProd u, Just gs <- viewProd w, length fs == length gs
         -> let xs = [child z (SField i f) | (i,(f,_)) <- zip [0..] fs]
                go acc [] = case (w,reverse acc) of
                              (VPair{},[s,r]) -> k (Pair s r)
@@ -89,13 +89,11 @@ prodVal [v] = v
 prodVal vs  = Tuple vs
 
 -- The sum `⊕ᵢ ⟨Sᵢ | Rᵢ⟩` of alternatives with a scan part Sᵢ and a raw part Rᵢ (`Types.sortOf`)
--- as a scan sum `⊕ᵢ Sᵢ` and a raw sum `⊕ᵢ Rᵢ` with the same constructors, in a product. Where
+-- as the pair of a scan sum `⊕ᵢ Sᵢ` and a raw sum `⊕ᵢ Rᵢ` with the same constructors. Where
 -- the parts of one sort are all units, it is only the sum of the other sort; a sum of units is
 -- an enumeration, so a raw sum. `Representation.viewMixedSum` recognises it.
 mixedSum :: [(Con,VType,VType)] -> VType
-mixedSum alts = case sumParts alts UnitV UnitV of
-                  [(s,_),(r,_)] -> boxPayload (prodV [s,r])
-                  xs -> prodV (map fst xs)
+mixedSum alts = prodV (map fst (sumParts alts UnitV UnitV))
 
 -- the alternative i of a `mixedSum`, given its scan part and its raw part
 mixedInj :: [(Con,VType,VType)] -> Int -> VVal -> VVal -> VVal
@@ -105,40 +103,29 @@ mixedInj alts i s r = case [Inj i t v | (t,v) <- sumParts alts s r] of
 
 -- the sums of a `mixedSum`, each with the value of its part
 sumParts :: [(Con,VType,VType)] -> VVal -> VVal -> [(VType,VVal)]
-sumParts alts s r = [(VSum ss, s) | scan] ++ [(VSum rs, r) | not scan || fields rs]
+sumParts alts s r = [(VScan (SSum [(c,scanPart x) | (c,x,_) <- alts]), s) | scan]
+                    ++ [(VRaw (RSum [(c,raw y) | (c,_,y) <- alts]), r) | not scan || fields rs]
   where
-    ss = [(c,x) | (c,x,_) <- alts]
-    rs = [(c,y) | (c,_,y) <- alts]
-    fields = any ((/= Unit) . sortOf . snd)
-    scan = fields ss
+    raw y = maybe (rawPart y) id (viewRaw y)   -- the units of an enumeration are raw
+    rs = [y | (_,_,y) <- alts]
+    fields = any ((/= Unit) . sortOf)
+    scan = fields [x | (_,x,_) <- alts]
 
--- The value of a box payload, in the order of Types.boxPayload.
-packPayload :: MonadFail m => (String -> m Path) -> VType -> VVal -> m (K,VVal)
-packPayload fresh t v
-  | VPair{} <- boxPayload t
-  = do (k,s,r) <- splitProduct fresh t v
-       return (k,Pair s r)
-  | otherwise = return (id,v)
-
--- Separate the fields of a mixed constructor, also splitting nested products.
-splitProduct :: MonadFail m => (String -> m Path) -> VType -> VVal -> m (K,VVal,VVal)
-splitProduct fresh t v
-  | VPair{} <- t = pairParts fresh t v
-  | sortOf t == Raw = return (id,UnitV,v)
-  | sortOf t /= Mixed = return (id,v,UnitV)
-  | VExists tvs b <- t
-  = do y <- fresh "e"
-       let p = Unpack v tvs y
-       (q,s,r) <- splitProduct fresh b (Var y)
-       (st,_) <- either fail return (partType Scan t)
-       return (p . q, Pack st (map AVar tvs) s,r)
-  | VProd fs <- t
-  = do (p,vs) <- fieldsOf fresh (map fst fs) v
-       let ts = map snd fs
-       (ks,ss,rs) <- unzip3 <$> sequence (zipWith (splitProduct fresh) ts vs)
-       let part side ws = prodVal (map fst (partFields side (zip ws ts)))
-       return (p . compose ks, part Scan ss, part Raw rs)
-  | otherwise = fail "expected a mixed product"
+-- The value of the product `Types.prodFields fs` of fields with the values vs. Fields of
+-- different sorts are split into a pair, and the parts of a mixed field are projected.
+packFields :: Monad m => (String -> m Path) -> [(Field,VType)] -> [VVal] -> m (K,VVal)
+packFields fresh fs vs
+  | VPair{} <- prodFields fs, length fs > 1
+  = do (ks,ss,rs) <- unzip3 <$> sequence (zipWith part ts vs)
+       let side s ws = prodVal (map fst (partFields s (zip ws ts)))
+       return (compose ks, Pair (side Scan ss) (side Raw rs))
+  | otherwise = return (id,prodVal vs)
+  where
+    ts = map snd fs
+    part t v = case sortOf t of
+                 Mixed -> pairParts fresh t v
+                 Raw -> return (id,UnitV,v)
+                 _ -> return (id,v,UnitV)
 
 -- Undo prodVal, projecting only when the product is not already a tuple.
 fieldsOf :: Monad m => (String -> m Path) -> [Field] -> VVal -> m (K,[VVal])
@@ -156,5 +143,5 @@ fieldsOf fresh fs v
 padFields :: [VType] -> [VVal] -> [VVal]
 padFields fields vs = vs ++ map zero (drop (length vs) fields)
   where
-    zero (VRaw RFloat64) = Lit (LitFloat 0)
+    zero (VRaw (RRaw RFloat64)) = Lit (LitFloat 0)
     zero _ = Lit (LitChar '\0')

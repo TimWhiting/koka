@@ -5,7 +5,6 @@
 -- terms of the Apache License, Version 2.0. A copy of the License can be
 -- found in the LICENSE file at the root of this distribution.
 -----------------------------------------------------------------------------
-{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 
 {- The typed intermediate language.
@@ -216,10 +215,15 @@ data Side = Whnf | Delay
 -- - Types are equal up to renaming of bound variables and β-reduction.
 -- - A type is *trivial* if it contains no pointers (`Passes.Common.trivialTy`): `𝟙`, raw
 --   types, and sums, products, existentials and named types of trivial types.
--- - The alternatives of ⊕ᵢ Vᵢ must all be scan types or all raw types (`Types.sortOf`).
---   Unit fits either sort. Scan sums have a boxed tag and raw sums have a raw tag.
---   A sum of units is a raw enumeration. A pair ⟨S | R⟩ has a scan part and a raw part.
---   A unit part is omitted. Ordinary mixed products remain during the migration.
+-- - Every unboxed type is a pair ⟨S | R⟩ of a *scan type* S (pointers, linear resources, and
+--   sums and products of them) and a *raw type* R (raw values, enumerations, and sums and
+--   products of them). A part that is 𝟙 is left out: `VScan S` is ⟨S | 𝟙⟩, `VRaw R` is
+--   ⟨𝟙 | R⟩, and `VPair S R` has both parts (`pairV`). A tree of units is spelled as a scan
+--   type (`rawV`). The pair is the only form that mixes the sorts: the fields of a product
+--   and the alternatives of a sum all have the sort of the product or sum. Its parts are its
+--   fields 0 (`scan`) and 1 (`raw`), and it is laid out with the scan part first.
+-- - Scan sums have a boxed tag and raw sums have a raw tag. A scan sum has at least one
+--   alternative that is not a unit; a sum of units is a raw enumeration.
 -- - `|V|` is the size of the heap block of a `Box V` (`Layout.blockSize`); unit has a block
 --   with just a header. Fields are laid out in memory order, whatever the order of a product.
 --   Heap blocks never contain credits or cells.
@@ -235,133 +239,116 @@ data Side = Whnf | Delay
 --   never duplicated or dropped, but consumed by `[memoize]`, `[if-unique-cell]`, or a call or
 --   jump with a cell parameter. They never occur inside another type or a closure. A `cell_n` can be used where `cell_m` is expected if m ≤ n.
 -- - `V?` is a `V` or its null, a dummy value (see "Nullable values" above), with the layout
---   of `V`.
+--   of `V`. The `?` of a pair is on its scan part (`Types.orNull`).
 -- - `World` is the world token (see "The world token" above), with the layout of `𝟙`. Like a
 --   cell, it is linear, but it may be a field of a product.
--- Products, sums and nullable types stay at V level only when their children
--- cannot yet be put in one sort (mixed products and existential binders).
--- In particular, keep malformed sums representable for CheckTypes.checkSorts.
-data VType = VScan SType
-           | VRaw' RType                -- VRaw is the old primitive pattern below
-           | VPair SType RType         -- ⟨S | R⟩, both parts present
-           | VProduct [(Field,VType)]
-           | VAlternatives [(Con,VType)]
-           | VExistential [TVar] VType       -- ∃ā. V
-           | VNullable VType
+-- - Existentials bind type variables of the scan part only, as raw types have none.
+data VType = VScan SType                -- ⟨S | 𝟙⟩
+           | VRaw RType                 -- ⟨𝟙 | R⟩
+           | VPair SType RType          -- ⟨S | R⟩, both parts present
            deriving (Eq,Ord,Show)
 
 data SType = SPtr AType                 -- A*
-           | SProd [(Field,SType)]      -- 𝟙 is the empty product
-           | SSum [(Con,SType)]         -- at least one non-unit alternative
+           | SProd [(Field,SType)]      -- ⊗ᵢ fᵢ: Sᵢ; 𝟙 is the empty product
+           | SSum [(Con,SType)]         -- ⊕ᵢ Sᵢ, with at least one non-unit alternative
            | SExists [TVar] SType       -- ∃ā. S
-           | SReuse Fill Int (Maybe Contents)
-           | SContext Fill AType AType
-           | SCell Int AType
-           | SOrNull SType
-           | SWorld
+           | SReuse Fill Int (Maybe Contents)  -- ◇n[k; p : V] or ◆n[k; p : V]
+           | SContext Fill AType AType  -- ctx⟨A,B⟩ or ctx⁺⟨A,B⟩
+           | SCell Int AType            -- cell_n⟨τ⟩
+           | SOrNull SType              -- S?
+           | SWorld                     -- World
            deriving (Eq,Ord,Show)
 
 data RType = RRaw Raw
-           | RProd [(Field,RType)]      -- 𝟙 is the empty product
-           | RSum [(Con,RType)]         -- includes enumerations
-           | ROrNull RType
+           | RProd [(Field,RType)]      -- ⊗ᵢ fᵢ: Rᵢ
+           | RSum [(Con,RType)]         -- ⊕ᵢ Rᵢ, including enumerations
+           | ROrNull RType              -- R?
            deriving (Eq,Ord,Show)
 
--- Compatibility views for unsplit clients. A unit-only tree belongs to either
--- sort. At V level always return its scan spelling, even when projecting a raw
--- field or an enum alternative, so that structural equality is stable.
+-- the unit type 𝟙
+unitV :: VType
+unitV = VScan unitS
+
+unitS :: SType
+unitS = SProd []
+
+-- ⟨𝟙 | R⟩, spelled as a scan type if R is a tree of units
+rawV :: RType -> VType
+rawV r = maybe (VRaw r) VScan (unitTree r)
+  where
+    unitTree (RProd fs) = SProd <$> traverse (traverse unitTree) fs
+    unitTree (ROrNull t) = SOrNull <$> unitTree t
+    unitTree _ = Nothing
+
+-- ⟨S | R⟩, leaving out a part that is 𝟙
+pairV :: SType -> RType -> VType
+pairV (SProd []) r = rawV r
+pairV s (RProd []) = VScan s
+pairV s r = VPair s r
+
+-- the scan part of a type that has no raw part (also a tree of units)
 viewScan :: VType -> Maybe SType
 viewScan (VScan s) = Just s
 viewScan _ = Nothing
 
+-- the raw part of a type that has no scan part (also a tree of units)
 viewRaw :: VType -> Maybe RType
-viewRaw (VRaw' r) = Just r
-viewRaw (VScan (SProd fs)) = RProd <$> traverse (traverse (viewRaw . VScan)) fs
-viewRaw (VScan (SOrNull s)) = ROrNull <$> viewRaw (VScan s)
+viewRaw (VRaw r) = Just r
+viewRaw (VScan s) = units s
+  where
+    units (SProd fs) = RProd <$> traverse (traverse units) fs
+    units (SOrNull t) = ROrNull <$> units t
+    units _ = Nothing
 viewRaw _ = Nothing
 
-rawV :: RType -> VType
-rawV r = maybe (VRaw' r) VScan (unit r)
-  where
-    unit (RProd fs) = SProd <$> traverse (traverse unit) fs
-    unit (ROrNull t) = SOrNull <$> unit t
-    unit _ = Nothing
-
-pattern VPtr :: AType -> VType
-pattern VPtr a = VScan (SPtr a)
-
-pattern VUnit :: VType
-pattern VUnit = VScan (SProd [])
-
-pattern VRaw :: Raw -> VType
-pattern VRaw r = VRaw' (RRaw r)
-
-pattern VReuse :: Fill -> Int -> Maybe Contents -> VType
-pattern VReuse f n p = VScan (SReuse f n p)
-
-pattern VCtx :: Fill -> AType -> AType -> VType
-pattern VCtx f a b = VScan (SContext f a b)
-
-pattern VCell :: Int -> AType -> VType
-pattern VCell n a = VScan (SCell n a)
-
-pattern VWorld :: VType
-pattern VWorld = VScan SWorld
-
--- Prefer scan for all-unit products and raw for all-unit sums.
-pattern VProd :: [(Field,VType)] -> VType
-pattern VProd fs <- (viewProd -> Just fs) where
-  VProd fs
-    | Just ss <- traverse (traverse viewScan) fs = VScan (SProd ss)
-    | Just rs <- traverse (traverse viewRaw) fs = VRaw' (RProd rs)
-    | otherwise = VProduct fs
-
+-- The fields of a product, or the parts of a pair, for `[proj]`.
 viewProd :: VType -> Maybe [(Field,VType)]
 viewProd (VScan (SProd [])) = Nothing
 viewProd (VScan (SProd fs)) = Just (map (fmap VScan) fs)
-viewProd (VRaw' (RProd fs)) = Just (map (fmap rawV) fs)
+viewProd (VRaw (RProd fs)) = Just (map (fmap rawV) fs)
 viewProd (VPair s r) = Just [(scanField,VScan s),(rawField,rawV r)]
-viewProd (VProduct fs) = Just fs
 viewProd _ = Nothing
 
-pattern VSum :: [(Con,VType)] -> VType
-pattern VSum ts <- (viewSum -> Just ts) where
-  VSum ts
-    | Just rs <- traverse (traverse viewRaw) ts = VRaw' (RSum rs)
-    | Just ss <- traverse (traverse viewScan) ts = VScan (SSum ss)
-    | otherwise = VAlternatives ts
-
+-- The alternatives of a sum, for `[inj]` and `[case-v]`.
 viewSum :: VType -> Maybe [(Con,VType)]
 viewSum (VScan (SSum ts)) = Just (map (fmap VScan) ts)
-viewSum (VRaw' (RSum ts)) = Just (map (fmap rawV) ts)
-viewSum (VAlternatives ts) = Just ts
+viewSum (VRaw (RSum ts)) = Just (map (fmap rawV) ts)
 viewSum _ = Nothing
 
--- In a box only the scan part needs witnesses. The transitional V-level
--- form still represents unsplit products and vacuous binders over raw data.
-pattern VExists :: [TVar] -> VType -> VType
-pattern VExists vs b <- (viewExists -> Just (vs,b)) where
-  VExists vs (VScan s) = VScan (SExists vs s)
-  VExists vs b = VExistential vs b
+-- the product of fields of one sort (a tree of units is a scan product)
+sortedProd :: [(Field,VType)] -> Maybe VType
+sortedProd fs
+  | Just ss <- traverse (traverse viewScan) fs = Just (VScan (SProd ss))
+  | Just rs <- traverse (traverse viewRaw) fs = Just (VRaw (RProd rs))
+  | otherwise = Nothing
 
-viewExists :: VType -> Maybe ([TVar],VType)
-viewExists (VScan (SExists vs s)) = Just (vs,VScan s)
-viewExists (VExistential vs b) = Just (vs,b)
-viewExists _ = Nothing
+-- the sum of alternatives of one sort (a sum of units is a raw enumeration)
+sortedSum :: [(Con,VType)] -> Maybe VType
+sortedSum ts
+  | Just rs <- traverse (traverse viewRaw) ts = Just (VRaw (RSum rs))
+  | Just ss <- traverse (traverse viewScan) ts = Just (VScan (SSum ss))
+  | otherwise = Nothing
 
-pattern VOrNull :: VType -> VType
-pattern VOrNull t <- (viewOrNull -> Just t) where
-  VOrNull (VScan s) = VScan (SOrNull s)
-  VOrNull (VRaw' r) = VRaw' (ROrNull r)
-  VOrNull t = VNullable t
+-- `∃ā. V`, which binds the variables in the scan part
+existsV :: [TVar] -> VType -> VType
+existsV [] t = t
+existsV tvs t
+  = case t of
+      VScan s -> VScan (SExists tvs s)
+      VPair s r -> VPair (SExists tvs s) r
+      VRaw _ -> t
 
+-- the type V of `V?`, for `[is-null]`: the `?` of a scan or raw type (a pair is tested by its
+-- scan part)
 viewOrNull :: VType -> Maybe VType
 viewOrNull (VScan (SOrNull s)) = Just (VScan s)
-viewOrNull (VRaw' (ROrNull r)) = Just (rawV r)
-viewOrNull (VNullable t) = Just t
+viewOrNull (VRaw (ROrNull r)) = Just (rawV r)
 viewOrNull _ = Nothing
 
-{-# COMPLETE VPtr, VUnit, VSum, VProd, VRaw, VExists, VReuse, VCtx, VCell, VOrNull, VWorld #-}
+-- the binders and body of `∃ā. S`, for `[unpack]`
+viewExists :: VType -> Maybe ([TVar],VType)
+viewExists (VScan (SExists vs s)) = Just (vs,VScan s)
+viewExists _ = Nothing
 
 -- raw types: unboxed primitive values, named by their C type (Koka's `TypeInfo.rawType`; the
 -- unsigned integer types wider than `uint8` are only Lean's)
@@ -737,7 +724,8 @@ data VVal
   --  ──────────────────────────────────────────────── [tuple]
   --   Γ₁, ..., Γₙ ⊢ (v₁, ..., vₙ) :q ⊗ᵢ fᵢ: Vᵢ
   --
-  -- The fields are named by their position (`posField`).
+  -- The fields are named by their position (`posField`). The Vᵢ all have the same sort, so
+  -- the product is a scan type or a raw type (`sortedProd`); a pair builds a mixed value.
   | Tuple [VVal]
 
   --   Γ₁ ⊢ s :q S    Γ₂ ⊢ r : R

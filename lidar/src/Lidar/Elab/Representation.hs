@@ -18,14 +18,14 @@ module Lidar.Elab.Representation( rep, boxrep, boxA, shapeLeaves, leafCons
 import qualified Data.Map as M
 import Lidar.Name( Name )
 import Lidar.Build( mixedInj )
-import Lidar.Types( boxPayload, prodV, Sort(..), sortOf, Sub, atAny, underNull, withToken, unToken, isToken, inst, tokenParam )
+import Lidar.Types( prodV, Sub, atAny, underNull, withToken, unToken, isToken, inst, tokenParam )
 import Lidar.Syntax
 import Lidar.Layout( leaves, isEnum )
 import Lidar.Traversal( child )
 
 -- a value at a type variable: `a*`
 varV :: TVar -> VType
-varV v = VPtr (AVar v)
+varV v = VScan (SPtr (AVar v))
 
 -- The index of an alternative is its position among the constructors. Filtering alternatives
 -- preserves their indices.
@@ -38,17 +38,17 @@ sumOf ts = ASum (sumAlts ts)
 
 -- the boxed type that instantiates a type variable for a Koka type argument of type `V` (Koka's
 -- `box`); a closure there takes and returns `boxrep`s of its types (Koka's `boxedFunType`).
--- `rep` is idempotent (`rep (VPtr (rep t)) == rep t`), so that
+-- `rep` is idempotent (`rep (VScan (SPtr (rep t))) == rep t`), so that
 -- `list<() -> a>[a := rep float64]` is `list<rep (() -> float64)>` without a deep coercion.
 rep :: VType -> AType
 rep t
   = case t of
-      VPtr a -> boxFunA a
+      VScan (SPtr a) -> boxFunA a
       _      -> boxA t
 
 -- the representation of a value of type `V` at a type variable
 boxrep :: VType -> VType
-boxrep t = VPtr (rep t)
+boxrep t = VScan (SPtr (rep t))
 
 -- A result that may yield stays one (`boxrep(W)?`), and the token stays a token
 -- (`(boxrep(V), World) -> boxrep(W)? ⊗ World`).
@@ -76,8 +76,8 @@ boxFunA a
 boxA :: VType -> AType
 boxA t
   = case t of
-      VSum [(_,s)] -> boxA s
-      VRaw r   -> AScalar r
+      _ | Just [(_,s)] <- viewSum t -> boxA s
+      VRaw (RRaw r)   -> AScalar r
       _ | Just s <- scalarField t -> boxA s
         | otherwise -> shapeA t
 
@@ -86,9 +86,9 @@ boxA t
 scalarField :: VType -> Maybe VType
 scalarField t
   = case (t, leaves t) of
-      (VSum _, _)      -> Nothing
-      (VRaw _, _)      -> Nothing
-      (_, [s@(VRaw _)]) -> Just s
+      _ | Just _ <- viewSum t -> Nothing
+      (VRaw (RRaw _), _)      -> Nothing
+      (_, [s@(VRaw (RRaw _))]) -> Just s
       (_, [s]) | isEnum s -> Just s
       _                -> Nothing
 
@@ -105,17 +105,8 @@ shapeLeaves :: VType -> [AType]
 shapeLeaves t
   | Just ts@(_:_) <- valueAlts t = concatMap (shapeLeaves . snd) ts
   | otherwise = case t of
-      VUnit   -> [AUnit]
-      VSum _      -> [ABox t]
-      VPtr _      -> [ABox t]
-      VProd _     -> [ABox (boxPayload t)]
-      VRaw _      -> [ABox t]
-      VExists _ _ -> [ABox (boxPayload t)]
-      VReuse _ _ _  -> [ABox t]
-      VCtx _ _ _  -> [ABox t]
-      VCell _ _   -> [ABox t]
-      VOrNull _   -> [ABox t]
-      VWorld      -> [ABox t]
+      VScan (SProd []) -> [AUnit]
+      _ -> [ABox t]
 
 tapp :: VVal -> [AType] -> VVal
 tapp v []  = v
@@ -142,15 +133,14 @@ caseSum cons shapes a branch
 -- occur in its fields, which are units apart from `w`
 withField :: VType -> VVal -> VVal
 withField t w
-  = case t of
-      VProd fs -> Tuple [if j == leafField fs then withField s w else unitOf s | (j,(_,s)) <- zip [0..] fs]
-      VExists tvs b -> Pack t (map (const atAny) tvs) (withField b w)
-      _ -> w
+  | Just fs <- viewProd t = Tuple [if j == leafField fs then withField s w else unitOf s | (j,(_,s)) <- zip [0..] fs]
+  | Just (tvs,b) <- viewExists t = Pack t (map (const atAny) tvs) (withField b w)
+  | otherwise = w
   where
-    unitOf s = case s of
-                 VProd fs -> Tuple (map (unitOf . snd) fs)
-                 VExists tvs b -> Pack s (map (const atAny) tvs) (unitOf b)
-                 _ -> UnitV
+    unitOf s
+      | Just fs <- viewProd s = Tuple (map (unitOf . snd) fs)
+      | Just (tvs,b) <- viewExists s = Pack s (map (const atAny) tvs) (unitOf b)
+      | otherwise = UnitV
 
 -- the field of a product that holds its only leaf (`scalarField`)
 leafField :: [(Field,VType)] -> Int
@@ -164,31 +154,19 @@ leafStarts ts = scanl (+) 0 (map (length . shapeLeaves . snd) ts)
 boxLeaf :: VType -> VVal -> AVal
 boxLeaf t v
   = case t of
-      VUnit       -> UnitA
-      VSum _      -> Box v
-      VPtr _      -> Box v
-      VProd _     -> Box v
-      VRaw _      -> Box v
-      VExists _ _ -> Box v
-      VReuse _ _ _  -> Box v
-      VCtx _ _ _  -> Box v
-      VCell _ _   -> Box v
-      VOrNull _   -> Box v
-      VWorld      -> Box v
+      VScan (SProd []) -> UnitA
+      _ -> Box v
 
 -- The alternatives `⟨Sᵢ | Rᵢ⟩` of a `Build.mixedSum`, recognised by its structure: a product of
 -- a scan sum and a raw sum with the same constructors, or a sum of one sort, whose parts of the
--- other sort are units. Nothing for other types, also for a sum of mixed sort.
+-- other sort are units. Nothing for other types.
 viewMixedSum :: VType -> Maybe [(Con,VType,VType)]
 viewMixedSum t
   = case t of
-      VProd [(_,s@(VSum ss)),(_,r@(VSum rs))]
-        | sortOf s == Scan, sortOf r == Raw, conNames ss == conNames rs
-        -> Just [(c,x,y) | ((c,x),(_,y)) <- zip ss rs]
-      VSum ts -> case sortOf t of
-                   Scan -> Just [(c,x,VUnit) | (c,x) <- ts]
-                   Raw  -> Just [(c,VUnit,y) | (c,y) <- ts]
-                   _    -> Nothing
+      VPair (SSum ss) (RSum rs) | conNames ss == conNames rs
+        -> Just [(c,VScan x,rawV y) | ((c,x),(_,y)) <- zip ss rs]
+      VScan (SSum ts) -> Just [(c,VScan x,unitV) | (c,x) <- ts]
+      VRaw (RSum ts) -> Just [(c,unitV,rawV y) | (c,y) <- ts]
       _ -> Nothing
   where
     -- `Con` compares equal regardless of its name
@@ -196,15 +174,16 @@ viewMixedSum t
 
 -- The payload of each constructor when boxed, omitting the absent half.
 valueAlts :: VType -> Maybe [(Con,VType)]
-valueAlts (VSum ts) = Just ts
-valueAlts t = do alts <- viewMixedSum t
-                 return [(c,boxPayload (prodV (filter (/= VUnit) [s,r]))) | (c,s,r) <- alts]
+valueAlts t
+  | Just ts <- viewSum t = Just ts
+  | otherwise = do alts <- viewMixedSum t
+                   return [(c,prodV (filter (/= unitV) [s,r])) | (c,s,r) <- alts]
 
 isMultiSum :: VType -> Bool
 isMultiSum = maybe False ((> 1) . length) . valueAlts
 
 ptrA :: VType -> AType
-ptrA (VPtr a) = a
+ptrA (VScan (SPtr a)) = a
 ptrA t        = boxA t
 
 -- functions with the same number of parameters, apart from their tokens
@@ -243,8 +222,8 @@ conValue tdefs tname args i exSub v
                               t | length (tdefLabels d) > 1, Just ts <- viewMixedSum t
                                 , (_,s,r):_ <- drop i ts
                                 -> case (s,r,v) of
-                                     (VUnit,_,_) -> return (mixedInj ts i UnitV (pack r))
-                                     (_,VUnit,_) -> return (mixedInj ts i (pack s) UnitV)
+                                     (VScan (SProd []),_,_) -> return (mixedInj ts i UnitV (pack r))
+                                     (_,VScan (SProd []),_) -> return (mixedInj ts i (pack s) UnitV)
                                      (_,_,Pair x y) -> return (mixedInj ts i (packWith s x) y)
                                      _ -> fail "expected a scan and a raw payload"
                               VPair s _ | Pair x y <- v -> return (Pair (packWith (VScan s) x) y)
@@ -256,8 +235,9 @@ conValue tdefs tname args i exSub v
       _ -> fail ("unknown datatype " ++ show tname)
   where
     pack t = packWith t v
-    packWith t@(VExists tvs _) w = Pack t [M.findWithDefault atAny tv exSub | tv <- tvs] w
-    packWith _ w = w
+    packWith t w = case viewExists t of
+                     Just (tvs,_) -> Pack t [M.findWithDefault atAny tv exSub | tv <- tvs] w
+                     Nothing -> w
     shapeVal a = case a of
                    ABox (VPair s _) | Pair x y <- v -> return (Box (Pair (packWith (VScan s) x) y))
                    ABox t -> return (Box (pack t))

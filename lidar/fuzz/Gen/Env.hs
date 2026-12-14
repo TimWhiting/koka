@@ -28,7 +28,8 @@ import Test.QuickCheck
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Layout( layout, checkLayout )
-import Lidar.Types( alphaEq )
+import Lidar.Types( Sort(..), alphaEq, orNull, partType, prodFields )
+import Lidar.Build( mixedSum )
 import Lidar.Env( Env(..), dataBody )
 import Gen.Names
 
@@ -103,32 +104,40 @@ genFun sc d
 validLayout :: VType -> Bool
 validLayout t = null (checkLayout (layout t))
 
+-- A product of fields of one sort, or else the pair of the products of their parts.
+productOf :: [(Field,VType)] -> VType
+productOf fs = maybe (prodFields fs) id (sortedProd fs)
+
+-- A sum of alternatives of one sort, or else the pair of the sums of their parts.
+sumOfAlts :: [(Con,VType)] -> VType
+sumOfAlts ts = maybe (mixedSum [(c,s,r) | (c,t) <- ts, let (s,r) = partType Scan t]) id (sortedSum ts)
+
 -- An unboxed type with a valid layout; `?` only at the top if `nullable`.
 genVType :: TyScope -> Bool -> Int -> Gen VType
 genVType sc nullable d
-  = do t <- (`suchThat` validLayout) $ frequency ([ (4, VRaw <$> genRaw), (5, VPtr <$> genAType sc d), (1, return VUnit) ]
+  = do t <- (`suchThat` validLayout) $ frequency ([ (4, VRaw . RRaw <$> genRaw), (5, VScan . SPtr <$> genAType sc d), (1, return unitV) ]
                        ++ [ (2, genProd) | d > 0 ]
                        ++ [ (2, genSum) | d > 0 ]
                        ++ [ (1, genExists) | d > 0 ]
                        ++ [ (1, genPoly) | d > 0 ]
-                       ++ [ (1, (\(a,b) -> VCtx MaybeEmpty a b) <$> elements (tsCtxs sc)) | d > 0, not (null (tsCtxs sc)) ])
-       frequency [(5, return t), (if nullable then 1 else 0, return (VOrNull t))]
+                       ++ [ (1, (\(a,b) -> VScan (SContext MaybeEmpty a b)) <$> elements (tsCtxs sc)) | d > 0, not (null (tsCtxs sc)) ])
+       frequency [(5, return t), (if nullable then 1 else 0, return (orNull t))]
   where
     genProd = do n <- choose (1,3)
                  ts <- replicateM n (genVType sc False (d-1))
                  fs <- labels n posField Field
-                 return (VProd (zip fs ts))
+                 return (productOf (zip fs ts))
     genSum = do n <- choose (1,3)
-                ts <- replicateM n (frequency [(2, return VUnit), (3, genVType sc False (d-1))])
+                ts <- replicateM n (frequency [(2, return unitV), (3, genVType sc False (d-1))])
                 cs <- labels n tagCon Con
-                return (VSum (zip cs ts))
+                return (sumOfAlts (zip cs ts))
     genExists = do let b = 1000 + d
                    t <- genVType sc{ tsVars = b : tsVars sc } False (d-1)
-                   return (VExists [b] t)
+                   return (existsV [b] t)
     -- a pointer to a polymorphic function, as Koka passes polymorphic functions
     genPoly = do let b = 2000 + d
                  f <- genFun sc{ tsVars = b : tsVars sc } (d-1)
-                 return (VPtr (AForall [b] f))
+                 return (VScan (SPtr (AForall [b] f)))
     -- the labels of the components of a sum or product: mostly by position, as in elaboration
     labels n def mk = oneof [ return (map def [0 .. n-1])
                             , map (mk . newName) <$> distinctStems n labelStems ]
@@ -201,10 +210,10 @@ genRefType sc n k cnames
                                     sc' = if exists then sc{ tsVars = b : tsVars sc } else sc
                                 ts <- replicateM nf (genVType sc' False 2)
                                 let contents = case (fs,ts) of
-                                                 ([],[]) -> VUnit
+                                                 ([],[]) -> unitV
                                                  ([_],[t]) -> t
-                                                 _ -> VProd (zip fs ts)
-                                return (ABox (if exists then VExists [b] contents else contents), fs)) ]
+                                                 _ -> productOf (zip fs ts)
+                                return (ABox (if exists then existsV [b] contents else contents), fs)) ]
     genDecl = frequency [(4, return Nothing), (1, Just . newQualified (nameModule n) <$> genStem stems)]
 
 -- the constructors `C : ∀ā. V̄ -> T⟨ā⟩` of an open datatype T, from the given names (possibly
@@ -220,20 +229,20 @@ genOpenCons sc m n k cnames
 -- `data T value := ...`, which only C generation reads
 genValueType :: TyScope -> Name -> [String] -> Gen TypeDef
 genValueType sc n cnames
-  = (`suchThat` (\d -> case tdefBody d of { BodyValue t -> validLayout t; _ -> True })) $ oneof [ (\r -> TypeDef n [] (BodyValue (VRaw r)) []) <$> genRaw
+  = (`suchThat` (\d -> case tdefBody d of { BodyValue t -> validLayout t; _ -> True })) $ oneof [ (\r -> TypeDef n [] (BodyValue (VRaw (RRaw r))) []) <$> genRaw
           , do nCons <- choose (1,3)
                let cstems = take nCons cnames
                alts <- forM cstems $ \c -> do nf <- choose (0,2)
                                               fs <- map (Field . newName) <$> distinctStems nf labelStems
                                               ts <- replicateM nf (genVType sc False 1)
                                               let t = case ts of
-                                                        [] -> VUnit
+                                                        [] -> unitV
                                                         [t1] -> t1
-                                                        _ -> VProd (zip fs ts)
+                                                        _ -> productOf (zip fs ts)
                                               return (t, ConLabel (newQualified (nameModule n) c) fs (map (const Nothing) fs))
                let body = case alts of
                             [(t,_)] -> t
-                            _ -> VSum [(Con (lblCon l), t) | (t,l) <- alts]
+                            _ -> sumOfAlts [(Con (lblCon l), t) | (t,l) <- alts]
                return (TypeDef n [] (BodyValue body) (map snd alts)) ]
 
 genFunSig :: GEnv -> Gen Sig
@@ -300,7 +309,6 @@ holeTypes types d a
       _ -> []
   where
     fields v = case v of
-                 VPtr b -> nubAlpha (b : holeTypes types (d-1) b)
-                 VProd fs -> nubAlpha (concatMap (fields . snd) fs)
-                 _ -> []
+                 VScan (SPtr b) -> nubAlpha (b : holeTypes types (d-1) b)
+                 _ -> maybe [] (nubAlpha . concatMap (fields . snd)) (viewProd v)
     nubAlpha = foldr (\x xs -> if any (alphaEq x) xs then xs else x : xs) []

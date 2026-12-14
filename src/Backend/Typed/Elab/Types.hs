@@ -8,7 +8,7 @@
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 
 -- Assemble the typed IR definitions of named Koka datatypes.
-module Backend.Typed.Elab.Types( typeDefs, sourcePayload ) where
+module Backend.Typed.Elab.Types( typeDefs, sourceFields ) where
 
 import qualified Data.Map as M
 import qualified Common.NameMap as NM
@@ -21,7 +21,6 @@ import Type.Type( ConInfo, typevarId, conInfoName, conInfoParams, conInfoIsLazy,
 import Lidar.Syntax
 import Backend.Typed.LidarName( toLidar, fromLidar )
 import Lidar.Name( Name )
-import Lidar.Types( prodV )
 import Lidar.Env( reuseSize )
 import Lidar.Elab.Representation( sumOf )
 import Backend.Typed.Elab.TypeInfo
@@ -67,13 +66,13 @@ typeDef nt info
                    _ -> mapM (conLabel nt (paramArgs info)) (dataInfoConstrs info)
        return (TypeDef (toLidar (dataInfoName info)) params body labels)
 
--- The C constructor helper still takes fields in source order, including
--- those whose two parts have been separated in the box.
-sourcePayload :: Newtypes -> Name -> Int -> Maybe VType
-sourcePayload nt n i
+-- The field types of constructor i of a datatype in source order, in which the C constructor
+-- helper takes them, also when the payload is a pair that separates their parts.
+sourceFields :: Newtypes -> Name -> Int -> Maybe [VType]
+sourceFields nt n i
   = do info <- newtypesLookupAny (fromLidar n) nt
        con:_ <- return (drop i (dataInfoConstrs info))
-       either (const Nothing) (Just . prodV) (conFieldTypes nt (paramArgs info) con)
+       either (const Nothing) Just (conFieldTypes nt (paramArgs info) con)
 
 conLabel :: Newtypes -> [AType] -> ConInfo -> Tr ConLabel
 conLabel nt vargs con

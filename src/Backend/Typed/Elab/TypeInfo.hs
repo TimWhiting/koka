@@ -197,13 +197,12 @@ isValueInfo info = dataDefIsValue (dataInfoDef info) || dataInfoName info == nam
 valueBody :: Newtypes -> DataInfo -> [AType] -> Tr VType
 valueBody nt info vargs
   = case dataInfoConstrs info of
-      []    -> VRaw' . RRaw <$> rawType (dataInfoName info)
+      []    -> VRaw . RRaw <$> rawType (dataInfoName info)
       [con] -> conValueFields nt vargs con
       cons  -> do ts <- mapM (conValueFields nt vargs) cons
                   let units = if any ((`elem` [Scan,Mixed]) . sortOf) ts then Scan else Raw
-                      alt (con,t) = do (s,r) <- partType units t
-                                       return (Con (toLidar (conInfoName con)),s,r)
-                  mixedSum <$> mapM alt (zip cons ts)
+                      alt (con,t) = let (s,r) = partType units t in (Con (toLidar (conInfoName con)),s,r)
+                  return (mixedSum (map alt (zip cons ts)))
 
 -- Koka's C type of a Koka type (as `Backend.C.FromCore` declares externals)
 kType :: Type -> KType
@@ -242,14 +241,7 @@ rawType n
   | otherwise          = Left ("unknown raw type " ++ show n)
 
 conValueFields :: Newtypes -> [AType] -> ConInfo -> Tr VType
-conValueFields nt vargs con = existsV (conExists con) . boxPayload <$> conFields nt vargs con
-
--- Only the scan part can mention the witnesses.
-existsV :: [TVar] -> VType -> VType
-existsV [] t  = t
-existsV tvs (VScan s) = VScan (SExists tvs s)
-existsV tvs (VPair s r) = VPair (SExists tvs s) r
-existsV _ t = t
+conValueFields nt vargs con = existsV (conExists con) <$> conFields nt vargs con
 
 conFields :: Newtypes -> [AType] -> ConInfo -> Tr VType
 conFields nt vargs con = prodFields . zip (conFieldNames con) <$> conFieldTypes nt vargs con

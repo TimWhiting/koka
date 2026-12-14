@@ -249,10 +249,7 @@ pathOf z ss = (\x -> foldl child x ss) <$> z
 
 -- the fields of a product variable (`[proj]`), named by their paths
 fieldsAt :: Path -> VType -> [(Path,Int,VType)]
-fieldsAt x t
-  = case t of
-      VProd fs -> [(child x (SField i f),i,s) | (i,(f,s)) <- zip [0..] fs]
-      _ -> []
+fieldsAt x t = [(child x (SField i f),i,s) | (i,(f,s)) <- zip [0..] (maybe [] id (viewProd t))]
 
 -- `[destruct]` and `[lock]` of a box `z` take its contents out of its block and bind its
 -- block `z.credit`: the box and the body
