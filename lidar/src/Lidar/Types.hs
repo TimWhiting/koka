@@ -8,7 +8,7 @@
 
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 module Lidar.Types( Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents, collapse
-                          , isPtr, forallA, prodV, prodFields, Sort(..), sortOf
+                          , isPtr, forallA, prodV, prodFields, pairType, rebuildProd, Sort(..), sortOf
                           , checkDupType, isShape, containsLinear, wellNull, yields, eraseEv, castEvTypes, orNull, unNull, underNull
                           , withToken, unToken, isToken, holdsToken, tokenParam
                           , applyA, atAny, vtInt, vtString, vtChar, vtFloat
@@ -59,7 +59,7 @@ traverseReuseContents f = goV
     goV t = case t of
       VPtr a -> VPtr <$> goA a
       VSum ts -> VSum <$> traverse (\(c,s) -> (,) c <$> goV s) ts
-      VProd fs -> VProd <$> traverse (\(f,s) -> (,) f <$> goV s) fs
+      VProd fs -> rebuildProd t <$> traverse (\(f,s) -> (,) f <$> goV s) fs
       VExists vs b -> VExists vs <$> goV b
       VReuse fl n p -> VReuse fl n <$> f p
       VCtx fl a b -> VCtx fl <$> goA a <*> goA b
@@ -97,6 +97,21 @@ prodFields []      = VUnit
 prodFields [(_,t)] = t
 prodFields fs      = VProd fs
 
+-- [pair]. A missing part adds neither a field nor a projection.
+pairType :: VType -> VType -> Either String VType
+pairType s r
+  | Just a <- viewScan s, Just b <- viewRaw r
+  = Right (case (a,b) of
+             (SProd [],_) -> rawV b
+             (_,RProd []) -> s
+             _ -> VPair a b)
+  | otherwise = Left "expected a scan part followed by a raw part"
+
+-- VProd also views pairs. Preserve the distinction when mapping their fields.
+rebuildProd :: VType -> [(Field,VType)] -> VType
+rebuildProd VPair{} [(_,s),(_,r)] | Right t <- pairType s r = t
+rebuildProd _ fs = VProd fs
+
 -- the top type `any` of `[up]`, which also instantiates unconstrained type variables
 atAny :: AType
 atAny = AAny
@@ -112,7 +127,7 @@ substV sub t
   = case t of
       VPtr a    -> VPtr (substA sub a)
       VSum ts   -> VSum [(c,substV sub s) | (c,s) <- ts]
-      VProd fs  -> VProd [(f,substV sub s) | (f,s) <- fs]
+      VProd fs  -> rebuildProd t [(f,substV sub s) | (f,s) <- fs]
       VExists tvs b -> let (tvs',sub') = underBinders sub tvs (ftvV b) (allTVars b) in VExists tvs' (substV sub' b)
       VUnit     -> t
       VRaw _    -> t
@@ -247,6 +262,7 @@ sortOf t
   = case t of
       VScan s -> scanSort s
       VRaw' _ -> Raw
+      VPair _ _ -> Mixed
       VProduct fs -> joinSorts (map (sortOf . snd) fs)
       VExists _ b -> sortOf b
       VNullable b -> sortOf b
@@ -269,6 +285,9 @@ eqV s t
   = case (s,t) of
       (VPtr a, VPtr b)       -> eqA a b
       (VSum ss, VSum ts)     -> eqVs (map snd ss) (map snd ts)
+      (VPair a b, VPair c d) -> eqV (VScan a) (VScan c) && b == d
+      (VPair{}, _) -> False
+      (_, VPair{}) -> False
       (VProd fs, VProd gs)   -> eqVs (map snd fs) (map snd gs)
       (VExists as a, VExists bs b) | length as == length bs
         -> eqV a (inst bs (map AVar as) b)
@@ -284,6 +303,7 @@ substContents sub (Contents k p t) = Contents k (fmap go p) (substV sub t)
   where
     go v = case v of
       Inj i s x -> Inj i (substV sub s) (go x)
+      Pair s r -> Pair (go s) (go r)
       Tuple xs -> Tuple (map go xs)
       Pack s ts x -> Pack (substV sub s) (map (substA sub) ts) (go x)
       TyApp x ts -> TyApp (go x) (map (substA sub) ts)
@@ -297,6 +317,7 @@ tvarsContents bind (Contents _ p t) = foldMap go p ++ varsV t
     varsA = tvarsA bind
     go v = case v of
       Inj _ s x -> varsV s ++ go x
+      Pair s r -> go s ++ go r
       Tuple xs -> concatMap go xs
       Pack s ts x -> varsV s ++ concatMap varsA ts ++ go x
       TyApp x ts -> go x ++ concatMap varsA ts
@@ -315,6 +336,7 @@ eqContents p0 q0 = go (collapse p0) (collapse q0)
   where
     go p q = case (p,q) of
       (Inj i t x, Inj j u y) -> i == j && eqV t u && go x y
+      (Pair s r, Pair t u) -> go s t && go r u
       (Tuple as, Tuple bs) -> length as == length bs && and (zipWith go as bs)
       (Pack t ts x, Pack u us y) -> eqV t u && eqAs ts us && go x y
       (TyApp x ts, TyApp y us) -> go x y && eqAs ts us
@@ -326,6 +348,10 @@ eqContents p0 q0 = go (collapse p0) (collapse q0)
 collapse :: VVal -> VVal
 collapse v
   = case v of
+      Pair s r -> case (collapse s,collapse r) of
+                    (a,b) | Just x <- parentAt (SField 0 scanField) a
+                          , Just y <- parentAt (SField 1 rawField) b, x == y -> Var x
+                          | otherwise -> Pair a b
       Tuple ws -> let ws' = map collapse ws
                   in case sequence [parentAt (SField i (posField i)) w | (i,w) <- zip [0..] ws'] of
                        Just (x:xs) | all (== x) xs -> Var x
@@ -499,6 +525,7 @@ eraseEv t
       VWorld -> VUnit
       VPtr a -> VPtr (eraseA a)
       VSum ts -> VSum [(c,eraseEv s) | (c,s) <- ts]
+      VPair s r -> rebuildProd t [(scanField,eraseEv (VScan s)),(rawField,eraseEv (rawV r))]
       VProd fs -> prodFields [(f,eraseEv s) | (f,s) <- fs, not (isToken s)]
       VExists vs b -> VExists vs (eraseEv b)
       VReuse fl n p -> VReuse fl n (fmap (\(Contents k v s) -> Contents k v (eraseEv s)) p)

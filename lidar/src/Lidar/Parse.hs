@@ -36,7 +36,7 @@ import Lidar.Name
 import Lidar.Syntax
 import Lidar.Pretty( ppr, reserved )
 import Lidar.Traversal( child, restStep )
-import Lidar.Types( orNull )
+import Lidar.Types( pairType, orNull )
 
 -- the annotations that the printer omits, until `Annotate` fills them in
 unknownA :: AType
@@ -93,7 +93,7 @@ lexToken s
       '\'':_ | [(ch,rest)] <- reads s -> Just (TChar ch, length (show ch), rest)
       '"':_ | [(str,rest)] <- reads s -> Just (TString str, length (show str), rest)
       c:_ | isNameStart c -> let (n,rest) = lexName s in Just (withParts (TName False n) (length n) rest)
-      c:rest | c `elem` "()[]<>,;:=*+!^\\.?" -> Just (TSym [c], 1, rest)
+      c:rest | c `elem` "()[]<>|,;:=*+!^\\.?" -> Just (TSym [c], 1, rest)
       _ -> Nothing
 
 -- the parts of a path after a name
@@ -188,6 +188,9 @@ parensP, bracketsP, anglesP :: P a -> P a
 parensP p = sym "(" *> p <* sym ")"
 bracketsP p = sym "[" *> p <* sym "]"
 anglesP p = sym "<" *> p <* sym ">"
+
+pairP :: P a -> P (a,a)
+pairP p = anglesP ((,) <$> p <* sym "|" <*> p)
 
 commaSep :: P a -> P [a]
 commaSep p = sepBy p (sym ",")
@@ -379,6 +382,7 @@ baseTyP
       [ kw "Box" >> (A . ABox <$> parensP vP)
       , kw "Scalar" >> (A . AScalar <$> parensP rawP)
       , A AUnit <$ tokenP (\t -> if t == TInt 1 then Just () else Nothing)
+      , do (s,r) <- pairP vP; V <$> either fail return (pairType s r)
       , V VUnit <$ kw "I"
       , V VWorld <$ kw "World"
       , V . VRaw <$> rawP
@@ -462,6 +466,7 @@ baseValP :: P VVal
 baseValP
   = choice
       [ litValP
+      , uncurry Pair <$> pairP valP
       , Hole <$ kw "hole"
       , Null unknownV <$ kw "null"
       , do n <- numbered "no-reuse"; NoReuse n <$> optionMaybe contentsP

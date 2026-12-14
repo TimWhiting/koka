@@ -250,6 +250,8 @@ project v [] = Just v
 project v (s:ss)
   = case (v,s) of
       (Var x, _) -> Just (Var (foldl child x (s:ss)))
+      (Pair s _, SField 0 _) -> project s ss
+      (Pair _ r, SField 1 _) -> project r ss
       (Tuple ws, SField i _) | i < length ws -> project (ws !! i) ss
       (Inj i _ w, SInjV j _) | i == j -> project w ss
       (Pack _ _ w, SPack) -> project w ss

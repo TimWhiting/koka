@@ -167,6 +167,7 @@ uniq u val
       Var x -> S.member (canonical x) u
       UnitV -> True
       Inj _ _ w -> uniq u w
+      Pair s _ -> uniq u s
       Tuple vs -> all (uniq u) vs
       Pack _ _ w -> uniq u w
       Context _ _ -> True

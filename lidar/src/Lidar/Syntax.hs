@@ -216,7 +216,8 @@ data Side = Whnf | Delay
 --   types, and sums, products, existentials and named types of trivial types.
 -- - The alternatives of ⊕ᵢ Vᵢ must all be scan types or all raw types (`Types.sortOf`).
 --   Unit fits either sort. Scan sums have a boxed tag and raw sums have a raw tag.
---   A sum of units is a raw enumeration. Products may mix the two sorts.
+--   A sum of units is a raw enumeration. A pair ⟨S | R⟩ has a scan part and a raw part.
+--   A unit part is omitted. Ordinary mixed products remain during the migration.
 -- - `|V|` is the size of the heap block of a `Box V` (`Layout.blockSize`); unit has a block
 --   with just a header. Fields are laid out in memory order, whatever the order of a product.
 --   Heap blocks never contain credits or cells.
@@ -237,9 +238,10 @@ data Side = Whnf | Delay
 --   cell, it is linear, but it may be a field of a product.
 -- Products, sums and nullable types stay at V level only when their children
 -- cannot yet be put in one sort (mixed products and existential binders).
--- In particular, keep malformed sums representable for CheckTypes.sortedSums.
+-- In particular, keep malformed sums representable for CheckTypes.checkSorts.
 data VType = VScan SType
            | VRaw' RType                -- VRaw is the old primitive pattern below
+           | VPair SType RType         -- ⟨S | R⟩, both parts present
            | VProduct [(Field,VType)]
            | VAlternatives [(Con,VType)]
            | VExists [TVar] VType       -- ∃ā. V
@@ -315,6 +317,7 @@ viewProd :: VType -> Maybe [(Field,VType)]
 viewProd (VScan (SProd [])) = Nothing
 viewProd (VScan (SProd fs)) = Just (map (fmap VScan) fs)
 viewProd (VRaw' (RProd fs)) = Just (map (fmap rawV) fs)
+viewProd (VPair s r) = Just [(scanField,VScan s),(rawField,rawV r)]
 viewProd (VProduct fs) = Just fs
 viewProd _ = Nothing
 
@@ -592,6 +595,11 @@ instance Show Field where
 posField :: Int -> Field
 posField i = Field (newName ("field" ++ show i))
 
+-- The fixed fields of a pair, at positions 0 and 1 respectively.
+scanField, rawField :: Field
+scanField = Field (newName "scan")
+rawField  = Field (newName "raw")
+
 root :: Name -> Path
 root x = Path x []
 
@@ -716,6 +724,13 @@ data VVal
   --
   -- The fields are named by their position (`posField`).
   | Tuple [VVal]
+
+  --   Γ₁ ⊢ s :q S    Γ₂ ⊢ r : R
+  --  ───────────────────────────── [pair]
+  --   Γ₁, Γ₂ ⊢ ⟨s | r⟩ :q ⟨S | R⟩
+  --
+  -- Only the scan part carries the mode. The raw part is copied freely.
+  | Pair VVal VVal
 
   --   Γ ⊢ v : A
   --  ───────────────── [ptr]
@@ -887,6 +902,8 @@ data VExpr
   -- Binds field i of a product; the other fields stay available. Products are logical: their
   -- fields are in source order and may be products themselves, and code generation lays out
   -- their leaves in memory order (`Layout.layout`).
+  -- A pair has fixed fields 0 (scan : S) and 1 (raw : R), with paths
+  -- z.scan and z.raw. A single sort needs no step into its part.
   | Proj VVal Int Path VExpr
 
   --   Γ₁ ⊢ v :^ ⊕ᵢ Vᵢ    Γ₂, xᵢ :^ Vᵢ ⊢ eᵢ : W   (for each i)

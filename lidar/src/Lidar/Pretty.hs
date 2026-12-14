@@ -171,6 +171,9 @@ mode Owned    = emptyDoc
 mode Unique   = "!"
 mode Borrowed = "^"
 
+prettyPair :: Doc ann -> Doc ann -> Doc ann
+prettyPair s r = angles (s <+> "|" <+> r)
+
 prettyV :: PP ann -> VType -> Doc ann
 prettyV pp t
   = case t of
@@ -182,6 +185,7 @@ prettyV pp t
       VReuse f n contents -> pretty ("reuse" ++ (if f == Full then "!" else "") ++ show n) <> prettyContents pp contents
       VUnit      -> "I"
       VSum ts    -> infixes "(+)" [labelled (show c) ("inj" ++ show i) (prettyV pp s) | (i,(c,s)) <- zip [0 :: Int ..] ts]
+      VPair s r  -> prettyPair (prettyV pp (VScan s)) (prettyV pp (rawV r))
       VProd fs   -> infixes "(x)" [labelled (show f) ("field" ++ show i) (prettyV pp s) | (i,(f,s)) <- zip [0 :: Int ..] fs]
       VRaw r     -> prettyRaw r
       VExists vs b -> parens ("exists" <+> hsep (map tv vs) <> "." <+> prettyV pp b)
@@ -253,6 +257,7 @@ prettyVal pp val
       UnitV      -> "()"
       Lit l      -> prettyLit l
       Inj i _ v  -> "inj" <> pretty i <+> atomVal pp v
+      Pair s r   -> prettyPair (prettyVal pp s) (prettyVal pp r)
       Tuple [v]  -> parens (prettyVal pp v <> comma)   -- not a value in parentheses
       Tuple vs   -> parens (commaSep (map (prettyVal pp) vs))
       Ptr _ (Constant c) -> prettyConstant c   -- the bare literal (`Parse.litValP`)

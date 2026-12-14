@@ -539,6 +539,7 @@ ownedV env g val
       Lit _ -> return noUse
       NoReuse _ _ -> return noUse
       Inj _ _ _ -> children
+      Pair _ _ -> children
       Tuple _ -> children
       Ptr _ _ -> children
       Pack _ _ _ -> children
@@ -581,6 +582,7 @@ uniqueV env g val
       UnitV -> return noUse
       Lit _ -> return noUse
       Inj _ _ w -> uniqueV env g w
+      Pair s r -> uses [uniqueV env g s, ownedV env g r]
       Tuple vs -> uses (map (uniqueV env g) vs)
       Pack _ _ w -> uniqueV env g w
       Context _ k -> ownedV env g k

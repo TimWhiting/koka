@@ -17,6 +17,7 @@
 module Erase( eraseProgram ) where
 
 import Lidar.Syntax
+import Lidar.Types( rebuildProd )
 import Lidar.Parse( unknownA, unknownV )
 
 eraseProgram :: Program -> Program
@@ -38,7 +39,7 @@ vt t
       VPtr a -> VPtr (at a)
       VUnit -> t
       VSum ts -> VSum [(c,vt s) | (c,s) <- ts]
-      VProd fs -> VProd [(f,vt s) | (f,s) <- fs]
+      VProd fs -> rebuildProd t [(f,vt s) | (f,s) <- fs]
       VRaw _ -> t
       VExists vs b -> VExists vs (vt b)
       VReuse f n p -> VReuse f n (contents <$> p)
@@ -88,6 +89,7 @@ eraseV val
       UnitV -> val
       Lit _ -> val
       Inj i _ v -> Inj i unknownV (eraseV v)
+      Pair s r -> Pair (eraseV s) (eraseV r)
       Tuple vs -> Tuple (map eraseV vs)
       Ptr (APrim p) v@(Constant _) -> Ptr (APrim p) v
       Ptr _ v -> Ptr unknownA (eraseA v)

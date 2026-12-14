@@ -44,6 +44,7 @@ borrowedVars val
       UnitV -> return []
       TyApp v _ -> borrowedVars v
       Inj _ _ w -> borrowedVars w
+      Pair s r -> (++) <$> borrowedVars s <*> borrowedVars r
       Tuple vs -> concat <$> mapM borrowedVars vs
       Pack _ _ w -> borrowedVars w
       Some w -> borrowedVars w
@@ -80,7 +81,7 @@ expectV _ expected actual
     forget (VCtx f _ _) (VCtx g a b) = VCtx (if f == MaybeEmpty then f else g) a b
     forget (VCell m _) (VCell n a) | m <= n = VCell m a
     forget (VOrNull a) (VOrNull b) = VOrNull (forget a b)
-    forget (VProd fs) (VProd gs) | length fs == length gs = VProd (zipWith (\(f,t) (_,u) -> (f,forget t u)) fs gs)
+    forget (VProd fs) u@(VProd gs) | length fs == length gs = rebuildProd u (zipWith (\(f,t) (_,u) -> (f,forget t u)) fs gs)
     forget (VSum ts) (VSum us) | length ts == length us = VSum (zipWith (\(c,t) (_,u) -> (c,forget t u)) ts us)
     forget (VExists as a) (VExists bs b) | length as == length bs
       = VExists as (forget a (inst bs (map AVar as) b))
@@ -96,7 +97,7 @@ mapCredits f g t = case t of
   VReuse fl n p -> VReuse (f fl) n (g p)
   VCtx fl a b -> VCtx (f fl) a b
   VOrNull b -> VOrNull (mapCredits f g b)
-  VProd fs -> VProd [(l,mapCredits f g s) | (l,s) <- fs]
+  VProd fs -> rebuildProd t [(l,mapCredits f g s) | (l,s) <- fs]
   VSum ts -> VSum [(c,mapCredits f g t) | (c,t) <- ts]
   VExists vs b -> VExists vs (mapCredits f g b)
   _ -> t
@@ -344,6 +345,7 @@ isCtxValue k
                 _ -> False
     field v = case v of
                 Hole -> True
+                Pair s _ -> field s
                 Tuple ws -> any field [w | w <- ws, holes w == 1]
                 _ -> path v
 
@@ -554,6 +556,7 @@ checkReuseTy ty = case ty of
     structural v = case v of
       Var _ -> return ()
       UnitV -> return ()
+      Pair s r -> structural s >> structural r
       Tuple vs -> mapM_ structural vs
       Inj _ _ x -> structural x
       Pack _ _ x -> structural x
@@ -663,6 +666,9 @@ inferV env g val
       Inj i t v -> case t of
                      VSum ts | 0 <= i, i < length ts -> checkV env g v (snd (ts !! i)) >> return t
                      _ -> Left ("injection into " ++ ppr t)
+      Pair s r -> do a <- inferV env g s
+                     b <- inferV env g r
+                     pairType a b
       Tuple [] -> Left "a tuple without fields"
       Tuple vs -> VProd . zip (map posField [0..]) <$> mapM (inferV env g) vs
       Ptr a v -> checkA env g v a >> return (VPtr a)

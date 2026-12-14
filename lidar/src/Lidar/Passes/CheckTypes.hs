@@ -9,7 +9,7 @@
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 
 -- Whole-program type validation; Query implements the typing rules.
-module Lidar.Passes.CheckTypes( checkProgram, checkTypes, sortedSums ) where
+module Lidar.Passes.CheckTypes( checkProgram, checkTypes, checkSorts ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
@@ -25,13 +25,16 @@ import Lidar.Passes.Common( outside, tvarsE )
 
 checkProgram :: Program -> [String]
 checkProgram prog
-  = sortedSums prog ++ [show (defName d) ++ ": " ++ err | d <- progDefs prog, Left err <- [checkPaths d >> checkTypeVars d >> checkDef (envOf prog) d]]
+  = checkSorts prog ++ [show (defName d) ++ ": " ++ err | d <- progDefs prog, Left err <- [checkPaths d >> checkTypeVars d >> checkDef (envOf prog) d]]
 
--- Every sum of a program is of one sort (`Types.sortOf`): its alternatives do not mix scanned
--- and raw parts.
-sortedSums :: Program -> [String]
-sortedSums prog
-  = S.toList (S.fromList ["sum of mixed sort: " ++ ppr t | t@(VSum _) <- concatMap subtypes (programTypes prog), sortOf t == Mixed])
+-- Sums have one sort. Only mixed pairs have part projections, so a unit
+-- part must be omitted, including in signatures without a definition.
+checkSorts :: Program -> [String]
+checkSorts prog = S.toList (S.fromList (concatMap check (concatMap subtypes (programTypes prog))))
+  where
+    check t@(VSum _) | sortOf t == Mixed = ["sum of mixed sort: " ++ ppr t]
+    check t@(VPair s r) | s == SProd [] || r == RProd [] = ["pair with an empty part: " ++ ppr t]
+    check _ = []
 
 -- a type and the types in it, also under pointers and in function types
 subtypes :: VType -> [VType]
@@ -124,7 +127,7 @@ programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (pr
 -- their paths, so the elaborated program is checked for these only, not by `checkPaths`.
 checkTypes :: Program -> [String]
 checkTypes prog
-  = sortedSums prog ++ [show (defName d) ++ ": " ++ err | d <- progDefs prog, Left err <- [checkTypeVars d >> checkDef (envOf prog) d]]
+  = checkSorts prog ++ [show (defName d) ++ ": " ++ err | d <- progDefs prog, Left err <- [checkTypeVars d >> checkDef (envOf prog) d]]
 
 -- The variables are named by their paths (see `Syntax.Path`): the binder of a destructuring
 -- of a variable is the variable followed by the step of the form, every other binder is a

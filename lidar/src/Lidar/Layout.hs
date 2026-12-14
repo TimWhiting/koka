@@ -22,7 +22,7 @@ import qualified Data.Ord as Ord
 import Lidar.Syntax
 import Lidar.Types( Sort(..), sortOf )
 
--- leaves of a product
+-- The product view of a pair puts all scan leaves before the raw leaves.
 leaves :: VType -> [VType]
 leaves t
   = case t of

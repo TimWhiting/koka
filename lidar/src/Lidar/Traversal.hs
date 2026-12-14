@@ -48,6 +48,7 @@ descendV :: Applicative f => (AVal -> f AVal) -> (VVal -> f VVal) -> VVal -> f V
 descendV fa fv val
   = case val of
       Inj i t v      -> Inj i t <$> fv v
+      Pair s r       -> Pair <$> fv s <*> fv r
       Tuple vs       -> Tuple <$> traverse fv vs
       Ptr a v        -> Ptr a <$> fa v
       Pack t ts v    -> Pack t ts <$> fv v

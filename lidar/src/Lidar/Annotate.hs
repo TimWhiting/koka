@@ -28,7 +28,7 @@ import Data.Functor.Const( Const(..) )
 import Data.Monoid( Any(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Types( inst, forallA, orNull, withToken, atAny, traverseReuseContents )
+import Lidar.Types( pairType, inst, forallA, orNull, withToken, atAny, traverseReuseContents )
 import Lidar.Traversal( Destructuring(..), descendV, destructAOf, destructVOf )
 import Lidar.Env( Env(..), envOf, funSig, dataBody, lazySides )
 import Lidar.Query( Gamma, litType, bindAll, globType, altTypes, lamGamma, destructGamma, copyCreditGamma, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma )
@@ -182,6 +182,9 @@ checkV :: Ctx -> VVal -> VType -> An VVal
 checkV c val t
   = case (val,t) of
       (Inj i _ v, VSum ts) | 0 <= i, i < length ts -> Inj i t <$> checkV c v (snd (ts !! i))
+      (Pair x y, VPair s r) -> Pair <$> checkV c x (VScan s) <*> checkV c y (rawV r)
+      (Pair UnitV y, _) -> Pair UnitV <$> checkV c y t
+      (Pair x UnitV, _) -> (`Pair` UnitV) <$> checkV c x t
       (Tuple vs, VProd fs) | length vs == length fs -> Tuple <$> zipWithM (checkV c) vs (map snd fs)
       (Ptr _ a, VPtr b) -> Ptr b <$> checkA c a b
       (Pack _ ts v, VExists bs b) | length ts == length bs -> Pack t ts <$> checkV c v (inst bs ts b)
@@ -207,6 +210,10 @@ synthV c val
                 Just (V t) -> done t
                 _ -> Nothing
       NoReuse n p -> Just (VReuse MaybeEmpty n p, NoReuse n <$> traverse (annContents c) p)
+      Pair s r -> do (a,ms) <- synthV c s
+                     (b,mr) <- synthV c r
+                     t <- either (const Nothing) Just (pairType a b)
+                     Just (t, Pair <$> ms <*> mr)
       Tuple vs -> do rs <- mapM (synthV c) vs
                      Just (VProd (zip (map posField [0..]) (map fst rs)), Tuple <$> mapM snd rs)
       Ptr _ a -> do (t,ma) <- synthA c a

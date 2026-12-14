@@ -346,6 +346,7 @@ typed v
       Var _ -> True
       UnitV -> True
       Lit _ -> True
+      Pair s r -> typed s && typed r
       Tuple vs -> all typed vs
       Ptr _ a -> typedA a
       TyApp w _ -> typed w

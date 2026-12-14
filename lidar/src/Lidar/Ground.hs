@@ -115,6 +115,7 @@ groundV bound = gv
                UnitV -> True
                Lit lit -> groundLit lit
                Inj _ _ v -> gv v
+               Pair s r -> gv s && gv r
                Tuple vs -> all gv vs
                Ptr _ a -> ga a
                Pack _ _ v -> gv v

@@ -234,6 +234,8 @@ genV cx val
               return (stmtExpr ([cty ct <+> x <.> ";", x <.> "._tag = " <.> tagValue <.> ";"]
                                 ++ [x <.> "._cons._fields[" <.> int j <.> "] = kk_box_null();" | j <- [0..sumScan alts - 1]]
                                 ++ [setAlt]) x)
+      Pair _ _ -> do t <- tyOf cx val
+                     genProd cx t (prodLeafVals val)
       Tuple _ -> do t <- tyOf cx val
                     genProd cx t (prodLeafVals val)
       Hole -> return "kk_box_null()"   -- the placeholder (`kk_cctx_hole`)
@@ -353,6 +355,7 @@ holeMember cx ct v
   where
     leaf v i = case v of
                  Hole -> return (i,Nothing)
+                 Pair s _ -> leaf s i
                  Tuple ws -> do let (before,w:_) = break ((== 1) . holes) ws
                                 tws <- mapM (tyOf cx) before
                                 leaf w (i + sum (map (length . leaves) tws))
@@ -380,6 +383,7 @@ genAIn cx tag val
       Lam ps r e -> genLam cx ps r e
 
 prodLeafVals :: VVal -> [VVal]
+prodLeafVals (Pair s r) = prodLeafVals s ++ prodLeafVals r
 prodLeafVals (Tuple vs) = concatMap prodLeafVals vs
 prodLeafVals v = [v]
 
@@ -1466,6 +1470,7 @@ staticLeaves sc blocks val
                                in block ("struct { struct kk_bytes_s _base; kk_ssize_t length; uint8_t buf[" <.> int (clen+1) <.> "]; }")
                                         ("{ { { KK_HEADER_STATIC(0,KK_TAG_STRING) } }," <+> int clen <.> "," <+> text cstr <+> "}") "._base._block"
       Inj i t UnitV | isEnum t -> return ([int i],blocks)
+      Pair s r -> staticLeaves sc blocks (Tuple [s,r])
       Tuple vs -> foldM (\(ls,bs) v -> do (ls',bs') <- staticLeaves sc bs v
                                           return (ls ++ ls',bs')) ([],blocks) vs
       Ptr _ a -> staticBox sc blocks 0 a
