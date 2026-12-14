@@ -264,7 +264,7 @@ stringObject s
 -- object holds its prefix, its last component and its hash.
 evalCall :: VType -> Name -> [VVal] -> G s Val
 evalCall t f vs
-  | Just _ <- M.lookup f ofNats, [v] <- vs, Just n <- intValue v, VRaw r <- t
+  | Just _ <- M.lookup f ofNats, [v] <- vs, Just n <- intValue v, VRaw' (RRaw r) <- t
   = return (leavesOnly [GScalar (n `mod` (2 ^ (8 * maybe 8 id (scalarSize r))))])
   | f `elem` mkStrs
   = do ss <- mapM genVal vs

@@ -43,8 +43,7 @@ import qualified Data.Map as M
 import Data.List( nub )
 import Data.Maybe( isJust )
 import Lidar.Syntax
-import Lidar.Types( Sort(..), sortOf )
-import Lidar.Layout( leaves )
+import Lidar.Layout( sumTypes, leaves )
 
 -- | The representation of a leaf.
 data Leaf = LObj          -- ^ a @lean_object*@
@@ -60,24 +59,25 @@ leanLeaves t = concat <$> mapM leafOf (leaves t)
 leafOf :: VType -> Either String [(Leaf, Maybe VType)]
 leafOf t
   = case t of
-      VPtr _ -> one LObj
-      VCell _ _ -> one LObj
-      VRaw r | isJust (leanScalar r) -> one (LScalar r)
-      VReuse{} -> one LCredit
-      VSum ts -> do l <- sumLayout ts
-                    return [(x,Nothing) | x <- LScalar (sumTag l) : sumSlots l]
+      VScan (SPtr _) -> one LObj
+      VScan (SCell _ _) -> one LObj
+      VRaw' (RRaw r) | isJust (leanScalar r) -> one (LScalar r)
+      VScan SReuse{} -> one LCredit
+      VScan SSum{} -> sumLeaves
+      VRaw' RSum{} -> sumLeaves
       _ -> Left ("no representation in Lean's runtime for a leaf of type " ++ show t)
-  where one l = Right [(l, Just t)]
+  where
+    one l = Right [(l, Just t)]
+    sumLeaves = do l <- sumTypes t >>= sumLayout
+                   return [(x,Nothing) | x <- LScalar (sumTag l) : sumSlots l]
 
 -- | The layout of a value sum: its tag, its slots, and for each alternative the slot of each of
 -- its leaves.
 data SumLayout = SumLayout{ sumTag :: Raw, sumSlots :: [Leaf], sumAlts :: [[Int]] }
 
-sumLayout :: [(Con,VType)] -> Either String SumLayout
+sumLayout :: [VType] -> Either String SumLayout
 sumLayout ts
-  | sortOf (VSum ts) == Mixed = Left "mixed scan and raw alternatives in a value sum"
-  | otherwise
-  = do alts <- mapM (fmap (map fst) . leanLeaves . snd) ts
+  = do alts <- mapM (fmap (map fst) . leanLeaves) ts
        let kinds = nub (concat alts)
            count k ls = length (filter (== k) ls)
            slots = [k | k <- kinds, _ <- [1 .. maximum (map (count k) alts)]]

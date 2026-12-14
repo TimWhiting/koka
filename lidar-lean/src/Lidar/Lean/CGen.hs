@@ -37,7 +37,8 @@ import Lidar
 import Lidar.Env( Env(..), envOf, dataBody, pointerShape, boxContents, M, runM, liftE, state, modify, get, put )
 import Lidar.Query( Gamma, globType, inferV, inferVar, altTypes, destructGamma, copyCreditGamma, allocCreditGamma, reuseDef, uniqueGamma )
 import Lidar.Traversal( child, boxTag, fvA, descendA, descendV, descendE, globalsE, subexprs )
-import Lidar.Layout( shapeIsHeap )
+import Lidar.Types( isToken )
+import Lidar.Layout( shapeIsHeap, sumTypes )
 import qualified Lidar.Lean.Dump as D
 import Lidar.Lean.Decls( leanName, rawTypes, rawOfNat, worldTypes, objectTypes, closureMaxArgs, requiresBoxed, closureEntry, entryName )
 import Lidar.Lean.CGen.Layout
@@ -181,7 +182,7 @@ objectLeaves cx x
 isObject :: Env -> Ty -> Bool
 isObject env t
   = case t of
-      V (VPtr a) -> builtin a || heap
+      V (VScan (SPtr a)) -> builtin a || heap
       A a -> builtin a || heap
       _ -> False
   where
@@ -324,10 +325,10 @@ genV cx val
       Up v -> genV cx v
       Some v -> genV cx v
       Pack _ _ v -> genV cx v
-      Inj i (VSum ts) v -> do l <- liftQ (sumLayout ts)
-                              es <- genV cx v
-                              return (("((" ++ cType (LScalar (sumTag l)) ++ ")" ++ show i ++ ")") : injLeaves l i es)
-      Inj _ t _ -> fail ("an injection into " ++ show t)
+      Inj i t v ->
+        do l <- liftQ (sumTypes t >>= sumLayout)
+           es <- genV cx v
+           return (("((" ++ cType (LScalar (sumTag l)) ++ ")" ++ show i ++ ")") : injLeaves l i es)
       Pair s r -> (++) <$> genV cx s <*> genV cx r
       Tuple vs -> concat <$> mapM (genV cx) vs
       Ptr _ a -> (:[]) <$> genA cx 0 a
@@ -347,7 +348,7 @@ genA cx tag val
       Constant (ConstInt n) | n >= 0 -> return (natLit n)
       Constant (ConstString s) -> return (strLit s)
       BoxAt r v -> genBox cx tag (Just r) v
-      Scalar v -> do VRaw r <- tyOf cx v
+      Scalar v -> do VRaw' (RRaw r) <- tyOf cx v
                      [e] <- genV cx v
                      return (boxScalar r e)
       Lam ps r e -> genLam cx ps r e
@@ -369,7 +370,7 @@ genBox cx tag at v
                   Nothing -> return (allocCtor tag pl)
                   Just r -> do rt <- tyOfName cx r
                                return $ case rt of
-                                 V (VReuse Full _ _) -> call "lt_reuse_full" [localName r, show tag, show (plObjs pl)]
+                                 V (VScan (SReuse Full _ _)) -> call "lt_reuse_full" [localName r, show tag, show (plObjs pl)]
                                  _ -> call "lt_reuse" [localName r, allocCtor tag pl, show tag, show (plObjs pl)]
        return (stmtExpr ([cType l ++ " " ++ x ++ " = " ++ e ++ ";" | (l,x,e) <- zip3 ls tmps es]
                          ++ ["lean_object* " ++ b ++ " = " ++ alloc ++ ";"]
@@ -385,7 +386,7 @@ genFun :: Ctx -> Name -> G String
 genFun cx f
   = case M.lookup f (envSigs (cxEnv cx)) of
       Just (SigFun _ ps _ r _) ->
-        do let own = [t | (_,t) <- ps, t /= VWorld]
+        do let own = [t | (_,t) <- ps, not (isToken t)]
            pls <- mapM leavesOf own
            rls <- leavesOf r
            tgt <- target cx f
@@ -396,8 +397,8 @@ genFun cx f
                Just cf | length own == length ps && length ps <= closureMaxArgs -> staticClosure cf (length ps)
                _ -> do fn <- fresh "lt_fun"
                        xs <- mapM (const (fresh "a")) ps
-                       let (params,loads) = closureParams [if t == VWorld then "_world" else x | (x,(_,t)) <- zip xs ps]
-                       e <- callExpr tgt [(t, if t == VWorld then [] else [(LObj,x)]) | (x,(_,t)) <- zip xs ps] rls
+                       let (params,loads) = closureParams [if isToken t then "_world" else x | (x,(_,t)) <- zip xs ps]
+                       e <- callExpr tgt [(t, if isToken t then [] else [(LObj,x)]) | (x,(_,t)) <- zip xs ps] rls
                        modify (\st -> st{ stLams = ("static lean_object*" <+> text (call fn params) <+> block (loads ++ [text ("return " ++ e ++ ";")])) : stLams st })
                        staticClosure fn (length ps)
       _ -> fail ("unknown function " ++ show f)
@@ -451,7 +452,7 @@ genLam cx ps r e
   = do let caps = S.toList (fvA (Lam ps r e))
        capLeaves <- forM caps $ \x -> do ls <- tyOfName cx x >>= leavesOfTy
                                          return (x,ls)
-       pls <- mapM (\(_,_,t) -> leavesOf t) [p | p@(_,_,t) <- ps, t /= VWorld]
+       pls <- mapM (\(_,_,t) -> leavesOf t) [p | p@(_,_,t) <- ps, not (isToken t)]
        rls <- leavesOf r
        let fixed = concat [leafNames x (length ls) | (x,ls) <- capLeaves]
            arity = length fixed + length ps
@@ -460,7 +461,7 @@ genLam cx ps r e
        else do
          fn <- fresh "lt_lam"
          body <- genE cx{ cxGamma = M.union (M.fromList [(x,V t) | (x,_,t) <- ps]) (cxGamma cx), cxJoins = M.empty } DReturn e
-         let (params,loads) = closureParams (fixed ++ [if t == VWorld then "_world" else localName x | (x,_,t) <- ps])
+         let (params,loads) = closureParams (fixed ++ [if isToken t then "_world" else localName x | (x,_,t) <- ps])
          modify (\st -> st{ stLams = ("static lean_object*" <+> text (call fn params) <+> block (loads ++ body)) : stLams st })
          if null fixed then staticClosure fn arity else do
            c <- fresh "clo"
@@ -521,7 +522,7 @@ genE cx dest expr
         do rt <- tyOfName cx r
            s <- genE cx dest e
            let free = case rt of
-                        V (VReuse Full _ _) -> text ("lean_free_object(" ++ localName r ++ ");")
+                        V (VScan (SReuse Full _ _)) -> text ("lean_free_object(" ++ localName r ++ ");")
                         _ -> text ("if (" ++ localName r ++ " != NULL) lean_free_object(" ++ localName r ++ ");")
            return (free : s)
       IfUnique x e1 e2 ->
@@ -535,7 +536,7 @@ genE cx dest expr
       IfFull r e1 e2 ->
         do t <- tyOfName cx r
            full <- case t of
-                     V (VReuse _ n p) -> return (V (VReuse Full n p))
+                     V (VScan (SReuse _ n p)) -> return (V (VScan (SReuse Full n p)))
                      _ -> fail ("test of a non-credit: " ++ show r)
            s1 <- genE (bindVar cx r full) dest e1
            s2 <- genE cx dest e2
@@ -554,7 +555,7 @@ genE cx dest expr
       Gen _ e -> genE cx dest e
       CastEv _ _ e -> genE cx dest e
       Exceptional e -> genE cx dest e
-      Total k e -> genE (bindVar cx k (V VWorld)) dest e
+      Total k e -> genE (bindVar cx k (V (VScan SWorld))) dest e
       Join j _ ps e1 e2 -> genJoins cx dest [(j,ps,e1)] False e2
       JoinRec _ ds e -> genJoins cx dest [(j,ps,e1) | JoinDef j _ ps e1 <- ds] True e
       Jump j _ vs ->
@@ -571,7 +572,7 @@ genE cx dest expr
       Call f _ vs -> genCall cx dest f vs
       App f vs ->
         do A (AFun ps r) <- tyOfName cx f
-           args <- concat <$> zipWithM (\(_,t) v -> if t == VWorld then return [world] else genV cx v) ps vs
+           args <- concat <$> zipWithM (\(_,t) v -> if isToken t then return [world] else genV cx v) ps vs
            rls <- leavesOf r
            let n = length args
                app | n <= closureMaxArgs = return ([], call ("lean_apply_" ++ show n) (localName f : args))
@@ -590,7 +591,7 @@ genE cx dest expr
            body <- genE (bindVar cx x (V u)) dest e
            return (pre ++ declare x us (take (length us) (drop start es)) ++ body)
       Deref v x e ->
-        do VPtr a <- tyOf cx v
+        do VScan (SPtr a) <- tyOf cx v
            [ve] <- genV cx v
            body <- genE (bindVar (shareValAlias cx v x) x (A a)) dest e
            return (declare x [LObj] [ve] ++ body)
@@ -603,7 +604,7 @@ genE cx dest expr
            return (declare x ls vs ++ body)
       LetCast v b x e ->
         do [ve] <- genV cx v
-           body <- genE (bindVar (shareValAlias cx v x) x (V (VPtr b))) dest e
+           body <- genE (bindVar (shareValAlias cx v x) x (V (VScan (SPtr b)))) dest e
            return (declare x [LObj] [ve] ++ body)
       Unfold v x e ->
         do A t <- tyOfName cx v
@@ -620,7 +621,7 @@ genE cx dest expr
            return (declare x ls [readSlot pl (localName v) s | s <- plSlots pl] ++ body)
       Unscalar v x e ->
         do A (AScalar r) <- tyOfName cx v
-           body <- genE (bindVar cx x (V (VRaw r))) dest e
+           body <- genE (bindVar cx x (V (VRaw' (RRaw r)))) dest e
            return (declare x [LScalar r] [unboxScalar r (localName v)] ++ body)
       CaseA v alts def ->
         do t <- tyOfName cx v
@@ -649,13 +650,11 @@ genE cx dest expr
         do t <- tyOf cx v
            ls <- leavesOf t
            (pre,es) <- bindValue cx v ls
-           ts <- case t of
-                   VSum ts -> return ts
-                   _ -> fail ("a case on " ++ show t)
+           ts <- liftQ (sumTypes t)
            l <- liftQ (sumLayout ts)
            -- the alternative's leaves are moved out of the slots; the others hold no objects
            brs <- forM alts $ \(i,x,e) ->
-                    do let u = snd (ts !! i)
+                    do let u = ts !! i
                        us <- leavesOf u
                        body <- genE (bindVar cx x (V u)) dest e
                        return (["case " ++ show i ++ ":"], declare x us (altLeaves l i (tail es)) ++ body, e)
@@ -696,9 +695,10 @@ bindValue cx v ls
 
 -- the first leaf and the type of field i of a product
 fieldRange :: VType -> Int -> Either String (Int,VType)
-fieldRange (VProd fs) i
-  | i < length fs = do ns <- mapM (fmap length . leanLeaves . snd) (take i fs)
-                       Right (sum ns, snd (fs !! i))
+fieldRange t i
+  | Just fs <- viewProd t, i < length fs
+  = do ns <- mapM (fmap length . leanLeaves . snd) (take i fs)
+       Right (sum ns, snd (fs !! i))
 fieldRange _ _ = Left "projection of a non-product"
 
 -- The tag of a boxed sum: in the header if every alternative is a block, the unboxed scalar if
@@ -771,7 +771,7 @@ genCall cx dest f vs
        tgt <- target cx f
        case (vs, r) of
          -- the conversion of a literal (`Decls.rawOfNat`) is a C literal
-         ([v], VRaw raw@(RInt t)) | Just n <- intValue v, n >= 0, fmap leanName (rawOfNat raw) == Just f
+         ([v], VRaw' (RRaw raw@(RInt t))) | Just n <- intValue v, n >= 0, fmap leanName (rawOfNat raw) == Just f
            -> assignTo dest [rawLit t n]
          _ -> do args <- mapM (\v -> do es <- genV cx v
                                         ls <- tyOf cx v >>= leavesOf
@@ -803,7 +803,7 @@ callExpr tgt args rls
     -- an argument of a closure entry: an object, and the world for the token
     entryArg (t,as)
       = case as of
-          [] | t == VWorld -> return world
+          [] | isToken t -> return world
           [(LObj,e)] -> return e
           _ -> fail ("an argument of " ++ tgtName tgt ++ " that is not an object")
     -- an argument at its impure parameter type: none for `lcVoid`, and none for an erased
@@ -911,7 +911,7 @@ entryPrototypes d used
 -- (@lean_inc_heartbeat@); a result that is allocated counts its own.
 beatsOf :: D.Dump -> Program -> S.Set Name -> S.Set Name
 beatsOf d prog closed
-  = S.fromList [x | DefVal x _ _ (VPtr (ACon t _)) _ <- progDefs prog, S.member x closed, worldTypes d t]
+  = S.fromList [x | DefVal x _ _ (VScan (SPtr (ACon t _))) _ <- progDefs prog, S.member x closed, worldTypes d t]
 
 -- | The boxed version of a declaration (Lean's `mkBoxedVersion`), which Lean's closures and
 -- other modules call instead of the declaration if its impure signature has a scalar, borrowed
