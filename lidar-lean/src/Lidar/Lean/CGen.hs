@@ -35,9 +35,9 @@ import Prettyprinter( Doc, pretty, vsep, hsep, nest, hardline, (<+>), layoutPret
 import Prettyprinter.Render.String( renderString )
 import Lidar
 import Lidar.Env( Env(..), envOf, dataBody, pointerShape, boxContents, M, runM, liftE, state, modify, get, put )
-import Lidar.Query( Gamma, globType, inferV, inferVar, altTypes, destructGamma, copyCreditGamma, allocCreditGamma, reuseDef, uniqueGamma )
+import Lidar.Query( Gamma, bindAll, bindParams, sortedTy, globType, inferV, inferVar, altTypes, destructGamma, copyCreditGamma, allocCreditGamma, reuseDef, uniqueGamma )
 import Lidar.Traversal( child, boxTag, fvA, descendA, descendV, descendE, globalsE, subexprs )
-import Lidar.Types( isToken )
+import Lidar.Types( isToken, scanPart )
 import Lidar.Layout( shapeIsHeap, sumTypes )
 import qualified Lidar.Lean.Dump as D
 import Lidar.Lean.Decls( leanName, rawTypes, rawOfNat, worldTypes, objectTypes, closureMaxArgs, requiresBoxed, closureEntry, entryName )
@@ -128,7 +128,7 @@ type G a = M () St a
 -- whose reads count a heartbeat (see `beatsOf`); `cxShared`: the objects known to be shared (the
 -- else branch of `IfUnique`) and their aliases, which are objects and not boxed scalars
 data Ctx = Ctx{ cxEnv :: Env, cxTargets :: M.Map Name Target, cxGamma :: Gamma
-              , cxJoins :: M.Map Name (String,[(Path,VType)],Bool), cxBeats :: S.Set Name
+              , cxJoins :: M.Map Name (String,[(Path,Ty)],Bool), cxBeats :: S.Set Name
               , cxOnDemand :: S.Set Name    -- the values initialised on demand
               , cxShared :: S.Set Path }
 
@@ -138,8 +138,11 @@ fresh s = state (\st -> ("_" ++ s ++ show (stUniq st), st{ stUniq = stUniq st + 
 liftQ :: Either String a -> G a
 liftQ = liftE
 
-bindVar :: Ctx -> Path -> Ty -> Ctx
-bindVar cx x t = cx{ cxGamma = M.insert x t (cxGamma cx) }
+bindLocal :: Ctx -> Path -> Ty -> Ctx
+bindLocal cx x t = cx{ cxGamma = M.insert x t (cxGamma cx) }
+
+bindValueVars :: Ctx -> Bind -> VType -> Ctx
+bindValueVars cx x t = cx{ cxGamma = bindAll (bindTys x t) (cxGamma cx) }
 
 tyOf :: Ctx -> VVal -> G VType
 tyOf cx v = liftQ (inferV (cxEnv cx) (cxGamma cx) v)
@@ -151,8 +154,7 @@ leavesOf :: VType -> G [Leaf]
 leavesOf t = map fst <$> liftQ (leanLeaves t)
 
 leavesOfTy :: Ty -> G [Leaf]
-leavesOfTy (V t) = leavesOf t
-leavesOfTy (A _) = return [LObj]
+leavesOfTy = maybe (return [LObj]) leavesOf . varType
 
 -- `x` is the same object as `y`, so it is shared if `y` is
 shareAlias :: Ctx -> Path -> Path -> Ctx
@@ -174,7 +176,8 @@ objectLeaves cx x
   = do t <- tyOfName cx x
        lts <- case t of
                 A _ -> return [(LObj, Just t)]
-                V v -> map (fmap (fmap V)) <$> liftQ (leanLeaves v)
+                S s -> map (fmap (fmap (S . scanPart))) <$> liftQ (leanLeaves (VScan s))
+                R _ -> return []
        return [ (n, S.member x (cxShared cx) || maybe False (isObject (cxEnv cx)) u)
               | ((LObj,u),n) <- zip lts (leafNames x (length lts)) ]
 
@@ -182,7 +185,7 @@ objectLeaves cx x
 isObject :: Env -> Ty -> Bool
 isObject env t
   = case t of
-      V (VScan (SPtr a)) -> builtin a || heap
+      S (SPtr a) -> builtin a || heap
       A a -> builtin a || heap
       _ -> False
   where
@@ -255,13 +258,25 @@ leafNames :: Path -> Int -> [String]
 leafNames x 1 = [localName x]
 leafNames x n = [localName x ++ "_l" ++ show i | i <- [0..n-1]]
 
--- declare the leaves of a path, with their values
+-- The leaves of a binder, in the same scan-then-raw order as a pair value.
+binderLeaves :: Bind -> VType -> G [(Leaf,String)]
+binderLeaves x t = namedLeaves (bindTys x t)
+
+namedLeaves :: [(Path,Ty)] -> G [(Leaf,String)]
+namedLeaves xs = concat <$> mapM names xs
+  where
+    names (x,t) = do ls <- leavesOfTy t
+                     return (zip ls (leafNames x (length ls)))
+
 declare :: Path -> [Leaf] -> [String] -> [C]
-declare x ls es = [text (cType l ++ " " ++ n ++ " = " ++ e ++ ";") | (l,n,e) <- zip3 ls (leafNames x (length ls)) es]
+declare x ls = declareLeaves (zip ls (leafNames x (length ls)))
+
+declareLeaves :: [(Leaf,String)] -> [String] -> [C]
+declareLeaves ls es = [text (cType l ++ " " ++ n ++ " = " ++ e ++ ";") | ((l,n),e) <- zip ls es]
 
 -- declare the leaves of a path without values
-declareOnly :: Path -> [Leaf] -> [C]
-declareOnly x ls = [text (cType l ++ " " ++ n ++ ";") | (l,n) <- zip ls (leafNames x (length ls))]
+declareOnly :: [(Leaf,String)] -> [C]
+declareOnly ls = [text (cType l ++ " " ++ n ++ ";") | (l,n) <- ls]
 
 -- the C type of a result: its leaf, or an object (`lean_box(0)`) without leaves
 resultType :: [Leaf] -> G String
@@ -370,7 +385,7 @@ genBox cx tag at v
                   Nothing -> return (allocCtor tag pl)
                   Just r -> do rt <- tyOfName cx r
                                return $ case rt of
-                                 V (VScan (SReuse Full _ _)) -> call "lt_reuse_full" [localName r, show tag, show (plObjs pl)]
+                                 S (SReuse Full _ _) -> call "lt_reuse_full" [localName r, show tag, show (plObjs pl)]
                                  _ -> call "lt_reuse" [localName r, allocCtor tag pl, show tag, show (plObjs pl)]
        return (stmtExpr ([cType l ++ " " ++ x ++ " = " ++ e ++ ";" | (l,x,e) <- zip3 ls tmps es]
                          ++ ["lean_object* " ++ b ++ " = " ++ alloc ++ ";"]
@@ -434,10 +449,10 @@ closureParams args
 -- captures owned, as the closure's body owns them. A token parameter is Lean's world, which
 -- the body ignores. The globals extracted by `Passes.ExtractClosed` can contain lambdas whose former
 -- captures are now globals.
-genLam :: Ctx -> [(Path,Mode,VType)] -> VType -> VExpr -> G String
+genLam :: Ctx -> [(Bind,Mode,VType)] -> VType -> VExpr -> G String
 genLam cx ps r e
   | Call f [] vs <- e, Just tgt@Target{ tgtCall = Entry } <- M.lookup f (cxTargets cx)
-  , let (fixed,rest) = splitAt (length vs - length ps) vs, rest == [Var x | (x,_,_) <- ps]
+  , let (fixed,rest) = splitAt (length vs - length ps) vs, rest == [bindVal x t | (x,_,t) <- ps]
   , all isVar fixed  -- constants stay in a lambda's body, so that a closed closure is static
   = do cs <- forM fixed $ \v -> do ls <- tyOf cx v >>= leavesOf
                                    es <- genV cx v
@@ -460,8 +475,8 @@ genLam cx ps r e
        else if not (all (all (== LObj) . snd) capLeaves) then fail "a closure that captures a value that is not an object"
        else do
          fn <- fresh "lt_lam"
-         body <- genE cx{ cxGamma = M.union (M.fromList [(x,V t) | (x,_,t) <- ps]) (cxGamma cx), cxJoins = M.empty } DReturn e
-         let (params,loads) = closureParams (fixed ++ [if isToken t then "_world" else localName x | (x,_,t) <- ps])
+         body <- genE cx{ cxGamma = bindParams ps (cxGamma cx), cxJoins = M.empty } DReturn e
+         let (params,loads) = closureParams (fixed ++ [if isToken t then "_world" else localName (bindScan x) | (x,_,t) <- ps])
          modify (\st -> st{ stLams = ("static lean_object*" <+> text (call fn params) <+> block (loads ++ body)) : stLams st })
          if null fixed then staticClosure fn arity else do
            c <- fresh "clo"
@@ -498,13 +513,13 @@ genE cx dest expr
   = case expr of
       Ret v -> genV cx v >>= assignTo dest
       Let x t e1 e2 ->
-        do ls <- leavesOf t
+        do ls <- binderLeaves x t
            s1 <- case e1 of
-                   Ret v -> declare x ls <$> genV cx v
-                   _ -> do s <- genE cx (DAssign (leafNames x (length ls))) e1
+                   Ret v -> declareLeaves ls <$> genV cx v
+                   _ -> do s <- genE cx (DAssign (map snd ls)) e1
                            -- the binders of e1 are out of scope in e2
-                           return (declareOnly x ls ++ [block s])
-           s2 <- genE (bindVar cx x (V t)) dest e2
+                           return (declareOnly ls ++ [block s])
+           s2 <- genE (bindValueVars cx x t) dest e2
            return (s1 ++ s2)
       Unreachable _ _ -> return ["lean_internal_panic_unreachable();"]
       Dup count x e ->
@@ -522,23 +537,23 @@ genE cx dest expr
         do rt <- tyOfName cx r
            s <- genE cx dest e
            let free = case rt of
-                        V (VScan (SReuse Full _ _)) -> text ("lean_free_object(" ++ localName r ++ ");")
+                        S (SReuse Full _ _) -> text ("lean_free_object(" ++ localName r ++ ");")
                         _ -> text ("if (" ++ localName r ++ " != NULL) lean_free_object(" ++ localName r ++ ");")
            return (free : s)
       IfUnique x e1 e2 ->
         do t <- tyOfName cx x
            case t of
              A _ -> return ()
-             V _ -> fail ("uniqueness test of an unboxed value: " ++ show x)
+             _ -> fail ("uniqueness test of an unboxed value: " ++ show x)
            s1 <- genE cx{ cxGamma = uniqueGamma (cxGamma cx) x } dest e1
            s2 <- genE cx{ cxShared = S.insert x (cxShared cx) } dest e2
            return (ifElse dest ("lean_is_exclusive(" ++ localName x ++ ")") (s1,e1) (s2,e2))
       IfFull r e1 e2 ->
         do t <- tyOfName cx r
            full <- case t of
-                     V (VScan (SReuse _ n p)) -> return (V (VScan (SReuse Full n p)))
+                     S (SReuse _ n p) -> return (S (SReuse Full n p))
                      _ -> fail ("test of a non-credit: " ++ show r)
-           s1 <- genE (bindVar cx r full) dest e1
+           s1 <- genE (bindLocal cx r full) dest e1
            s2 <- genE cx dest e2
            return (ifElse dest (localName r ++ " != NULL") (s1,e1) (s2,e2))
       Destruct z e ->
@@ -555,13 +570,12 @@ genE cx dest expr
       Gen _ e -> genE cx dest e
       CastEv _ _ e -> genE cx dest e
       Exceptional e -> genE cx dest e
-      Total k e -> genE (bindVar cx k (V (VScan SWorld))) dest e
+      Total k e -> genE (bindLocal cx k (S SWorld)) dest e
       Join j _ ps e1 e2 -> genJoins cx dest [(j,ps,e1)] False e2
       JoinRec _ ds e -> genJoins cx dest [(j,ps,e1) | JoinDef j _ ps e1 <- ds] True e
       Jump j _ vs ->
         do (lbl,xs,recursive) <- maybe (fail ("jump to unknown join point " ++ show j)) return (M.lookup j (cxJoins cx))
-           targets <- concat <$> mapM (\(x,t) -> do ls <- leavesOf t
-                                                    return (zip ls (leafNames x (length ls)))) xs
+           targets <- namedLeaves xs
            args <- concat <$> mapM (genV cx) vs
            let goto = text ("goto " ++ lbl ++ ";")
            if recursive
@@ -588,50 +602,51 @@ genE cx dest expr
            ls <- leavesOf t
            us <- leavesOf u
            (pre,es) <- bindValue cx v ls
-           body <- genE (bindVar cx x (V u)) dest e
+           ty <- liftQ (sortedTy u)
+           body <- genE (bindLocal cx x ty) dest e
            return (pre ++ declare x us (take (length us) (drop start es)) ++ body)
       Deref v x e ->
         do VScan (SPtr a) <- tyOf cx v
            [ve] <- genV cx v
-           body <- genE (bindVar (shareValAlias cx v x) x (A a)) dest e
+           body <- genE (bindLocal (shareValAlias cx v x) x (A a)) dest e
            return (declare x [LObj] [ve] ++ body)
       -- every global is persistent
       LetGlob x g ts e ->
         do t <- liftQ (globType (cxEnv cx) g ts)
-           ls <- leavesOf t
-           vs <- genGlob cx g ls
-           body <- genE (bindVar cx x (V t)) dest e
-           return (declare x ls vs ++ body)
+           ls <- binderLeaves x t
+           vs <- genGlob cx g (map fst ls)
+           body <- genE (bindValueVars cx x t) dest e
+           return (declareLeaves ls vs ++ body)
       LetCast v b x e ->
         do [ve] <- genV cx v
-           body <- genE (bindVar (shareValAlias cx v x) x (V (VScan (SPtr b)))) dest e
+           body <- genE (bindLocal (shareValAlias cx v x) x (S (SPtr b))) dest e
            return (declare x [LObj] [ve] ++ body)
       Unfold v x e ->
         do A t <- tyOfName cx v
            a <- liftQ (dataBody (cxEnv cx) t)
-           body <- genE (bindVar (shareAlias cx v x) x (A a)) dest e
+           body <- genE (bindLocal (shareAlias cx v x) x (A a)) dest e
            return (declare x [LObj] [localName v] ++ body)
       -- the contents are read out of the block at once
       Unbox v x e ->
         do A a <- tyOfName cx v
            t <- liftQ (boxContents a)
-           ls <- leavesOf t
-           pl <- liftQ (payload ls)
-           body <- genE (bindVar cx x (V t)) dest e
-           return (declare x ls [readSlot pl (localName v) s | s <- plSlots pl] ++ body)
+           ls <- binderLeaves x t
+           pl <- liftQ (payload (map fst ls))
+           body <- genE (bindValueVars cx x t) dest e
+           return (declareLeaves ls [readSlot pl (localName v) s | s <- plSlots pl] ++ body)
       Unscalar v x e ->
         do A (AScalar r) <- tyOfName cx v
-           body <- genE (bindVar cx x (V (VRaw (RRaw r)))) dest e
+           body <- genE (bindLocal cx x (R (RRaw r))) dest e
            return (declare x [LScalar r] [unboxScalar r (localName v)] ++ body)
       CaseA v alts def ->
         do t <- tyOfName cx v
            tss <- liftQ (altTypes (cxEnv cx) t expr)
            brs <- forM (zip alts tss) $ \((i,x,e),ts) ->
                     do [ti] <- return ts
-                       body <- genE (bindVar cx x ti) dest e
+                       body <- genE (bindLocal cx x ti) dest e
                        return (["case " ++ show i ++ ":"], declare x [LObj] [localName v] ++ body, e)
            fallback <- case (def, drop (length alts) tss) of
-                         (Just (x,e), [[td]]) -> do body <- genE (bindVar cx x td) dest e
+                         (Just (x,e), [[td]]) -> do body <- genE (bindLocal cx x td) dest e
                                                     return [(["default:"], declare x [LObj] [localName v] ++ body, e)]
                          _ -> return []
            return (switch dest (tagRead t (localName v)) (brs ++ fallback))
@@ -643,8 +658,8 @@ genE cx dest expr
                         (Just False, Just True) -> "lean_is_scalar(" ++ ve ++ ")"
                         (Just True, Just False) -> "!lean_is_scalar(" ++ ve ++ ")"
                         _ -> tagRead t ve ++ " < " ++ show k
-           s1 <- genE (bindVar cx x tl) dest e1
-           s2 <- genE (bindVar cx y th) dest e2
+           s1 <- genE (bindLocal cx x tl) dest e1
+           s2 <- genE (bindLocal cx y th) dest e2
            return (ifElse dest test (declare x [LObj] [ve] ++ s1, e1) (declare y [LObj] [ve] ++ s2, e2))
       CaseV v alts ->
         do t <- tyOf cx v
@@ -656,7 +671,8 @@ genE cx dest expr
            brs <- forM alts $ \(i,x,e) ->
                     do let u = ts !! i
                        us <- leavesOf u
-                       body <- genE (bindVar cx x (V u)) dest e
+                       ty <- liftQ (sortedTy u)
+                       body <- genE (bindLocal cx x ty) dest e
                        return (["case " ++ show i ++ ":"], declare x us (altLeaves l i (tail es)) ++ body, e)
            return (pre ++ switch dest (head es) brs)
       IfWhnf{} -> fail "a lazy value"
@@ -738,15 +754,14 @@ switch _ tag brs
 -- nonrecursive join point continues the enclosing block, as the body of a `Let` does: a chain
 -- of conditionals in sequence would otherwise nest a block for each and can exceed the
 -- C compiler's limit on nesting (256 for clang).
-genJoins :: Ctx -> Dest -> [(Name,[(Path,Mode,VType)],VExpr)] -> Bool -> VExpr -> G [C]
+genJoins :: Ctx -> Dest -> [(Name,[(Bind,Mode,VType)],VExpr)] -> Bool -> VExpr -> G [C]
 genJoins cx dest js recursive e
   = do lbls <- mapM (const (fresh "join")) js
-       decls <- concat <$> sequence [do ls <- leavesOf t
-                                        return (declareOnly x ls) | (_,ps,_) <- js, (x,_,t) <- ps]
-       let points = M.fromList [(j,(lbl,[(x,t) | (x,_,t) <- ps],recursive)) | ((j,ps,_),lbl) <- zip js lbls]
+       decls <- declareOnly <$> namedLeaves (concat [paramTys ps | (_,ps,_) <- js])
+       let points = M.fromList [(j,(lbl,paramTys ps,recursive)) | ((j,ps,_),lbl) <- zip js lbls]
            inner = if recursive then points else cxJoins cx
        s <- genE cx{ cxJoins = M.union points (cxJoins cx) } dest e
-       bodies <- sequence [do s1 <- genE (foldl (\c (x,_,t) -> bindVar c x (V t)) cx{ cxJoins = inner } ps) dest e1
+       bodies <- sequence [do s1 <- genE (cx{ cxGamma = bindParams ps (cxGamma cx), cxJoins = inner }) dest e1
                               return (lbl,s1) | ((_,ps,e1),lbl) <- zip js lbls]
        let end = head lbls ++ "_end"
            (skip,finish) = case dest of
@@ -837,10 +852,10 @@ genDef env tgts cnames beats onDemand def
   = case def of
       DefFun f _ args _ res body _ _ ->
         do name <- cname f
-           params <- concat <$> mapM (\(x,_,t) -> do ls <- leavesOf t
-                                                     return [cType l ++ " " ++ n | (l,n) <- zip ls (leafNames x (length ls))]) args
+           ls <- namedLeaves (paramTys args)
+           let params = [cType l ++ " " ++ n | (l,n) <- ls]
            rt <- leavesOf res >>= resultType
-           let cx = cx0{ cxGamma = M.fromList [(x,V t) | (x,_,t) <- args] }
+           let cx = cx0{ cxGamma = M.fromList (paramTys args) }
            ss <- genE cx DReturn body
            let sig = "LEAN_EXPORT" <+> text rt <+> text (call name params)
            return (sig <> ";", sig <+> block ss, [])

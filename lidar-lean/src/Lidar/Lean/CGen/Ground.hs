@@ -27,7 +27,7 @@ import Data.Word( Word64 )
 import Numeric( showOct )
 import Lidar
 import Lidar.Env( Env(..), M, runM, liftE, ask, gets, modify )
-import Lidar.Query( Gamma, inferV )
+import Lidar.Query( Gamma, bindAll, inferV )
 import Lidar.Ground
 import Lidar.Lean.Decls( leanName, rawOfNat )
 import Lidar.Lean.CGen.Layout
@@ -137,8 +137,15 @@ writeValue x t (Ground binds res)
          ([],[]) -> return ("lean_object*", tagged 0)
          _ -> fail "a value with several leaves"
   where
-    bind (y,ty,b) = do v <- binding ty b
-                       modify (\st -> st{ stLocals = M.insert y v (stLocals st), stGamma = M.insert y (V ty) (stGamma st) })
+    bind (y,ty@(VType scan _),b)
+      = do v <- binding ty b
+           vs <- case bindVar y ty of
+                   Just x' -> return [(x',v)]
+                   Nothing -> do ls <- liftE (leanLeaves (VScan scan))
+                                 let (ss,rs) = splitAt (length ls) (valLeaves v)
+                                 return [(bindScan y,leavesOnly ss),(bindRaw y,leavesOnly rs)]
+           modify (\st -> st{ stLocals = M.union (M.fromList vs) (stLocals st)
+                            , stGamma = bindAll (bindTys y ty) (stGamma st) })
     binding ty b = case b of
                      GValue w -> genVal w
                      GCall f _ vs -> evalCall ty f vs
