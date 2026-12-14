@@ -45,11 +45,14 @@ instance Types AType where
 
 instance Types Ty where
   subst sub (A a) = A (substA sub a)
-  subst sub (V t) = V (substV sub t)
+  subst sub (S t) = S (substS sub t)
+  subst _ (R r) = R r
   ftv (A a) = ftvA a
-  ftv (V t) = ftvV t
+  ftv (S t) = ftvV (VScan t)
+  ftv (R _) = []
   alphaEq (A a) (A b) = eqA a b
-  alphaEq (V a) (V b) = eqV a b
+  alphaEq (S a) (S b) = eqS a b
+  alphaEq (R a) (R b) = eqR a b
   alphaEq _ _ = False
 
 -- instantiate type variables
@@ -342,10 +345,7 @@ eqContents p0 q0 = go (collapse p0) (collapse q0)
 collapse :: VVal -> VVal
 collapse v
   = case v of
-      Pair s r -> case (collapse s,collapse r) of
-                    (a,b) | Just x <- parentAt (SField 0 scanField) a
-                          , Just y <- parentAt (SField 1 rawField) b, x == y -> Var x
-                          | otherwise -> Pair a b
+      Pair s r -> Pair (collapse s) (collapse r)
       Tuple ws -> let ws' = map collapse ws
                   in case sequence [parentAt (SField i (posField i)) w | (i,w) <- zip [0..] ws'] of
                        Just (x:xs) | all (== x) xs -> Var x
@@ -385,9 +385,9 @@ eqA s t
 checkDupType :: Ty -> Either String ()
 checkDupType t
   = case t of
-      V (VScan SReuse{}) -> Left "dup of a reuse credit"
-      V (VScan SCell{}) -> Left "dup of a cell"
-      V (VScan SWorld) -> Left "dup of a token"
+      S SReuse{} -> Left "dup of a reuse credit"
+      S SCell{} -> Left "dup of a cell"
+      S SWorld -> Left "dup of a token"
       _ -> Right ()
 
 -- Boxed sum alternatives must have a tag determined by their construction: sums are flat and
@@ -408,7 +408,8 @@ isShape a = case a of
 containsLinear :: Ty -> Bool
 containsLinear = goT
   where
-    goT (V v) = goS (scanPart v)
+    goT (S s) = goS s
+    goT (R _) = False
     goT (A a) = goA a
     goS s = case s of
        SPtr a -> goA a
@@ -421,7 +422,7 @@ containsLinear = goT
        SWorld -> True
        SOrNull b -> goS b
     goA a = case a of
-       ABox v -> goT (V v)
+       ABox v -> goS (scanPart v)
        AScalar _ -> False
        ASum ts -> any (goA . snd) ts
        AForall _ b -> goA b
@@ -440,12 +441,13 @@ containsLinear = goT
 wellNull :: Ty -> Bool
 wellNull ty
   = case ty of
-      V t -> goV t
+      S t -> goS t
+      R _ -> True
       A a -> goA a
   where
     goV t = goS (scanPart t)
     goS t = case t of
-      SOrNull b -> not (containsLinear (V (VScan b))) && goS b
+      SOrNull b -> not (containsLinear (S b)) && goS b
       SPtr a -> goA a
       SSum ts -> all (goS . snd) ts
       SProd fs -> all (goS . snd) fs

@@ -34,9 +34,9 @@ import Backend.Typed.LidarName( fromLidar )
 import Platform.Runtime( showHFloat )
 import Lidar.Syntax
 import Lidar.Traversal( child, TestSide(..), boxTag, canonical, failingTo, fvA, fvE, fvV, holes, testSides, within )
-import Lidar.Types( inst, isToken, unToken, pattern Nullable, vtString )
+import Lidar.Types( inst, isToken, unToken, pattern Nullable, vtString, scanPart )
 import Lidar.Env( Env(..), envOf, dataBody, pointerShape, openFields, boxContents, M, get, gets, liftE, modify, put, runM, state )
-import Lidar.Query( Gamma, globType, inferE, inferV, inferVar, noJoins, inferAVar, altTypes, destructGamma, copyCreditGamma, allocCreditGamma, lockGamma, uniqueGamma, reuseDef )
+import Lidar.Query( Gamma, bindAll, bindParams, sortedTy, globType, inferE, inferV, inferVar, noJoins, inferAVar, altTypes, destructGamma, copyCreditGamma, allocCreditGamma, lockGamma, uniqueGamma, reuseDef )
 import Lidar.Layout
 import Lidar.Ground( Ground(..), GroundBind(..), groundValues, groundOrder )
 import Backend.Typed.CGen.Layout hiding( dupExpr, dropStmt )
@@ -60,7 +60,7 @@ data St = St{ stUniq :: Int, stStructs :: M.Map String String, stOrder :: [Strin
 -- `cxJoins`: the label and the parameters of each join point in scope, and whether it is
 -- recursive (its jumps then assign the parameters in parallel)
 data Ctx = Ctx{ cxEnv :: Env, cxCEnv :: CEnv, cxGamma :: Gamma
-              , cxJoins :: M.Map Name (Doc,[(Path,VType)],Bool)
+              , cxJoins :: M.Map Name (Doc,[(Bind,VType)],Bool)
               , cxShared :: S.Set Path }   -- blocks known to be shared (the else branch of `IfUnique`, and its aliases)
 
 type G a = M () St a
@@ -176,7 +176,8 @@ tyOfName :: Ctx -> Path -> G Ty
 tyOfName cx x = liftC (inferVar (cxGamma cx) x)
 
 ctOf :: Ty -> G CT
-ctOf (V t) = ctype t
+ctOf (S s) = ctype (VScan s)
+ctOf (R r) = ctype (rawV r)
 ctOf (A _) = return CBox
 
 -- Translate a binary shape decision using the pointer bit when it identifies
@@ -256,7 +257,7 @@ genCtx cx b k
   = do ct <- tyOf cx (Context b k) >>= ctype
        case k of
          Hole -> return (fromCctx ct "kk_cctx_empty(_ctx)")
-         _ -> do (ss,res,hole) <- genHolePath (bindVar cx nameHole (V (VScan (SPtr b)))) k
+         _ -> do (ss,res,hole) <- genHolePath (bindLocal cx nameHole (S (SPtr b))) k
                  return (stmtExpr ss (fromCctx ct ("kk_cctx_create(" <.> res <.> "," <.> hole <.> ",_ctx)")))
 
 -- An operation on contexts or cells is a C expression (`genOperation`), and so is `ctx-copy`
@@ -287,7 +288,7 @@ genOperation cx expr
 copyPlug :: VExpr -> Maybe (VVal,VVal)
 copyPlug expr
   = case expr of
-      Let x _ (CtxCopy c) (Plug (Var y) v) | y == x, S.notMember x (fvV v) -> Just (c,v)
+      Let x t (CtxCopy c) (Plug (Var y) v) | bindVar x t == Just y, S.notMember y (fvV v) -> Just (c,v)
       _ -> Nothing
 
 -- Appending a nonempty context plugs its `res` into the hole and keeps its hole
@@ -473,7 +474,7 @@ genBox cx tag at v
          At r  -> do rt <- tyOfName cx r
                      let check = "_Static_assert(sizeof(" <.> bt <.> ") ==" <+> int (blockSize ct) <.> ",\"kt_reuse\");"
                      case rt of
-                       V (VScan (SReuse Full _ _))
+                       S (SReuse Full _ _)
                          -> do y <- fresh "reuse_payload"
                                let field i = case ct of
                                                CProd _ -> ".f" <.> int i
@@ -524,7 +525,8 @@ genProjection cx dest v j x e = do
             return (z,[cty ct <+> z <+> "=" <+> ve <.> ";"])
   p <- projLeaves t base start u
   ct <- ctype u
-  body <- genE (bindVar cx x (V u)) dest e
+  cx' <- bindSorted cx x u
+  body <- genE cx' dest e
   return (pre ++ [declare (cty ct) x p] ++ body)
 
 -- the first leaf and the type of the field i of a product
@@ -549,11 +551,11 @@ shareValAlias cx v x
 
 genAlias :: Ctx -> Dest -> Doc -> Path -> Ty -> VExpr -> G [Doc]
 genAlias cx dest ve x t e
-  = do s <- genE (bindVar cx x t) dest e
+  = do s <- genE (bindLocal cx x t) dest e
        return ([declare "kk_box_t" x ve] ++ s)
 
 -- The contents of a box are loaded at once, while the box is alive.
-genUnbox :: Ctx -> Dest -> Path -> Path -> VExpr -> G [Doc]
+genUnbox :: Ctx -> Dest -> Path -> Bind -> VExpr -> G [Doc]
 genUnbox cx dest v x e
   = do A a <- tyOfName cx v
        t <- liftC (boxContents a)
@@ -564,14 +566,15 @@ genUnbox cx dest v x e
 genUnscalar :: Ctx -> Dest -> Path -> Path -> VExpr -> G [Doc]
 genUnscalar cx dest v x e
   = do A (AScalar r) <- tyOfName cx v
-       genRead cx dest x (VRaw (RRaw r)) (unboxScalar r (localName v)) e
+       let t = VRaw (RRaw r)
+       genRead cx dest (bindAt t x) t (unboxScalar r (localName v)) e
 
 -- bind the contents `ue : t` that were read from a box or scalar
-genRead :: Ctx -> Dest -> Path -> VType -> Doc -> VExpr -> G [Doc]
+genRead :: Ctx -> Dest -> Bind -> VType -> Doc -> VExpr -> G [Doc]
 genRead cx dest x t ue e
-  = do ct <- ctype t
-       s <- genE (bindVar cx x (V t)) dest e
-       return ([declare (cty ct) x ue] ++ s)
+  = do decls <- declareBind x t ue
+       s <- genE (bindLocals cx x t) dest e
+       return (decls ++ s)
 
 -- `[destruct]` of `z` takes its block as a credit, which may then be freed or written. Its
 -- contents were already loaded at `[unbox]`.
@@ -758,7 +761,7 @@ staticFun f
        return (stmtExpr ["kk_define_static_function(" <.> x <.> "," <.> text (cName f) <.> "_fun,_ctx);"] ("kk_datatype_box(" <.> x <.> ")"))
 
 -- closures
-genLam :: Ctx -> [(Path,Mode,VType)] -> VType -> VExpr -> G Doc
+genLam :: Ctx -> [(Bind,Mode,VType)] -> VType -> VExpr -> G Doc
 genLam cx ps r e
   = do let caps = S.toList (lamFree ps e)
        capTys <- mapM (\x -> case M.lookup x (cxGamma cx) of
@@ -772,19 +775,19 @@ genLam cx ps r e
        let sname = "struct kt_clo" <.> text n
            fname = "kt_fun" <.> text n
        let (cps,tokens) = erased [(x,t) | (x,_,t) <- ps]
-       pcts <- mapM (ctype . snd) cps
+       (params,splits) <- cParams cps
        rct  <- ctype r
        let structDef = sname <+> block ("struct kk_function_s _base;" : [cty ct <+> "c" <.> int i <.> ";" | (i,ct) <- fields]) <.> ";"
-           g'  = M.union (M.fromList ([(x,V t) | (x,_,t) <- ps])) (cxGamma cx)
+           g'  = bindParams ps (cxGamma cx)
            cx' = cx{ cxGamma = g', cxJoins = M.empty }
        body <- genE cx' DReturn e
        -- Transfer captures from unique closures; shared closures retain their own references.
        let loads = [cty ct <+> localName (caps !! i) <+> "= _self->c" <.> int i <.> ";" | (i,ct) <- fields]
            units = [unitLocal x | (x,CUnit) <- zip caps capCts]
            dups = [x <+> "=" <+> dupExpr ct x <.> ";" | (i,ct) <- fields, needsRC ct, let x = localName (caps !! i)]
-           sig = "static" <+> cty rct <+> fname <.> "(kk_function_t _fself" <.> hcat [", " <.> cty ct <+> localName x | ((x,_),ct) <- zip cps pcts] <.> ", kk_context_t* _ctx)"
+           sig = "static" <+> cty rct <+> fname <.> "(kk_function_t _fself" <.> hcat [", " <.> cty ct <+> x | (x,ct) <- params] <.> ", kk_context_t* _ctx)"
            prologue = (sname <.> "* _self = kk_function_as(" <.> sname <.> "*,_fself,_ctx);") : loads
-                      ++ ["kk_drop_match(_self,{" <+> hsep dups <+> "},{},_ctx);"] ++ units ++ tokens
+                      ++ ["kk_drop_match(_self,{" <+> hsep dups <+> "},{},_ctx);"] ++ units ++ tokens ++ splits
        emitDecl (vcat [structDef, sig <+> block (prologue ++ body)])
        x <- fresh "c"
        let capVals = map localName caps
@@ -793,13 +796,26 @@ genLam cx ps r e
                          ++ [x <.> "->c" <.> int i <+> "=" <+> (capVals !! i) <.> ";" | (i,_) <- fields])
                         ("kt_box_from_block(&" <.> x <.> "->_base._block,_ctx)"))
 
-lamFree :: [(Path,Mode,VType)] -> VExpr -> S.Set Path
+lamFree :: [(Bind,Mode,VType)] -> VExpr -> S.Set Path
 lamFree ps e = fvA (Lam ps (VScan (SProd [])) e)
 
 -- The parameters of a function or closure in C: the world token has no representation (see
 -- "The world token" in `Syntax`), so it is left out, and the body declares it as a local.
-erased :: [(Path,VType)] -> ([(Path,VType)],[Doc])
-erased ps = ([p | p@(_,t) <- ps, not (isToken t)], [unitLocal x | (x,t) <- ps, isToken t])
+erased :: [(Bind,VType)] -> ([(Bind,VType)],[Doc])
+erased ps = ([p | p@(_,t) <- ps, not (isToken t)], [unitLocal (bindScan x) | (x,t) <- ps, isToken t])
+
+-- The C parameters of binders, and the declarations of the parts of pairs: a pair is passed as
+-- one struct, whose parts are then separate locals (`localParts`)
+cParams :: [(Bind,VType)] -> G ([(Doc,CT)],[Doc])
+cParams ps
+  = do rs <- forM ps $ \(b,t) ->
+               do ct <- ctype t
+                  case localParts b t of
+                    [(x,_)] -> return ((localName x,ct),[])
+                    parts -> do z <- fresh "pair"
+                                ds <- splitPair parts t z
+                                return ((z,ct),ds)
+       return (map fst rs, concatMap snd rs)
 
 -- A local whose C representation is unit.
 unitLocal :: Path -> Doc
@@ -842,12 +858,54 @@ assignTo dest ct e
       DAssign x -> [x <+> "=" <+> e <.> ";"]
       DDiscard  -> ["(void)(" <.> e <.> ");"]
 
-bindVar :: Ctx -> Path -> Ty -> Ctx
-bindVar cx x t = cx{ cxGamma = M.insert x t (cxGamma cx) }
+bindLocal :: Ctx -> Path -> Ty -> Ctx
+bindLocal cx x t = cx{ cxGamma = M.insert x t (cxGamma cx) }
+
+-- bind the variables of a binder at type t
+bindLocals :: Ctx -> Bind -> VType -> Ctx
+bindLocals cx b t = cx{ cxGamma = bindAll (bindTys b t) (cxGamma cx) }
+
+-- bind a variable at a type of one sort
+bindSorted :: Ctx -> Path -> VType -> G Ctx
+bindSorted cx x t = bindLocal cx x <$> liftC (sortedTy t)
 
 -- Declare the C variable of a binder. A path is bound at most once in a scope (`Check`).
 declare :: Doc -> Path -> Doc -> Doc
 declare ctype x e = ctype <+> localName x <+> "=" <+> e <.> ";"
+
+-- The C locals of a binder at type t: the parts that `bindVal` mentions, with their types.
+-- A pair is one C struct at calls, returns and boxes, while its parts are separate locals.
+localParts :: Bind -> VType -> [(Path,VType)]
+localParts (Bind x y) t
+  = case t of
+      VScan _ -> [(x,t)]
+      VRaw _ -> [(y,t)]
+      VPair s r -> [(x,VScan s),(y,rawV r)]
+
+-- the values of the parts of a value v : t (`localParts`)
+valueParts :: VType -> VVal -> [VVal]
+valueParts t v
+  = case t of
+      VPair{} -> let (s,r) = valParts t v in [s,r]
+      _ -> [v]
+
+-- declare the C locals of a binder of the C value e : t (`localParts`)
+declareBind :: Bind -> VType -> Doc -> G [Doc]
+declareBind b t e
+  = do ct <- ctype t
+       case localParts b t of
+         [(x,_)] -> return [declare (cty ct) x e]
+         parts -> do z <- fresh "pair"
+                     ds <- splitPair parts t z
+                     return ((cty ct <+> z <+> "=" <+> e <.> ";") : ds)
+
+-- declare the locals of the parts of a pair z : t
+splitPair :: [(Path,VType)] -> VType -> Doc -> G [Doc]
+splitPair parts t z
+  = forM (zip parts (scanl (+) 0 [length (leaves u) | (_,u) <- parts])) $ \((x,u),start) ->
+      do ct <- ctype u
+         e <- projLeaves t z start u
+         return (declare (cty ct) x e)
 
 -- A point that is never reached: an abort, or an assumption for the C compiler under
 -- `ceAssumeUnreachable`.
@@ -869,14 +927,14 @@ genE cx dest expr
               return (assignTo dest ct e)
       -- a copy that a bound plug fills is bound with the plug (`copyPlug`)
       Let x tx e1@CtxCopy{} (Let y t e2@(Plug (Var x') _) e3)
-        | x' == x, S.notMember x (fvE e3) -> genE cx dest (Let y t (Let x tx e1 e2) e3)
+        | bindVar x tx == Just x', S.notMember x' (fvE e3) -> genE cx dest (Let y t (Let x tx e1 e2) e3)
       Let x t e1 e2
         -> do s1 <- genBound cx x t e1
               -- a shared cell stays shared once memoized
               let cx' = case e1 of
-                          Memoize (Var c) _ _ _ -> shareAlias cx c x
+                          Memoize (Var c) _ _ _ -> shareAlias cx c (bindScan x)
                           _ -> cx
-              s2 <- genE (bindVar cx' x (V t)) dest e2
+              s2 <- genE (bindLocals cx' x t) dest e2
               return (s1 ++ s2)
       Unreachable Nothing _ -> return [unreachableStmt cx]
       Unreachable _ _ | ceAssumeUnreachable (cxCEnv cx) -> return [unreachableStmt cx]
@@ -902,7 +960,7 @@ genE cx dest expr
         -> do rt <- tyOfName cx r
               s <- genE cx dest e
               let free = case rt of
-                           V (VScan (SReuse Full _ _)) -> "kt_reuse_free(" <.> localName r <.> ",_ctx);"
+                           S (SReuse Full _ _) -> "kt_reuse_free(" <.> localName r <.> ",_ctx);"
                            _ -> dropStmt CReuse (localName r)
               return (free : s)
       Dup n x e
@@ -916,13 +974,13 @@ genE cx dest expr
               let xe = localName x
               let blockOf = "kt_box_as_ptr(" <.> xe <.> ",_ctx)"
               shared <- case t of
-                          V (VScan SCell{}) -> return (S.insert x (cxShared cx))
-                          V _ -> failG ("uniqueness test of an unboxed value: " ++ show x)
+                          S SCell{} -> return (S.insert x (cxShared cx))
                           A _ -> return (S.insert x (cxShared cx))
+                          _ -> failG ("uniqueness test of an unboxed value: " ++ show x)
               let test = "kk_block_is_unique(" <.> blockOf <.> ")"
               -- a unique cell is a credit, its block, under the same name in the first branch
               s1' <- case t of
-                       V (VScan SCell{}) ->
+                       S SCell{} ->
                          do b <- fresh "block"
                             return ["kk_reuse_t" <+> b <+> "=" <+> blockOf <.> ";", block (declare "kk_reuse_t" x b : s1)]
                        _ -> return s1
@@ -931,9 +989,9 @@ genE cx dest expr
       IfFull r e1 e2
         -> do t <- liftC (inferVar (cxGamma cx) r)
               full <- case t of
-                        V (VScan (SReuse _ n p)) -> return (V (VScan (SReuse Full n p)))
+                        S (SReuse _ n p) -> return (S (SReuse Full n p))
                         _ -> failG ("test of a non-credit: " ++ show r)
-              s1 <- genE (bindVar cx r full) dest e1
+              s1 <- genE (bindLocal cx r full) dest e1
               s2 <- genE cx dest e2
               return ["if kk_likely(" <.> localName r <+> "!= kk_reuse_null)" <+> block s1 <+> "else" <+> block s2]
       Destruct v e -> genDestruct cx dest v e
@@ -946,13 +1004,16 @@ genE cx dest expr
       CastEv _ _ e -> genE cx dest e
       Exceptional e -> genE cx dest e
       -- the token is a unit (`erased`), so the result of e has the layout of the result
-      Total k e -> (unitLocal k :) <$> genE (bindVar cx k (V (VScan SWorld))) dest e
+      Total k e -> (unitLocal k :) <$> genE (bindLocal cx k (S SWorld)) dest e
       Join j _ ps e1 e2 -> genJoins cx dest [(j,ps,e1)] False e2
       -- the bodies of recursive join points are a loop, which only sees the group itself
       JoinRec _ ds e -> genJoins cx dest [(j,ps,e1) | JoinDef j _ ps e1 <- ds] True e
       Jump j _ vs
-        -> do (lbl,xs,recursive) <- maybe (failG ("jump to unknown join point " ++ show j)) return (M.lookup j (cxJoins cx))
-              args <- mapM (genV cx) vs
+        -> do (lbl,ps,recursive) <- maybe (failG ("jump to unknown join point " ++ show j)) return (M.lookup j (cxJoins cx))
+              -- a pair is assigned part by part
+              let parts = concat [zip (localParts b t) (valueParts t v) | ((b,t),v) <- zip ps vs]
+                  xs = map fst parts
+              args <- mapM (genV cx . snd) parts
               if recursive
                 then do assigns <- parallelAssign xs args
                         return [block (assigns ++ ["goto" <+> lbl <.> ";"])]
@@ -977,7 +1038,8 @@ genE cx dest expr
         -> do Nullable t <- tyOf cx v
               ct <- ctype t
               ve <- genV cx v
-              s2 <- genE (bindVar cx x (V t)) dest e
+              cx' <- bindSorted cx x t
+              s2 <- genE cx' dest e
               test <- case (t, niche ct) of
                         (Nullable _, _) -> return Nothing
                         (_, nn) -> traverse (\nn' -> (,) (nullTest nn' (localName x)) <$> genE cx dest n) nn
@@ -986,14 +1048,15 @@ genE cx dest expr
         -> do VScan (SExists bs body) <- tyOf cx v
               let t = inst bs (map AVar tvs) (VScan body)
               ve <- genV cx v
-              genRead cx dest x t ve e
+              genRead cx dest (bindAt t x) t ve e
       Deref v x e
         -> do VScan (SPtr a) <- tyOf cx v
               ve <- genV cx v
               genAlias (shareValAlias cx v x) dest ve x (A a) e
       LetCast v b x e
         -> do ve <- genV cx v
-              genRead (shareValAlias cx v x) dest x (VScan (SPtr b)) ve e
+              let t = VScan (SPtr b)
+              genRead (shareValAlias cx v x) dest (bindAt t x) t ve e
       -- every global is persistent or static (`kk_box_mark_persistent`)
       LetGlob x g ts e
         -> do t <- liftC (globType (cxEnv cx) g ts)
@@ -1054,7 +1117,8 @@ genE cx dest expr
                        do let ti = ts !! i
                           cti <- ctype ti
                           let payload = sumPayload ct z i
-                          body <- genE (bindVar cx x (V ti)) dest e
+                          cx' <- bindSorted cx x ti
+                          body <- genE cx' dest e
                           return ([i], declare (cty cti) x payload : body)
               let tag = sumTag ct z
                   dispatch = case brs of
@@ -1083,26 +1147,24 @@ genE cx dest expr
                           let t = openPayload fields
                           payload <- unboxBlock t ve
                           decls <- forM (zip3 xs fields (scanl (+) 1 (map (length . leaves) fields))) $ \(x,f,start) ->
-                                     do fct <- ctype f
-                                        e' <- projLeaves t payload start f
-                                        return (declare (cty fct) x e')
-                          s <- genE (foldl (\cx' (x,f) -> bindVar cx' x (V f)) cx (zip xs fields)) dest e
+                                     projLeaves t payload start f >>= declareBind x f
+                          s <- genE (foldl (\cx' (x,f) -> bindLocals cx' x f) cx (zip xs fields)) dest e
                           let tag = text (cName (openTagName c))
-                          return ("kt_open_is(" <.> ve <.> ",kt_pun(kk_string_t," <.> tag <.> "),_ctx)", decls ++ s)
+                          return ("kt_open_is(" <.> ve <.> ",kt_pun(kk_string_t," <.> tag <.> "),_ctx)", concat decls ++ s)
               sd <- genE cx dest def
               return [ifChain brs sd]
 
 -- join points: the parameters are declared before the scope, and each body follows it under
 -- its label; the bodies of recursive join points only see their group
-genJoins :: Ctx -> Dest -> [(Name,[(Path,Mode,VType)],VExpr)] -> Bool -> VExpr -> G [Doc]
+genJoins :: Ctx -> Dest -> [(Name,[(Bind,Mode,VType)],VExpr)] -> Bool -> VExpr -> G [Doc]
 genJoins cx dest js recursive e
   = do lbls <- mapM (const (fresh "join")) js
-       decls <- sequence [do ct <- ctype t
-                             return (cty ct <+> localName x <.> ";") | (_,ps,_) <- js, (x,_,t) <- ps]
+       decls <- sequence [do ct <- ctype u
+                             return (cty ct <+> localName x <.> ";") | (_,ps,_) <- js, (b,_,t) <- ps, (x,u) <- localParts b t]
        let points = M.fromList [(j,(lbl,[(x,t) | (x,_,t) <- ps],recursive)) | ((j,ps,_),lbl) <- zip js lbls]
            inner = if recursive then points else cxJoins cx
        s <- genE cx{ cxJoins = M.union points (cxJoins cx) } dest e
-       bodies <- sequence [do s1 <- genE (foldl (\c (x,_,t) -> bindVar c x (V t)) cx{ cxJoins = inner } ps) dest e1
+       bodies <- sequence [do s1 <- genE cx{ cxJoins = inner, cxGamma = bindParams ps (cxGamma cx) } dest e1
                               return [lbl <.> ":" <+> block s1] | ((_,ps,e1),lbl) <- zip js lbls]
        let end = head lbls <.> "_end"
            (skip,finish) = case dest of
@@ -1110,22 +1172,28 @@ genJoins cx dest js recursive e
                              _ -> (["goto" <+> end <.> ";"], [end <.> ": ;"])
        return [block (decls ++ s ++ skip ++ intercalate skip bodies ++ finish)]
 
--- declare the binder of a `let` and assign it the value of the bound expression
-genBound :: Ctx -> Path -> VType -> VExpr -> G [Doc]
-genBound cx x t e
+-- declare the binder of a `let` and assign it the value of the bound expression; a pair is
+-- assigned to a struct, which is then split (`localParts`)
+genBound :: Ctx -> Bind -> VType -> VExpr -> G [Doc]
+genBound cx b t e
   = do ct <- ctype t
-       s <- genE cx (DAssign (localName x)) e
+       (z,parts) <- case localParts b t of
+                      [(x,_)] -> return (localName x,[])
+                      parts -> do z <- fresh "pair"
+                                  ds <- splitPair parts t z
+                                  return (z,ds)
+       s <- genE cx (DAssign z) e
        -- the binders of `e` are out of scope in the body, and a path may be bound in both
        let assign = case e of
                       Ret _ -> s
                       _ | isOperation e -> s
                       _ -> [block s]
-       return ((cty ct <+> localName x <.> ";") : assign)
+       return ((cty ct <+> z <.> ";") : assign ++ parts)
 
 -- A partition binder is an alias with a different static sum and tag origin.
 genSumBranch :: Ctx -> Dest -> Path -> Path -> Ty -> VExpr -> G [Doc]
 genSumBranch cx dest v x t e
-  = do body <- genE (bindVar cx x t) dest e
+  = do body <- genE (bindLocal cx x t) dest e
        return ([declare "kk_box_t" x (localName v)] ++ body)
 
 -- Read the tag of a boxed sum; when every alternative is a heap block, the
@@ -1167,7 +1235,7 @@ genConjunction cx dest sides (_,failure)
            other = case (sides,tests) of
                      (s:_,(_,a,b):_) -> if sideFirst s then b else a
                      _ -> error "Backend.Typed.CGen.genConjunction: no test"
-           bind c (x,t,_) = bindVar c x t
+           bind c (x,t,_) = bindLocal c x t
            decl (_,_,d) = d
            cond = case taken of
                     [(c,_)] -> c
@@ -1196,7 +1264,8 @@ twoWay cx expr
               let tag = sumTag ct z
                   binder k w = do let tk = ts !! k
                                   ctk <- ctype tk
-                                  return (w,V tk,declare (cty ctk) w (sumPayload ct z k))
+                                  sk <- liftC (sortedTy tk)
+                                  return (w,sk,declare (cty ctk) w (sumPayload ct z k))
               a <- binder i x
               b <- binder j y
               return ("(" <.> tag <.> ") ==" <+> int i,a,b)
@@ -1333,13 +1402,12 @@ genDef env cenv def
   = case def of
       DefFun f _ args _ res body _ _
         -> do let (cps,tokens) = erased [(x,t) | (x,_,t) <- args]
-              pcts <- mapM (ctype . snd) cps
+              (params,splits) <- cParams cps
               rct  <- ctype res
-              let g  = M.fromList [(x,V t) | (x,_,t) <- args]
-                  cx = Ctx env cenv g M.empty S.empty
+              let cx = Ctx env cenv (bindParams args M.empty) M.empty S.empty
               ss <- genE cx DReturn body
-              let sig = cty rct <+> text (cName f) <.> "(" <.> hcat [cty ct <+> localName x <.> ", " | ((x,_),ct) <- zip cps pcts] <.> "kk_context_t* _ctx)"
-              return (sig <.> ";", sig <+> block (tokens ++ ss), empty)
+              let sig = cty rct <+> text (cName f) <.> "(" <.> hcat [cty ct <+> x <.> ", " | (x,ct) <- params] <.> "kk_context_t* _ctx)"
+              return (sig <.> ";", sig <+> block (tokens ++ splits ++ ss), empty)
       DefVal x _ ini t body
         -> do ct <- ctype t
               let cx = Ctx env cenv M.empty M.empty S.empty
@@ -1397,14 +1465,14 @@ genWrapper :: Env -> CEnv -> Name -> G (Doc,Doc)
 genWrapper env cenv f
   = case M.lookup f (envSigs env) of
       Just (SigFun tvs ps _ r _)
-        -> do let xs  = [root (newHiddenName ("p" ++ show i)) | i <- [0..length ps - 1]]
-                  (cps,tokens) = erased [(x,t) | (x,(_,t)) <- zip xs ps]
-              pcts <- mapM (ctype . snd) cps
+        -> do let xs  = [(bindAt t x,t) | (i,(_,t)) <- zip [0 :: Int ..] ps, let x = root (newHiddenName ("p" ++ show i))]
+                  (cps,tokens) = erased xs
+              (params,splits) <- cParams cps
               rct  <- ctype r
-              let cx  = Ctx env cenv (M.fromList [(x,V t) | (x,(_,t)) <- zip xs ps]) M.empty S.empty
-              body <- genCall cx DReturn f (map AVar tvs) (map Var xs)
-              let sig = "static" <+> cty rct <+> text (cName f) <.> "_fun(kk_function_t _fself" <.> hcat [", " <.> cty ct <+> localName x | ((x,_),ct) <- zip cps pcts] <.> ", kk_context_t* _ctx)"
-              return (sig <.> ";", sig <+> block (("kk_function_static_drop(_fself,_ctx);" : tokens) ++ body))
+              let cx  = Ctx env cenv (bindAll (concatMap (uncurry bindTys) xs) M.empty) M.empty S.empty
+              body <- genCall cx DReturn f (map AVar tvs) (map (uncurry bindVal) xs)
+              let sig = "static" <+> cty rct <+> text (cName f) <.> "_fun(kk_function_t _fself" <.> hcat [", " <.> cty ct <+> x | (x,ct) <- params] <.> ", kk_context_t* _ctx)"
+              return (sig <.> ";", sig <+> block (("kk_function_static_drop(_fself,_ctx);" : tokens) ++ splits ++ body))
       _ -> failG ("wrapper for unknown function " ++ show f)
 
 -- static ground values
@@ -1451,9 +1519,12 @@ staticValue sc0 t (Ground binds res) blocks0
        ini <- staticInit ct ls
        return (ini,ls,blocks')
   where
+    -- the leaves of a pair are those of its scan part, then those of its raw part
     bind (sc,blocks) (x,tx,b)
       = do (ls,blocks') <- binding sc blocks b
-           return (sc{ scLocals = M.insert x ls (scLocals sc), scGamma = M.insert x (V tx) (scGamma sc) }, blocks')
+           let n = length (leaves (VScan (scanPart tx)))
+               parts = [(bindScan x, take n ls), (bindRaw x, drop n ls)]
+           return (sc{ scLocals = foldr (uncurry M.insert) (scLocals sc) parts, scGamma = bindAll (bindTys x tx) (scGamma sc) }, blocks')
     binding sc blocks b
       = case b of
           GValue v -> staticLeaves sc blocks v

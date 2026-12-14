@@ -81,7 +81,7 @@ dataBody env t
 pointerShape :: Env -> Ty -> Maybe AType
 pointerShape env t
   = case t of
-      V (VScan (SPtr a)) -> shape S.empty a
+      S (SPtr a) -> shape S.empty a
       A a -> shape S.empty a
       _ -> Nothing
   where
@@ -123,4 +123,4 @@ reuseSize v
 
 -- Credits and cells cannot be stored in a heap block (`Types.containsLinear`).
 noHeapCredit :: VType -> Q ()
-noHeapCredit t = when (containsLinear (V t)) (Left "cannot store reuse credits or cells in a heap block")
+noHeapCredit t = when (containsLinear (S (scanPart t))) (Left "cannot store reuse credits or cells in a heap block")

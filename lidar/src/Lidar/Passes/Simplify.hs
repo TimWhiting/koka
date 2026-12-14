@@ -106,7 +106,7 @@ inlineE expr
                                         in foldr (\((x,_,t),v) e -> Let x (subst sub t) (Ret v) e) (substTypesE sub body) (zip ps vs)
                   known :: [AType] -> [VVal] -> State NameSupply VExpr
                   clone = cloneE (root <$> state (freshNameFrom "known"))
-                  known ts vs = case selected (M.fromList (zip [x | (x,_,_) <- ps] vs)) e1' of
+                  known ts vs = case selected (M.fromList (concat [bindParts x t v | ((x,_,t),v) <- zip ps vs])) e1' of
                                    Just alt -> clone (bindArgs alt ts vs)
                                    Nothing | returns e1' -> clone (bindArgs e1' ts vs)
                                            | otherwise -> return (Jump j ts vs)
@@ -120,9 +120,9 @@ inlineE expr
 -- A parameter `x : V?` (or `x : V? ⊗ World`) of the join point `j`, whose body starts with
 -- the null test of `x` (or of `x.0`) and whose jumps all pass `some w` (or `(some w, k)`),
 -- becomes `x : V`: the jumps pass `w`, and the value branch replaces the test.
-narrowJoin :: Name -> [(Path,Mode,VType)] -> VExpr -> VExpr -> ([(Path,Mode,VType)],VExpr,VExpr)
+narrowJoin :: Name -> [(Bind,Mode,VType)] -> VExpr -> VExpr -> ([(Bind,Mode,VType)],VExpr,VExpr)
 narrowJoin j ps body rest
-  = case [(i,(x,m,t'),body') | (i,(x,m,t)) <- zip [0..] ps, Just (t',body') <- [withoutNull x t body]] of
+  = case [(i,(x,m,t'),body') | (i,(x,m,t)) <- zip [0..] ps, Just (t',body') <- [withoutNull (bindScan x) t body]] of
       [(i,p,body')] | all (isJust . someVal . (!! i)) (jumpArgs j rest)
         -> (setAt i p ps, body', substJump j (\ts vs -> Jump j ts (setAt i (unSome (vs !! i)) vs)) rest)
       _ -> (ps,body,rest)
@@ -151,17 +151,19 @@ selected known expr
   where
     -- with the known value of `x`, the field `i` of `v`
     field v i x vals = case (case v of { Var z -> valueAt vals z; _ -> Just v }) of
-                         Just (Pair s _) | i == 0 -> M.insert x s vals
-                         Just (Pair _ r) | i == 1 -> M.insert x r vals
                          Just (Tuple ws) | i < length ws -> M.insert x (ws !! i) vals
                          _ -> vals
 
 copyE :: SubstExpr
 copyE scope sub expr
   = case expr of
-      Let x _ (Ret (Var y)) e
-        -> copyE scope (bindSub [(x,substName sub y)] sub) e
+      Let x t (Ret v) e | Just ys <- traverse copied (bindParts x t v)
+        -> copyE scope (bindSub [(z,substName sub y) | (z,y) <- ys] sub) e
       _ -> inlineApply (substStep copyE scope sub expr)
+  where
+    copied (z,v) = case v of
+                     Var y -> Just (z,y)
+                     _ -> Nothing
 
 -- Copy propagation exposes let-bound adapters that elaboration cannot fuse.
 -- Inline only an immediate, single call, including one whose result is let-bound, and not a
@@ -170,11 +172,12 @@ copyE scope sub expr
 inlineApply :: VExpr -> VExpr
 inlineApply expr
   = case expr of
-      Let f _ (Ret (Ptr _ (Lam ps _ body))) rest | not (hasRegion body)
-        -> let apply (Deref (Var x) g (App h vs))
+      Let f0 _ (Ret (Ptr _ (Lam ps _ body))) rest | not (hasRegion body)
+        -> let f = bindScan f0
+               apply (Deref (Var x) g (App h vs))
                  | x == f, g == h, length ps == length vs
                  , all (S.notMember f . fvV) vs
-                 , all (\(p,_,_) -> all (S.notMember p . fvV) vs) ps
+                 , all (\p -> all (S.notMember p . fvV) vs) (paramPaths ps)
                  = Just (foldr (\((p,_,t),v) e -> Let p t (Ret v) e) body (zip ps vs))
                apply _ = Nothing
            in case rest of
@@ -222,7 +225,7 @@ freshE :: VExpr -> VExpr
 freshE expr
   = case expr of
       Let x _ (Ret k@(Context _ _)) e
-        | Just e' <- appendFresh x k e -> freshE e'
+        | Just e' <- appendFresh (bindScan x) k e -> freshE e'
       _ -> mapAll (const freshE) expr
 
 -- Inline the fresh context `x = k` into an append that follows immediately and is its only
@@ -230,7 +233,7 @@ freshE expr
 appendFresh :: Path -> VVal -> VExpr -> Maybe VExpr
 appendFresh x k expr
   = case expr of
-      Let d _ (CtxCopy (Var z)) e | z == x, S.notMember x (fvE e) -> appended d e
+      Let d _ (CtxCopy (Var z)) e | z == x, S.notMember x (fvE e) -> appended (bindScan d) e
       Let c t e1@(CtxCopy _) e | S.notMember x (fvE e1) -> Let c t e1 <$> appendFresh x k e
       _ -> Nothing
   where
@@ -253,22 +256,22 @@ knownE known expr
       Let x t e1 e2
         -> let (e1',fv1) = knownE known e1
                known' = case e1' of
-                          Ret v -> M.insert x v (shadow [x] known)
-                          _     -> shadow [x] known
+                          Ret v -> M.union (M.fromList (bindParts x t v)) (shadow (bindPaths x) known)
+                          _     -> shadow (bindPaths x) known
                r2@(e2',fv2) = knownE known' e2
-           in if isRet e1' && not (usedIn x fv2) then r2
-              else if e2' == Ret (Var x) then (e1',fv1)
+           in if isRet e1' && not (any (`usedIn` fv2) (bindPaths x)) then r2
+              else if e2' == Ret (bindVal x t) then (e1',fv1)
               else rebuilt [fv1,fv2] (Let x t e1' e2')
-      Proj v i x e -> keepIfUsed x (Proj v i x) [] (knownE (shadow [x] known) e)
-      Deref v x e -> keepIfUsed x (Deref v x) [] (knownE (shadow [x] known) e)
-      LetCast v b x e -> keepIfUsed x (LetCast v b x) [] (knownE (shadow [x] known) e)
-      LetGlob x g ts e -> keepIfUsed x (LetGlob x g ts) [] (knownE (shadow [x] known) e)
-      Unfold v x e -> keepIfUsed x (Unfold v x) [] (knownE (shadow [x] known) e)
+      Proj v i x e -> keepIfUsed [x] (Proj v i x) [] (knownE (shadow [x] known) e)
+      Deref v x e -> keepIfUsed [x] (Deref v x) [] (knownE (shadow [x] known) e)
+      LetCast v b x e -> keepIfUsed [x] (LetCast v b x) [] (knownE (shadow [x] known) e)
+      LetGlob x g ts e -> keepIfUsed (bindPaths x) (LetGlob x g ts) [] (knownE (shadow (bindPaths x) known) e)
+      Unfold v x e -> keepIfUsed [x] (Unfold v x) [] (knownE (shadow [x] known) e)
       _ | Just (x,e) <- decided known expr -> taken x e
-      IsNull v n@Unreachable{} (x,e) -> keepIfUsed x (\e' -> IsNull v n (x,e')) [S.empty] (knownE (shadow [x] known) e)
+      IsNull v n@Unreachable{} (x,e) -> keepIfUsed [x] (\e' -> IsNull v n (x,e')) [S.empty] (knownE (shadow [x] known) e)
       _ -> descend
   where
-    descend = uncurry rebuilt (descendE pure (lamsV (\ps _ e -> ([], fst (knownE (shadow [y | (y,_,_) <- ps] known) e))))
+    descend = uncurry rebuilt (descendE pure (lamsV (\ps _ e -> ([], fst (knownE (shadow (paramPaths ps) known) e))))
                                          (\xs e -> let (e',fv) = knownE (shadow xs known) e in ([fv], e')) expr)
     -- the taken alternative, unless it uses its binder
     taken x e = let r@(_,fv) = knownE (shadow [x] known) e
@@ -282,8 +285,8 @@ rebuilt fvs e = (e, fvFrom fvs e)
 
 -- `ifUsed` on an expression with its free variables; `wrap` puts it last among subexpressions
 -- whose free variables are `fvs`
-keepIfUsed :: Path -> (VExpr -> VExpr) -> [S.Set Path] -> (VExpr, S.Set Path) -> (VExpr, S.Set Path)
-keepIfUsed x wrap fvs r@(e,fv) = if usedIn x fv then rebuilt (fvs ++ [fv]) (wrap e) else r
+keepIfUsed :: [Path] -> (VExpr -> VExpr) -> [S.Set Path] -> (VExpr, S.Set Path) -> (VExpr, S.Set Path)
+keepIfUsed xs wrap fvs r@(e,fv) = if any (`usedIn` fv) xs then rebuilt (fvs ++ [fv]) (wrap e) else r
 
 -- the alternative of a destructuring of a known value, with its binder
 decided :: M.Map Path VVal -> VExpr -> Maybe (Path,VExpr)

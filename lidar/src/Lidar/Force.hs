@@ -19,6 +19,7 @@ import Lidar.Syntax
 instance NFData Name where rnf = rwhnf
 
 deriving stock instance Generic Mode
+deriving stock instance Generic Bind
 deriving stock instance Generic AType
 deriving stock instance Generic Prim
 deriving stock instance Generic Side
@@ -78,6 +79,7 @@ deriving anyclass instance NFData Lit
 deriving anyclass instance NFData Constant
 deriving anyclass instance NFData Path
 deriving anyclass instance NFData Step
+deriving anyclass instance NFData Bind
 deriving anyclass instance NFData Con
 deriving anyclass instance NFData Field
 deriving anyclass instance NFData AVal

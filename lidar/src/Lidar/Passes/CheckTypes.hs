@@ -20,7 +20,7 @@ import Lidar.Traversal( descendA, descendB, descendE, descendV, fvA, pathOf, scr
 import Lidar.Types( Types(..), Sort(..), sortOf )
 import Lidar.Pretty( ppr )
 import Lidar.Env( Env, envOf )
-import Lidar.Query( checkE, signature, noJoins )
+import Lidar.Query( bindParams, checkE, signature, noJoins )
 import Lidar.Passes.Common( outside, tvarsE )
 
 checkProgram :: Program -> [String]
@@ -147,11 +147,11 @@ checkPaths def
       [] -> Right ()
   where
     bs = case def of
-           DefFun{ defArgs = ps } -> concat [rootBinder x | (x,_,_) <- ps] ++ pathsE (defBody def)
+           DefFun{ defArgs = ps } -> concatMap rootBinder (paramPaths ps) ++ pathsE (defBody def)
            DefVal{} -> pathsE (defBody def)
     counts = M.fromListWith (+) [(x,1) | Right x <- bs]
     params = case def of
-               DefFun{ defArgs = ps } -> S.fromList [x | (x,_,_) <- ps]
+               DefFun{ defArgs = ps } -> S.fromList (paramPaths ps)
                DefVal{} -> S.empty
 
 -- the binders of paths that are already in scope: a path denotes one value, so it is bound
@@ -169,7 +169,7 @@ scopeA :: S.Set Path -> AVal -> [Path]
 scopeA bound val
   = case val of
       -- the body is in the scope of its captures only (`[lam]`)
-      Lam ps _ e -> let xs = [x | (x,_,_) <- ps]
+      Lam ps _ e -> let xs = paramPaths ps
                         caps = S.intersection bound (fvA val)
                     in filter (`S.member` bound) xs ++ scopeE (S.union caps (S.fromList xs)) e
       _ -> getConst (descendA (const (Const [])) (Const . scopeA bound) (Const . scopeV bound) val)
@@ -189,7 +189,7 @@ pathsV = getConst . descendV (Const . pathsA) (Const . pathsV)
 pathsA :: AVal -> [Either String Name]
 pathsA val
   = case val of
-      Lam ps _ e -> concat [rootBinder x | (x,_,_) <- ps] ++ pathsE e
+      Lam ps _ e -> concatMap rootBinder (paramPaths ps) ++ pathsE e
       _ -> getConst (descendA (const (Const [])) (Const . pathsA) (Const . pathsV) val)
 
 rootBinder :: Path -> [Either String Name]
@@ -214,5 +214,5 @@ checkDef env def
   = case def of
       DefFun _ _ _ Borrowed _ _ _ _ -> Left "borrowed result"
       DefFun _ _ args _ res body _ _ -> do signature [t | (_,_,t) <- args] res
-                                           checkE env (M.fromList [(x,V t) | (x,_,t) <- args]) noJoins body res
+                                           checkE env (bindParams args M.empty) noJoins body res
       DefVal _ _ _ t body          -> signature [] t >> checkE env M.empty noJoins body t

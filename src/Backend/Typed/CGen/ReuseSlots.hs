@@ -26,7 +26,7 @@ import Backend.Typed.CGen.Layout( leafSlots )
 keptLeaves :: Ty -> VType -> VVal -> Maybe (Maybe Int, Int, [Bool])
 keptLeaves rt t v
   = case rt of
-      V (VScan (SReuse _ _ (Just (Contents k old ot))))
+      S (SReuse _ _ (Just (Contents k old ot)))
         -> let slots s w = zip (leafSlots (layout s)) (leafValues s w)
                kept = maybe [] (slots ot) old
            in Just (k, scanOf (layout ot), [leaf `elem` kept | leaf <- slots t v])

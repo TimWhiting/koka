@@ -122,15 +122,15 @@ elabFunDef inl def pars body
        (k,token) <- tokenBinder args
        body' <- withTVars tvs (withTypedLocals [(getName p,t) | (p,(_,t)) <- zip pars args] (funBody token (elabExprAt res body)))
        let params = withParamModes (defModes def) args
-           args' = [(rootOf (getName p),m,t) | (p,(m,t)) <- zip pars params] ++ k
+           args' = [(bindAt t (rootOf (getName p)),m,t) | (p,(m,t)) <- zip pars params] ++ k
        return (DefFun (toLidar (C.defName def)) tvs args' Owned res body' inl allPasses, SigFun tvs params Owned res (defFip (C.defSort def)))
 
 -- the token parameter of a function with the parameters `ps`, if it has one, and the token in
 -- its body
-tokenBinder :: [(Mode,VType)] -> E ([(Path,Mode,VType)],Maybe Path)
+tokenBinder :: [(Mode,VType)] -> E ([(Bind,Mode,VType)],Maybe Path)
 tokenBinder ps
   | snd (tokenParam ps) = do k <- fresh "k"
-                             return ([(k,Owned,VScan SWorld)], Just k)
+                             return ([(scanBind k,Owned,VScan SWorld)], Just k)
   | otherwise = return ([], Nothing)
 
 elabValDef :: C.Def -> E (Def,Sig)
@@ -285,7 +285,7 @@ elabJoin expr
                   tvs'   = [typevarId tv | tv <- tvs, tvarStar tv]
               (k,token) <- joinToken
               (ps,e1') <- withTVars tvs' $
-                          do ps <- mapM (\p -> (\t -> (rootOf (getName p),paramMode Own (S.member (getName p) linear),t)) <$> vt (tnameType p)) pars
+                          do ps <- mapM (\p -> (\t -> (bindAt t (rootOf (getName p)),paramMode Own (S.member (getName p) linear),t)) <$> vt (tnameType p)) pars
                              (,) (ps ++ k) <$> withTypedLocals [(getName p,t) | (p,(_,_,t)) <- zip pars ps] (tokenIn token (elabTail e1))
               Join (toLidar j) tvs' ps e1' <$> elabTail (C.Let dgs body)
       C.App f args | (Just (TName j tp,_),tys) <- splitTypeApp f, isJoinName j, Just (pars,_,_) <- splitFunType (typeOf f)
@@ -316,7 +316,7 @@ elabJoin expr
 
 -- In a token-threaded expression, every join point takes the token, as the last parameter
 -- (and its jumps pass it). The binder and the token in the body of a join point.
-joinToken :: E ([(Path,Mode,VType)],Maybe Path)
+joinToken :: E ([(Bind,Mode,VType)],Maybe Path)
 joinToken = do r <- result
                if isJust (unToken r) then tokenBinder [(Owned,VScan SWorld)] else return ([],Nothing)
 
@@ -326,7 +326,7 @@ retAt t v = do r <- result
                case unToken r of
                  Just r0 -> do (k,w) <- coerce t r0 v
                                (kt,tok) <- takeToken
-                               k . kt <$> retToken fresh r0 w tok
+                               return (k (kt (retToken r0 w tok)))
                  Nothing -> do (k,w) <- coerce t r v
                                return (k (Ret w))
 
@@ -410,7 +410,7 @@ letYield tl def t e2 e3
        let x = C.defName def
            branch m k = local (const en) (tokenIn (Just k) m)
        withResult (withToken (orNull t)) $ elabTested (C.defExpr def) $
-         Test (rootOf x) w (branch (tl e3)) (branch (withTypedLocals [(x,t)] (tl e2)))
+         Test (bindAt t (rootOf x)) w (branch (tl e3)) (branch (withTypedLocals [(x,t)] (tl e2)))
 
 -- An expression in tail position followed by the test `test` of its result (`coerceTested`):
 -- a call's coercion of its result and the test are elaborated together, also under `let`s
@@ -451,9 +451,9 @@ bindExpr x t0 expr
                  p <- fresh "p"
                  k <- fresh "k"
                  setToken (Just k)
-                 return (Let p tt e . bindToken t p x k, t)
+                 return (bindToken t p x k e, t)
          else do e <- tokenIn Nothing (withResult t ((if usesToken en expr then region else id) (elabTail expr)))
-                 return (Let x t e, t)
+                 return (Let (bindAt t x) t e, t)
 
 -- Whether an expression may be the dummy of a yield, as one of its tails calls a function
 -- whose result may be (`V?`), overapproximated as the type of the function is generic. A local
@@ -641,7 +641,7 @@ elabCall coerceRes f args
                  (k1,fv,u) <- case own of
                                 Just r -> do x <- fresh "a"
                                              (k,r') <- bindExpr x r f
-                                             return (k, Var x, r')
+                                             return (k, valAt r' x, r')
                                 Nothing -> ownLocal f
                  case u of
                    -- a function value whose type differs from its Koka type only in its
@@ -661,7 +661,7 @@ ownLocal f
   = do en <- env
        case uncast f of
          C.Var (TName x _) _ | S.member x (envLocals en), Just bt@(VScan (SPtr (AFun _ _))) <- M.lookup x (envBinders en)
-           -> let (k,v) = M.findWithDefault (id,Var (rootOf x)) x (envFields en) in return (k,v,bt)
+           -> let (k,v) = M.findWithDefault (id,valAt bt (rootOf x)) x (envFields en) in return (k,v,bt)
          _ -> elabValT f
   where
     uncast e = maybe e uncast (identityCast e)
@@ -825,13 +825,13 @@ elabValT expr
        e <- env
        case elabValOf expr of
          _ | C.Var (TName x _) _ <- expr, Just bt <- M.lookup x (envBinders e), yields bt
-           -> do (k,v) <- coerceInst bt (orNull t) (Var (rootOf x))
+           -> do (k,v) <- coerceInst bt (orNull t) (valAt bt (rootOf x))
                  return (k,v,orNull t)
          Just m -> do (k,v) <- m
                       return (k,v,t)
          Nothing -> do x <- fresh "a"
                        (k,t') <- bindExpr x t expr
-                       return (k, Var x, t')
+                       return (k, valAt t' x, t')
 
 -- the elaboration of an expression as a value of its Koka type, unless it is bound (`Nothing`)
 elabValOf :: C.Expr -> Maybe (E (K,VVal))
@@ -890,8 +890,8 @@ generalize tvs elab tp
 unreachable :: Maybe String -> Type -> E (K,VVal)
 unreachable msg tp
   = do t <- vt tp
-       x <- fresh "u"
-       return (Let x t (Unreachable msg t), Var x)
+       (x,v) <- freshAt "u" t
+       return (Let x t (Unreachable msg t), v)
 
 etaCon :: C.Expr -> [(Name,Type)] -> Type -> E (K,VVal)
 etaCon con pars eff
@@ -918,13 +918,13 @@ elabLam (VScan (SPtr (AFun qs res))) pars body
        return (Lam (ps ++ k) res (compose ks body'))
 elabLam t _ _ = failE ("expecting a function type for a lambda: " ++ ppr t)
 
-lamParam :: (TName,(Mode,VType)) -> E ((Path,Mode,VType),K)
+lamParam :: (TName,(Mode,VType)) -> E ((Bind,Mode,VType),K)
 lamParam (p,(m,q))
   = do t <- vt (tnameType p)
-       if alphaEq q t then return ((rootOf (getName p),m,q),id)
-         else do y <- fresh "a"
-                 (k,v) <- coerce q t (Var y)
-                 return ((y,m,q), k . Let (rootOf (getName p)) t (Ret v))
+       if alphaEq q t then return ((bindAt q (rootOf (getName p)),m,q),id)
+         else do (y,yv) <- freshAt "a" q
+                 (k,v) <- coerce q t yv
+                 return ((y,m,q), k . Let (bindAt t (rootOf (getName p))) t (Ret v))
 
 stripForallV :: VType -> VType
 stripForallV (VScan (SPtr (AForall _ a))) = VScan (SPtr a)
@@ -974,7 +974,7 @@ elabNamed e x tp info tys
   = do expect <- vt (typeOf (mkTypeApp (C.Var (TName x tp) info) tys))
        if S.member x (envLocals e)
          then do tys' <- instArgs tp tys
-                 let (k,v) = M.findWithDefault (id,Var (rootOf x)) x (envFields e)
+                 let (k,v) = M.findWithDefault (id,maybe (Var (rootOf x)) (\bt -> valAt bt (rootOf x)) (M.lookup x (envBinders e))) x (envFields e)
                  (ki,w) <- case (tys', M.lookup x (envBinders e)) of
                              -- a use at other effects than its binder (`() -> int` as `() -> console int`)
                              ([],Just bt) -> coerceInst bt expect v
@@ -988,17 +988,17 @@ elabNamed e x tp info tys
                                                                                else return (tapp (Ptr (forallA tvs (AFun ps r)) (Fun (toLidar x))) tysD)
                                              coerceInst (VScan (SPtr a)) expect f
                    SigVal _ _     -> do (tysD,t) <- instVal x sig tp tys
-                                        y <- fresh "g"
-                                        (k,w) <- coerceInst t expect (Var y)
+                                        (y,yv) <- freshAt "g" t
+                                        (k,w) <- coerceInst t expect yv
                                         return (LetGlob y (toLidar x) tysD . k, w)
                    SigCon _ _ _   -> failE ("constructor used as a variable: " ++ show x)
 
 -- closures only have owned parameters ([fun]): wrap a function that borrows (or takes a unique argument)
 etaOwned :: Name -> [AType] -> [(Mode,VType)] -> VType -> E AVal
 etaOwned x tysD params res
-  = do ys <- mapM (const (fresh "e")) params
-       body <- callGlobal x tysD params (map Var ys)
-       return (Lam [(y,Owned,p) | (y,(_,p)) <- zip ys params] res body)
+  = do ys <- mapM (\(_,p) -> freshAt "e" p) params
+       body <- callGlobal x tysD params (map snd ys)
+       return (Lam [(y,Owned,p) | ((y,_),(_,p)) <- zip ys params] res body)
 
 -- the instance of a value of the Koka type `tp` at `tys'`, coerced to `expect`. A Koka
 -- `forall` whose type variables its body does not use has no IR quantifier (`elabType`), so
@@ -1046,9 +1046,9 @@ elabConWith info vargs con args
        exSub <- tr (existsSub (conExists con) fields argTys)
        (ks,vs) <- unzip <$> mapM (\(t,arg) -> elabValAt t arg) (zip (map (subst exSub) fields) args)
        e <- env
-       (k,w) <- packFields fresh (zip (conFieldNames con) fields) (padFields fields vs)
+       let w = packFields (zip (conFieldNames con) fields) (padFields fields vs)
        v <- conValue (envTypes e) (toLidar (dataInfoName info)) vargs idx exSub w
-       return (compose ks . k, v)
+       return (compose ks, v)
 
 elabOpenCon :: DataInfo -> [AType] -> Name -> Type -> [C.Expr] -> E (K,VVal)
 elabOpenCon info vargs cname scheme args
@@ -1138,8 +1138,8 @@ callGlobal g tys params vs
 
 -- a copy of a context of type `t` that may be shared, bound by a `let` (if `True`)
 ctxCopy :: Bool -> VType -> VVal -> E (K,VVal)
-ctxCopy True t v = do x <- fresh "c"
-                      return (Let x t (CtxCopy v), Var x)
+ctxCopy True t v = do (x,w) <- freshAt "c" t
+                      return (Let x t (CtxCopy v), w)
 ctxCopy False _ v = return (id,v)
 
 -- the type of the hole of a context
@@ -1211,13 +1211,13 @@ elabLitCase tl t v brs
            tbool <- vt typeBool
            (bind,s) <- case v of
                          Var _ -> return (id, v)
-                         _ -> do s <- fresh "s"
-                                 return (Let s t (Ret v), Var s)
+                         _ -> do (s,sv) <- freshAt "s" t
+                                 return (Let s t (Ret v), sv)
            let test (l,b) rest
                  = do x <- fresh "eq"
                       yes <- branchBody tl b
                       no <- rest
-                      return (Let x tbool (Call (toLidar eq) [] [s, elabLit l])
+                      return (Let (bindAt tbool x) tbool (Call (toLidar eq) [] [s, elabLit l])
                                 (CaseV (Var x) [(0, child x (SInjV 0 (Con (toLidar nameFalse))), no)
                                                ,(1, child x (SInjV 1 (Con (toLidar nameTrue))), yes)]))
            bind <$> foldr test def pats
@@ -1314,7 +1314,7 @@ elabOpenCase tl info vargs v brs
 
 -- one binder for each field of the scrutinee `d`: its path, which names the field
 -- (`Traversal.openSteps`)
-openAlt :: (C.Expr -> E VExpr) -> DataInfo -> [AType] -> Path -> (ConInfo,C.Branch) -> E (L.Name,[Path],VExpr)
+openAlt :: (C.Expr -> E VExpr) -> DataInfo -> [AType] -> Path -> (ConInfo,C.Branch) -> E (L.Name,[Bind],VExpr)
 openAlt tl info vargs d (con,br@(C.Branch [pat] _))
   = do recordOpenSig info (conInfoName con) (conInfoType con)
        fields <- fieldTypes vargs con
@@ -1322,9 +1322,11 @@ openAlt tl info vargs d (con,br@(C.Branch [pat] _))
            xs = case fields of
                   [_] -> [c]
                   _   -> [child c (SField i f) | (i,f) <- zip [0..] (take (length fields) (conFieldNames con))]
-       getters <- concat <$> sequence [bindField (subBinder p) s (id,Var x) | (p,s,x) <- zip3 (C.patConPatterns pat) fields xs]
+       -- the raw parts are roots
+       bs <- mapM (\x -> Bind x <$> fresh "r") xs
+       getters <- concat <$> sequence [bindField (subBinder p) s (id,bindVal b s) | (p,s,b) <- zip3 (C.patConPatterns pat) fields bs]
        body <- withFields getters (branchBody tl br)
-       return (toLidar (conInfoName con), xs, body)
+       return (toLidar (conInfoName con), bs, body)
 openAlt _ _ _ _ _ = failE "unexpected open branch after matching"
 
 -- the position of the branch that `findBranch` selects, after all branches if there is none
@@ -1365,23 +1367,18 @@ conBranch _ _ _ _ (Just _) = failE "unexpected branch after matching"
 openCon :: Payload -> [(Field,VType)] -> [TVar] -> E (K,VVal)
 openCon y fs exIds
   = do (k,v) <- case y of
-                  BoxedCon a -> unboxK a
+                  BoxedCon a -> do (p,w) <- freshAt "p" contents
+                                   return (Unbox a p, w)
                   ValueCon w -> return (id,w)
-       case t of
-         VPair{} -> do (p,[s,r]) <- fieldsOf fresh [scanField,rawField] v
-                       (q,u) <- unpack s
-                       (h,w) <- joinFields fs u r
-                       return (k . p . q . h,w)
-         _ -> do (p,w) <- unpack v
-                 return (k . p,w)
+       let (s,r) = valParts contents v
+       (q,u) <- if packed then unpackK s exIds else return (id,s)
+       (h,w) <- joinFields fs u r
+       return (k . q . h,w)
   where
     t = prodFields fs
-    unpack v | null exIds || sortOf t == Raw = return (id,v)
-             | otherwise = unpackK v exIds
-
-unboxK :: Path -> E (K,VVal)
-unboxK y = do p <- fresh "p"
-              return (Unbox y p, Var p)
+    packed = not (null exIds) && sortOf t /= Raw
+    -- the existential types pack the scan part
+    contents = if packed then VType (SExists exIds (scanPart t)) (rawPart t) else t
 
 patExistIds :: C.Pattern -> [TVar]
 patExistIds (C.PatCon{ C.patExists = exists }) = map typevarId exists

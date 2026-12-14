@@ -32,10 +32,11 @@ import Data.Maybe( fromMaybe )
 import Data.Functor.Identity( Identity(..) )
 import Lidar.Name
 import Lidar.Syntax
+import Lidar.Types( scanPart )
 import Lidar.Traversal( child, descendA, descendE, descendV, fvV, jumpArgs, mapA, mapV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut )
 import Lidar.Passes.Common( defGamma, dropValue, trivialTy, NameSupply, freshFor, freshPathFrom, perBody, reuseChildren, scopeOf, substJump )
 import Lidar.Env( Env, envOf, boxContents, reuseSize, dataBody, M, ask, asks, evalM, get, gets, liftE, local, modify, put, state )
-import Lidar.Query( Gamma, bindAll, inferV, inferAVar, globType, lamGamma, inferVar, altTypes, destructGamma, copyCreditGamma, reuseCredit, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma, inferE, noJoins )
+import Lidar.Query( Gamma, bindAll, altTypesV, inferV, inferAVar, globType, lamGamma, inferVar, altTypes, destructGamma, copyCreditGamma, reuseCredit, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma, inferE, noJoins )
 
 -- credits with the size of their block
 type Credits = [(Path,Int)]
@@ -118,7 +119,7 @@ ruE expr
   | Just ds <- destructVOf expr
   = do t   <- typeOfV (dsScrut ds)
        env <- asks reEnv
-       tss <- liftE (altTypes env (V t) expr)
+       tss <- liftE (altTypesV env t expr)
        v   <- ruV (dsScrut ds)
        es  <- branches [(zip xs ts,e) | ((xs,e),ts) <- zip (dsAlts ds) tss]
        return (dsBuild ds v es)
@@ -138,17 +139,17 @@ ruE expr
               t' <- case t of
                       VScan (SReuse _ _ Nothing) -> liftE (inferE (reEnv re) (reGamma re) noJoins e1')
                       _ -> return t
-              Let x t' e1' <$> bind [(x,V t')] (ruE e2)
+              Let x t' e1' <$> bind (bindTys x t') (ruE e2)
       LetGlob x g ts e
         -> do env <- asks reEnv
               t <- liftE (globType env g ts)
-              LetGlob x g ts <$> bind [(x,V t)] (ruE e)
+              LetGlob x g ts <$> bind (bindTys x t) (ruE e)
       Join j tvs ps e1 e2
-        -> do (e1',as) <- scope (Just []) (bind [(x,V t) | (x,_,t) <- ps] (ruE e1))
+        -> do (e1',as) <- scope (Just []) (bind (paramTys ps) (ruE e1))
               finishJoin j tvs ps e1' (fromMaybe [] as) e2
       JoinRec t ds e
         -> do let group = M.fromList [(joinName d,[]) | d <- ds]
-              ds' <- mapM (\d -> (\(e1,_) -> d{ joinBody = e1 }) <$> scope Nothing (local (\re -> re{ reJoins = group }) (bind [(x,V t') | (x,_,t') <- joinParams d] (ruE (joinBody d))))) ds
+              ds' <- mapM (\d -> (\(e1,_) -> d{ joinBody = e1 }) <$> scope Nothing (local (\re -> re{ reJoins = group }) (bind (paramTys (joinParams d)) (ruE (joinBody d))))) ds
               JoinRec t ds' <$> local (\re -> re{ reJoins = M.union group (reJoins re) }) (ruE e)
       Jump j ts vs
         -> do vs' <- mapM ruV vs
@@ -156,7 +157,7 @@ ruE expr
               rs  <- mapM takeCredit ns
               g   <- asks reGamma
               let described r = case M.lookup r g of
-                                  Just (V (VScan (SReuse _ _ d))) -> [d]
+                                  Just (S (SReuse _ _ d)) -> [d]
                                   _ -> [Nothing]
               modify (\s -> s{ rsPassed = M.insertWith (zipWith (++)) j (map (maybe [] described) rs) (rsPassed s) })
               return (Jump j ts (vs' ++ [maybe (NoReuse n Nothing) Var r | (r,n) <- zip rs ns]))
@@ -168,15 +169,16 @@ ruE expr
               t <- liftE (inferVar g x)
               env <- asks reEnv
               case t of
-                V _ -> Drop x <$> ruE e   -- a context, whose block is not reused
+                S _ -> Drop x <$> ruE e   -- a context, whose block is not reused
                 A a -> dropA env a
+                R _ -> fail ("drop of a raw variable: " ++ show x)
           where
             dropA env a
               = case boxContents a >>= reuseSize of
                   Right n -> do r <- fresh
                                 g <- asks reGamma
                                 t <- liftE (reuseCredit g x)
-                                bind [(r,V t)] (offer r n (reuseDrop x r) (Drop x) e)
+                                bind [(r,S (scanPart t))] (offer r n (reuseDrop x r) (Drop x) e)
                   -- A single-constructor datatype (such as FIP padding) can hide
                   -- a reusable box. Unfolding transfers ownership without copying.
                   Left _ | Right b@(ABox s) <- dataBody env a, Right _ <- reuseSize s
@@ -187,7 +189,7 @@ ruE expr
       Free r e
         -> do t <- typeOfName r
               case t of
-                V (VScan (SReuse _ n _)) -> offer r n return (Free r) e
+                S (SReuse _ n _) -> offer r n return (Free r) e
                 _ -> fail ("free of a non-credit: " ++ show r)
       IfUnique x e1 e2
         -> do g <- asks reGamma
@@ -227,7 +229,7 @@ ruE expr
       CtxCopy{} -> plain
       CastEv{} -> plain
       Exceptional{} -> plain
-      Total k e -> Total k <$> bind [(k,V (VScan SWorld))] (ruE e)
+      Total k e -> Total k <$> bind [(k,S SWorld)] (ruE e)
       Memoize{} -> plain
       Dup n x e -> Dup n x <$> ruE e
       -- destructuring forms are handled above
@@ -248,7 +250,7 @@ ruE expr
     plain = descendE pure ruV (\_ e -> ruE e) expr
 
 -- Add the credits that the body asks for as parameters.
-finishJoin :: Name -> [TVar] -> [(Path,Mode,VType)] -> VExpr -> Credits -> VExpr -> R VExpr
+finishJoin :: Name -> [TVar] -> [(Bind,Mode,VType)] -> VExpr -> Credits -> VExpr -> R VExpr
 finishJoin j tvs ps body rs entry
   = do entry' <- local (\re -> re{ reJoins = M.insert j (map snd rs) (reJoins re) }) (ruE entry)
        ds <- gets (M.findWithDefault [] j . rsPassed)
@@ -257,23 +259,23 @@ finishJoin j tvs ps body rs entry
        let describe d = case nub d of
                           [Just c@(Contents _ v _)] | all (`M.member` g) (foldMap fvV v) -> Just c
                           _ -> Nothing
-       return (Join j tvs (ps ++ [(r,Owned,VScan (SReuse MaybeEmpty n (describe d))) | ((r,n),d) <- zip rs (ds ++ repeat [])]) body entry')
+       return (Join j tvs (ps ++ [(bindAt unitV r,Owned,VScan (SReuse MaybeEmpty n (describe d))) | ((r,n),d) <- zip rs (ds ++ repeat [])]) body entry')
 
 -- `drop x; e` as `let r = reuse x in drop x.contents; e` (reading the contents first)
 reuseDrop :: Path -> Path -> VExpr -> R VExpr
 reuseDrop x r e
   = do re <- ask
        s <- liftE (inferAVar (reGamma re) x >>= boxContents)
-       let y = child x SContents
-           readY = if M.member y (reGamma re) then id else Unbox x y
-       dropped <- dropValue (trivialTy (reEnv re)) fresh (scopeOf (y : M.keys (reGamma re))) y (V s) e
+       let y = contentsOf x
+           readY = if M.member (bindScan y) (reGamma re) then id else Unbox x y
+       dropped <- dropValue (trivialTy (reEnv re)) fresh (scopeOf (bindPaths y ++ M.keys (reGamma re))) (bindScan y) (S (scanPart s)) e
        return (readY (ReuseBox x r dropped))
 
 -- Make a credit available in the continuation; retain the original operation if unused.
 offer :: Path -> Int -> (VExpr -> R VExpr) -> (VExpr -> VExpr) -> VExpr -> R VExpr
 offer r n use unusedOp e
   = do credits >>= setCredits . ((r,n) :)
-       t <- asks (M.findWithDefault (V (VScan (SReuse MaybeEmpty n Nothing))) r . reGamma)
+       t <- asks (M.findWithDefault (S (SReuse MaybeEmpty n Nothing)) r . reGamma)
        e' <- bind [(r,t)] (ruE e)
        unused <- any ((== r) . fst) <$> credits
        if unused then do spend r
@@ -325,7 +327,7 @@ emptyE es expr
                isEmpty _ _ = False
                gone = zipWith isEmpty ps (transpose (jumpArgs j e0') ++ repeat [])
                keep xs = [x | (x,False) <- zip xs gone]
-               es' = M.union (M.fromList [(x,t) | ((x,_,t),True) <- zip ps gone]) es
+               es' = M.union (M.fromList [(bindScan x,t) | ((x,_,t),True) <- zip ps gone]) es
            in Join j tvs (keep ps) (emptyE es' e1) (substJump j (\ts -> Jump j ts . keep) e0')
       Free r e | M.member r es -> emptyE es e
       IfFull r _ e2 | M.member r es -> emptyE es e2
@@ -351,7 +353,7 @@ emptyA es val
 -- values: inner boxes are allocated first
 
 ruV :: VVal -> R VVal
-ruV (Context b k) = Context b <$> bind [(nameHole,V (VScan (SPtr b)))] (ruV k)
+ruV (Context b k) = Context b <$> bind [(nameHole,S (SPtr b))] (ruV k)
 ruV v = descendV ruA ruV v
 
 ruA :: AVal -> R AVal

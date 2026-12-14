@@ -24,11 +24,13 @@ import qualified Data.Set as S
 import Control.Monad( replicateM, forM, mfilter )
 import Control.Monad.State( StateT, evalStateT, get, put, gets, modify, lift )
 import Data.List( sortOn )
+import Data.Maybe( isJust )
 import Test.QuickCheck hiding ( Fun )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Traversal( fvA )
 import Lidar.Types( alphaEq, inst, forallA )
+import Lidar.Query( sortedTy )
 import Lidar.Env( Env(..), dataBody )
 import Lidar.Passes.Common( trivialTy )
 import Gen.Names
@@ -75,6 +77,29 @@ nested ctx = ctx{ cJoins = [], cUnique = False }
 
 bindUnique :: Path -> VType -> Ctx -> Ctx
 bindUnique x t ctx = ctx{ cUniques = (x,t) : cUniques ctx }
+
+-- the sort of a value type, Nothing for a pair
+sorted :: VType -> Maybe Ty
+sorted u = either (const Nothing) Just (sortedTy u)
+
+-- bind a variable of a value type of one sort
+bindV :: Path -> VType -> Ctx -> Ctx
+bindV x u = maybe id (bind x) (sorted u)
+
+-- bind the variables of a binder at type u that its value mentions (`bindVal`)
+bindB :: Bind -> VType -> Ctx -> Ctx
+bindB b u ctx = foldr (uncurry bind) ctx (parts (bindTys b u))
+  where parts = case u of
+                  VScan _ -> take 1
+                  VRaw _ -> drop 1
+                  _ -> id
+
+-- a binder that may be unique: a unique one of a pair type is not bound, as `Var` cannot
+-- refer to it
+bindMode :: Bool -> Bind -> VType -> Ctx -> Ctx
+bindMode unique b u
+  | unique = maybe id (\x -> bindUnique x u) (bindVar b u)
+  | otherwise = bindB b u
 
 next :: G Int
 next = do st <- get
@@ -142,8 +167,8 @@ genDef :: GEnv -> [Name] -> Int -> Name -> Sig -> G Def
 genDef env vals fuel n sig
   = case sig of
       SigFun tvs ps q r _
-        -> do xs <- mapM (const freshRoot) ps
-              let param (x,(m,t)) = if m == Unique then bindUnique x t else bind x (V t)
+        -> do xs <- mapM (\(_,t) -> bindAt t <$> freshRoot) ps
+              let param (x,(m,t)) = bindMode (m == Unique) x t
                   ctx = foldr param (ctx0 tvs [n' | n' <- M.keys (geSigs env), isVal n']) (zip xs ps)
               body <- genE ctx{ cUnique = q == Unique } fuel r
               inl <- g (frequency [(4, return InlineAuto), (1, return InlineAlways), (1, return InlineNever)])
@@ -196,7 +221,7 @@ unreachable _ t
 genBinderType :: Ctx -> VType -> G VType
 genBinderType ctx t
   = g (frequency ([ (4, genVType (scope ctx) True 1), (1, return t) ]
-                  ++ [ (3, elements vs) | let vs = [v | Bound _ (V v) _ <- cVars ctx], not (null vs) ]
+                  ++ [ (3, elements vs) | let vs = [v | Bound _ ty _ <- cVars ctx, Just v <- [varType ty]], not (null vs) ]
                   ++ [ (1, (\(a,b) -> VScan (SContext MaybeEmpty a b)) <$> elements cs) | let cs = geCtxs (cEnv ctx), not (null cs) ]))
 
 genLet :: Ctx -> Int -> Int -> VType -> G (Maybe VExpr)
@@ -204,17 +229,13 @@ genLet ctx n1 n2 t
   = do u <- genBinderType ctx t
        unique <- g (frequency [(1, return True), (if isCtx u then 1 else 5, return False)])
        e1 <- genE (nested ctx){ cUnique = unique } n1 u
-       x <- freshRoot
-       Just . Let x u e1 <$> genE (bindAt unique x u ctx) n2 t
+       x <- bindAt u <$> freshRoot
+       Just . Let x u e1 <$> genE (bindMode unique x u ctx) n2 t
 
 isCtx :: VType -> Bool
 isCtx t = case t of
             VScan SContext{} -> True
             _ -> False
-
--- a let binder, unique if its expression has a unique result
-bindAt :: Bool -> Path -> VType -> Ctx -> Ctx
-bindAt unique x u = if unique then bindUnique x u else bind x (V u)
 
 -- bind the result of e at type u (unique if e has a unique result), or return it if u is the
 -- result type and e has a unique result where one is needed
@@ -223,8 +244,8 @@ bindResult ctx n t unique u e
   = do tail' <- g (frequency [(3, return True), (1, return False)])
        if tail' && alphaEq t u && (unique || not (cUnique ctx))
          then return e
-         else do x <- freshRoot
-                 Let x u e <$> genE (bindAt unique x u ctx) n t
+         else do x <- bindAt u <$> freshRoot
+                 Let x u e <$> genE (bindMode unique x u ctx) n t
 
 genCall :: Ctx -> Int -> VType -> G (Maybe VExpr)
 genCall ctx n t
@@ -266,8 +287,8 @@ genJoin ctx n1 n2 t
   = do j <- freshName
        k <- g (choose (0,2))
        ps <- replicateM k (genBinderType ctx t)
-       xs <- replicateM k freshRoot
-       e1 <- genE (foldr (\(x,p) -> bind x (V p)) ctx (zip xs ps)) n1 t
+       xs <- mapM (\p -> bindAt p <$> freshRoot) ps
+       e1 <- genE (foldr (uncurry bindB) ctx (zip xs ps)) n1 t
        e2 <- genE ctx{ cJoins = (j,ps) : cJoins ctx } n2 t
        return (Just (Join j [] [(x,Owned,p) | (x,p) <- zip xs ps] e1 e2))
 
@@ -296,7 +317,7 @@ genCtxOp ctx n t
                                                       md <- genValAt Unique ctx (argFuel n) (VScan (SContext MaybeEmpty b c))
                                                       traverse (bindResult ctx n t True (VScan (SContext MaybeEmpty a c)) . Append (Var x)) md
                _ -> return Nothing
-    copy = case [(x,u) | Bound x (V u@(VScan SContext{})) _ <- cVars ctx] of
+    copy = case [(x,VScan u) | Bound x (S u@SContext{}) _ <- cVars ctx] of
              [] -> return Nothing
              xs -> do (x,u) <- g (elements xs)
                       Just <$> bindResult ctx n t True u (CtxCopy (Var x))
@@ -308,9 +329,9 @@ genLetGlob ctx n t
       xs -> do y <- g (elements xs)
                case geSigs (cEnv ctx) M.! y of
                  SigVal tvs u -> do tys <- g (mapM (genTyArg (scope ctx)) tvs)
-                                    x <- freshRoot
                                     let u' = inst tvs tys u
-                                    Just . LetGlob x y tys <$> genE (bind x (V u') ctx) n t
+                                    x <- bindAt u' <$> freshRoot
+                                    Just . LetGlob x y tys <$> genE (bindB x u' ctx) n t
                  _ -> return Nothing
 
 --------------------------------------------------------------------------
@@ -325,7 +346,7 @@ genDestructVar ctx n t
       vs -> tryOptions [(weight i b, destruct ctx n t b) | (i,b) <- zip [0 :: Int ..] vs]
   where
     -- recent variables first, and boxed ones, which only a destructuring can use
-    weight i (Bound _ ty _) = (if i < 2 then 3 else 1) * (case ty of { A _ -> 4; V _ -> 1 })
+    weight i (Bound _ ty _) = (if i < 2 then 3 else 1) * (case ty of { A _ -> 4; _ -> 1 })
 
 -- destructure a value of a new type
 genDestructVal :: Ctx -> Int -> VType -> G (Maybe VExpr)
@@ -367,8 +388,8 @@ typed v
 destruct :: Ctx -> Int -> VType -> Bound -> G (Maybe VExpr)
 destruct ctx n t (Bound z ty ls)
   = case ty of
-      V u -> destructV ctx n t (Just z) (Var z) u
       A a -> destructA ctx n t z ls a
+      _ -> maybe (return Nothing) (destructV ctx n t (Just z) (Var z)) (varType ty)
 
 -- binders: with the step of their form if the scrutinee is a variable
 binder :: Maybe Path -> Step -> G Path
@@ -377,15 +398,16 @@ binder z s = maybe freshRoot (const (freshStep s)) z
 destructV :: Ctx -> Int -> VType -> Maybe Path -> VVal -> VType -> G (Maybe VExpr)
 destructV ctx n t z v u
   = case u of
+      _ | Nothing <- sorted u -> return Nothing
       _ | Just fs <- viewProd u
         -> do i <- g (choose (0, length fs - 1))
               let (f,ti) = fs !! i
               x <- binder z (SField i f)
-              Just . Proj v i x <$> genE (bind x (V ti) ctx) n t
-      _ | Just ts <- viewSum u
+              Just . Proj v i x <$> genE (bindV x ti ctx) n t
+      _ | Just ts <- viewSum u, all (isJust . sorted . snd) ts
         -> do alts <- forM (zip [0..] ts) $ \(i,(c,ti)) ->
                         do x <- binder z (SInjV i c)
-                           e <- genE (bind x (V ti) ctx) (share (length ts)) t
+                           e <- genE (bindV x ti ctx) (share (length ts)) t
                            return (i,x,e)
               Just . CaseV v <$> g (shuffle alts)
       VScan (SPtr a) -> do rare <- g (frequency [(1, return True), (5, return False)])
@@ -399,11 +421,11 @@ destructV ctx n t z v u
         -> do tvs <- mapM (const freshTVar) bs
               x <- freshRoot
               let b' = inst bs (map AVar tvs) b
-              Just . Unpack v tvs x <$> genE (bind x (V b') ctx){ cTVars = tvs ++ cTVars ctx } n t
+              Just . Unpack v tvs x <$> genE (bindV x b' ctx){ cTVars = tvs ++ cTVars ctx } n t
       _ | Just b <- viewOrNull u
         -> do x <- freshRoot
               e1 <- genE ctx (share 2) t
-              e2 <- genE (bind x (V b) ctx) (share 2) t
+              e2 <- genE (bindV x b ctx) (share 2) t
               return (Just (IsNull v e1 (x,e2)))
       _ -> return Nothing
   where
@@ -412,7 +434,7 @@ destructV ctx n t z v u
     -- unchecked: any pointer type
     cast = do b <- g (genAType (scope ctx) 1)
               x <- freshRoot
-              Just . LetCast v b x <$> genE (bind x (V (VScan (SPtr b))) ctx) n t
+              Just . LetCast v b x <$> genE (bind x (S (SPtr b)) ctx) n t
     -- a boxed operand that a destructuring or an application can use
     usable a = case a of
                  ABox _ -> True
@@ -429,10 +451,10 @@ destructV ctx n t z v u
 destructA :: Ctx -> Int -> VType -> Path -> Maybe [ConLabel] -> AType -> G (Maybe VExpr)
 destructA ctx n t z ls a
   = case a of
-      ABox u -> do x <- freshRoot
-                   Just . Unbox z x <$> genE (bind x (V u) ctx) n t
+      ABox u -> do x <- bindAt u <$> freshRoot
+                   Just . Unbox z x <$> genE (bindB x u ctx) n t
       AScalar r -> do x <- freshRoot
-                      Just . Unscalar z x <$> genE (bind x (V (VRaw (RRaw r))) ctx) n t
+                      Just . Unscalar z x <$> genE (bind x (R (RRaw r)) ctx) n t
       ACon tn _ | Right b <- dataBody (lidarEnv (cEnv ctx)) a
         -> do x <- freshRoot
               let labels = tdefLabels <$> M.lookup tn (geTypes (cEnv ctx))
@@ -463,8 +485,9 @@ destructA ctx n t z ls a
                          chosen <- take k <$> g (shuffle cs)
                          let m = n `div` (k + 1)
                          alts <- forM chosen $ \(c,tvs,fs) ->
-                                   do xs <- mapM (const freshRoot) fs
-                                      let ctx' = foldr (\(x,f) -> bind x (V (inst tvs tys f))) ctx (zip xs fs)
+                                   do let us = map (inst tvs tys) fs
+                                      xs <- mapM (\u -> bindAt u <$> freshRoot) us
+                                      let ctx' = foldr (uncurry bindB) ctx (zip xs us)
                                       (,,) c xs <$> genE ctx' m t
                          Just . CaseOpen z alts <$> genE ctx m t
     splitA ts = do k <- g (elements (map fst (drop 1 ts)))
@@ -503,7 +526,7 @@ genValAt m ctx n t
   = tryOptions ((3, var) : [(3, useUnique ctx t) | unique] ++ structural)
   where
     unique = m == Unique
-    var = case [Var x | Bound x (V u) _ <- cVars ctx, alphaEq t u, not unique || trivialTy (lidarEnv (cEnv ctx)) (V u)] of
+    var = case [Var x | Bound x ty _ <- cVars ctx, Just u <- [varType ty], alphaEq t u, not unique || trivialTy (lidarEnv (cEnv ctx)) ty] of
             [] -> return Nothing
             vs -> Just <$> g (elements vs)
     deeper = n > 0
@@ -600,13 +623,12 @@ genAVal ctx n a
                        , all ((== Owned) . fst) ps, alphaEq a (forallA tvs (AFun ps r))] of
              [] -> return Nothing
              fs -> Just <$> g (elements fs)
-    lam ps r = do xs <- mapM (const freshRoot) ps
+    lam ps r = do xs <- mapM (\(_,p) -> bindAt p <$> freshRoot) ps
                   used <- gets gsConsumed
                   -- A lambda owns its captures. Capturing an available unique
                   -- variable therefore consumes its uniqueness in the outer scope.
                   let available = [(x,t) | (x,t) <- cUniques ctx, S.notMember x used]
-                      owned = zip xs (map snd ps) ++ available
-                      ctx' = foldr (\(x,t) -> bind x (V t)) (nested ctx){ cUniques = [] } owned
+                      ctx' = foldr (uncurry bindV) (foldr (uncurry bindB) (nested ctx){ cUniques = [] } (zip xs (map snd ps))) available
                   e <- genE ctx' (n `div` 2) r
                   let closure = Lam [(x,m,p) | (x,(m,p)) <- zip xs ps] r e
                       captured = S.intersection (S.fromList (map fst available)) (fvA closure)

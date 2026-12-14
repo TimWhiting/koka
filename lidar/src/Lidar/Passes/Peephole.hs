@@ -27,7 +27,8 @@ expr captures g e
       env <- ask
       t <- liftE (inferV env g v)
       x <- state (freshPathFrom "hoist")
-      expr captures g (Let x t (Ret v) (mk (Var x)))
+      let b = bindAt t x
+      expr captures g (Let b t (Ret v) (mk (bindVal b t)))
   | otherwise = do
       env <- ask
       e' <- descendTyped env g (lamsV lam) (expr captures) e

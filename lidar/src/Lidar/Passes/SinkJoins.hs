@@ -49,7 +49,7 @@ sjE expr
       _ -> mapAll (const sjE) expr
   where
     -- the paths whose binders a join point stays outside of
-    fixed ps e1 = (fvE e1 `S.difference` S.fromList [x | (x,_,_) <- ps]) `S.union` S.fromList (bindersE e1)
+    fixed ps e1 = (fvE e1 `S.difference` S.fromList (paramPaths ps)) `S.union` S.fromList (bindersE e1)
 
 -- define the join points `js` with the paths `fixed` (their free variables and the paths that
 -- their bodies bind) and bodies (`point e` defines them around `e`) in the innermost

@@ -16,12 +16,12 @@
 
   Contexts and judgements
 
-    Γ ::= ∅ | Γ, x :q V | Γ, x :q A             variables
+    Γ ::= ∅ | Γ, x :q A | Γ, x :q S | Γ, x : R  variables: boxed, scan and raw
     J ::= ∅ | J, j : Γ_c; ∀ā. (q̄ V̄) -> W       join points in scope, with their captures
     Σ                                          signatures (`Sigs`) and datatypes (`TypeDefs`)
 
     Γ ⊢ a :q A       the boxed value a has type A
-    Γ ⊢ v :q V       the unboxed value v has type V
+    Γ ⊢ v :q V       the unboxed value v has type V (a variable has type S = ⟨S | 𝟙⟩ or R = ⟨𝟙 | R⟩)
     Γ | J ⊢ e : W    the expression e has type W and consumes every owned variable of Γ
     Γ | J ⊢ e :! W   the same, with a unique result
     ⊢ def            the top-level definition is well-typed
@@ -43,7 +43,8 @@
     ─────────────────────── [weaken]       ─────────────────────────────── [contract]
      Γ, x :^ t | J ⊢ e : W                   Γ, x :^ t | J ⊢ e : W
 
-    - Raw values and variables of a trivial scan type are unrestricted and need no `dup` or `drop`.
+    - Raw variables and variables of a trivial scan type are unrestricted and need no `dup` or
+      `drop`. A raw variable has no mode.
     - When a case alternative establishes that the entire scrutinee is trivial, its
       reference count is unrestricted in that arm. If every returning arm establishes
       this, the count stays unrestricted after the case. Inspecting the scrutinee still
@@ -55,7 +56,7 @@
       is never counted or freed, so it needs no `drop`, and an owned use needs no `dup`. It is
       never dropped, duplicated or tested for uniqueness, and a unique position rejects it.
       Persistence is shallow: the variables below x with the same blocks (at every step but
-      `contents`, `credit` and the fields of `[case-open]`, `Traversal.sameBlock`) are
+      `scan`, `raw`, `credit` and the fields of `[case-open]`, `Traversal.sameBlock`) are
       persistent, but the contents of its boxes are borrowed children, whose owned uses need a
       `dup`.
     - Borrowing is non-lexical, as in the paper, but the context is not ordered: the IR may
@@ -65,7 +66,7 @@
       takes owned.
     - The children of an owned variable are owned. Consuming a child takes it out of its
       parent, and the parent is consumed once all of its children are: all fields of a product,
-      the scan part of `z.contents` and the block `z.credit` of a box (which are not binders, see
+      the contents `z.scan` and the block `z.credit` of a box (which are not binders, see
       `[destruct]`), or the single binder of any other destructuring. The binders of `[case-a]`, `[split-a]`, `[if-whnf]`, `[deref]`,
       `[let-cast]`, `[unfold]` and `[unpack]` stand for the parent itself (or its pointer): consuming or
       testing them consumes or tests the parent.
@@ -132,7 +133,7 @@
     it binds it, as
 
       let (r₀, k) = e₁ in
-      let p : ⟨World | bool⟩ = yielding(k) in let b = p.raw in let k' = p.scan in
+      let ⟨k' | b⟩ : ⟨World | bool⟩ = yielding(k) in
       case b of { True -> exceptional e₃; False -> is-null r₀ of { null -> unreachable; y -> e₂ } }
 
     (a raw result, whose `𝟙?` is full, is not tested for null) or casts it; that is its own
@@ -223,9 +224,10 @@ data Side = Whnf | Delay
 --   sums and products of them) and a *raw type* R (raw values, enumerations, and sums and
 --   products of them). A part that is 𝟙 is the empty product of its sort. The patterns
 --   `VScan S` match ⟨S | 𝟙⟩, `VRaw R` ⟨𝟙 | R⟩, and `VPair S R` a pair of two parts that are
---   not 𝟙 (`pairV`). A tree of units is spelled as a scan type (`rawV`). The pair is the only form that mixes the sorts: the fields of a product
---   and the alternatives of a sum all have the sort of the product or sum. Its parts are its
---   fields 0 (`scan`) and 1 (`raw`), and it is laid out with the scan part first.
+--   not 𝟙 (`pairV`). A tree of units is spelled as a scan type (`rawV`). The pair is the only
+--   form that mixes the sorts: the fields of a product and the alternatives of a sum all have
+--   the sort of the product or sum. A pair is laid out with the scan part first. It is not a
+--   product: a binder of a V binds one variable per part (`Bind`), and only `[pair]` builds it.
 -- - Scan sums have a boxed tag and raw sums have a raw tag. A scan sum has at least one
 --   alternative that is not a unit; a sum of units is a raw enumeration.
 -- - `|V|` is the size of the heap block of a `Box V` (`Layout.blockSize`); unit has a block
@@ -327,12 +329,11 @@ viewRaw (VScan s) = units s
     units _ = Nothing
 viewRaw _ = Nothing
 
--- The fields of a product, or the parts of a pair, for `[proj]`.
+-- The fields of a product of one sort, for `[proj]`.
 viewProd :: VType -> Maybe [(Field,VType)]
 viewProd (VScan (SProd [])) = Nothing
 viewProd (VScan (SProd fs)) = Just (map (fmap VScan) fs)
 viewProd (VRaw (RProd fs)) = Just (map (fmap rawV) fs)
-viewProd (VPair s r) = Just [(scanField,VScan s),(rawField,rawV r)]
 viewProd _ = Nothing
 
 -- The alternatives of a sum, for `[inj]` and `[case-v]`.
@@ -440,9 +441,17 @@ data Contents = Contents (Maybe Int) (Maybe VVal) VType
 data Fill = Full | MaybeEmpty
           deriving (Eq,Ord,Show)
 
--- t ::= A | V
-data Ty = A AType | V VType
+-- t ::= A | S | R: the type of a variable. A V is bound as one variable per part (`Bind`).
+data Ty = A AType | S SType | R RType
           deriving (Eq,Ord,Show)
+
+-- the type of a variable as a value (`[var]`): ⟨S | 𝟙⟩ or ⟨𝟙 | R⟩
+varType :: Ty -> Maybe VType
+varType t
+  = case t of
+      S s -> Just (VScan s)
+      R r -> Just (rawV r)
+      A _ -> Nothing
 
 -- a datatype declaration `data T⟨ā⟩ := A` (see `AType`). A lazy datatype has a lazy sum as its
 -- body. Without a body (`int`, `string`, open types, ...) the named type is abstract. The labels
@@ -559,7 +568,8 @@ data Step = SField Int Field       -- [proj]
           | SRest [Int]           -- [case-a]: the default, with its excluded tags in order
           | SLo Int | SHi Int      -- [split-a]: the side and its threshold
           | SWhnf | SDelay         -- [if-whnf]
-          | SContents | SCredit    -- [unbox]: the contents; [destruct], [lock]: the rest of the block
+          | SScan | SRaw           -- [unbox]: the parts of the contents
+          | SCredit                -- [destruct], [lock]: the rest of the block
           | SOpen Name             -- [case-open]
           | SSome                  -- [is-null]
           deriving (Eq,Ord)
@@ -581,7 +591,8 @@ instance Show Step where
              SHi k     -> "hi-" ++ show k
              SWhnf     -> "whnf"
              SDelay    -> "delay"
-             SContents -> "contents"
+             SScan     -> "scan"
+             SRaw      -> "raw"
              SCredit   -> "credit"
              SOpen c   -> show c
              SSome     -> "some"
@@ -625,13 +636,96 @@ instance Show Field where
 posField :: Int -> Field
 posField i = Field (newName ("field" ++ show i))
 
--- The fixed fields of a pair, at positions 0 and 1 respectively.
-scanField, rawField :: Field
-scanField = Field (newName "scan")
-rawField  = Field (newName "raw")
-
 root :: Name -> Path
 root x = Path x []
+
+-- The binder of a value of a type ⟨S | R⟩: a variable for each part, both always named, also
+-- when their part is 𝟙.
+data Bind = Bind{ bindScan :: Path, bindRaw :: Path }
+          deriving (Eq,Ord,Show)
+
+bindPaths :: Bind -> [Path]
+bindPaths (Bind s r) = [s,r]
+
+mapBind :: (Path -> Path) -> Bind -> Bind
+mapBind f (Bind s r) = Bind (f s) (f r)
+
+-- The binder named x of a value of type t: x names the part that holds the value (the scan
+-- part of a pair or of a unit), and the other part has the name x@' (`partner`). So a value of
+-- one sort is the variable x (`bindVal`).
+bindAt :: VType -> Path -> Bind
+bindAt t x
+  = case t of
+      VRaw _ -> Bind (partner x) x
+      _ -> scanBind x
+
+-- the value of the binder named x at type t (`bindAt`, `bindVal`)
+valAt :: VType -> Path -> VVal
+valAt t x = bindVal (bindAt t x) t
+
+-- the binder named x of a value whose raw part is 𝟙
+scanBind :: Path -> Bind
+scanBind x = Bind x (partner x)
+
+-- the variable of a binder at a type of one sort (`bindVal`), Nothing at a pair type
+bindVar :: Bind -> VType -> Maybe Path
+bindVar x t
+  = case bindVal x t of
+      Var y -> Just y
+      _ -> Nothing
+
+-- Koka names may end in primes but contain no @ (only hidden names do, never before a prime),
+-- so x@' is not also the name of another variable
+partner :: Path -> Path
+partner (Path x ss) = Path (nameMapStem x (++ "@'")) ss
+
+-- the variables of a binder at type t, with their types
+bindTys :: Bind -> VType -> [(Path,Ty)]
+bindTys (Bind x y) (VType s r) = [(x,S s),(y,R r)]
+
+-- the variables of parameters, with their types
+paramTys :: [(Bind,Mode,VType)] -> [(Path,Ty)]
+paramTys ps = concat [bindTys x t | (x,_,t) <- ps]
+
+-- The value of a binder at type t: the pair of its parts, or just the part that is not 𝟙
+-- (the scan part if both are). This is how a V value refers to variables.
+bindVal :: Bind -> VType -> VVal
+bindVal (Bind x y) t = pairVal t (Var x) (Var y)
+
+-- the value of type t with the parts s and r: `⟨s | r⟩`, or just the part that is not 𝟙
+pairVal :: VType -> VVal -> VVal -> VVal
+pairVal t s r
+  = case t of
+      VScan _ -> s
+      VRaw _ -> r
+      VPair _ _ -> Pair s r
+
+-- the parts of a value of type t, the inverse of `pairVal`: a pair is always a `[pair]`
+valParts :: VType -> VVal -> (VVal,VVal)
+valParts t v
+  = case (t,v) of
+      (_, Pair s r) -> (s,r)
+      (VScan _, _) -> (v,UnitV)
+      (VRaw _, _) -> (UnitV,v)
+      (VPair _ _, _) -> error ("Lidar.Syntax.valParts: a value of a pair type that is not a pair: " ++ show v)
+
+-- the variables of a binder x at type t that `bindVal` mentions, with the parts of the
+-- value v of type t that they get
+bindParts :: Bind -> VType -> VVal -> [(Path,VVal)]
+bindParts (Bind x y) t v
+  = case (t,v) of
+      (VScan _, _) -> [(x,v)]
+      (VRaw _, _) -> [(y,v)]
+      (VPair _ _, Pair s r) -> [(x,s),(y,r)]
+      (VPair _ _, _) -> error ("Lidar.Syntax.bindParts: a value of a pair type that is not a pair: " ++ show v)
+
+-- the parts of the contents of a box z (`[unbox]`)
+contentsOf :: Path -> Bind
+contentsOf (Path x ss) = Bind (Path x (ss ++ [SScan])) (Path x (ss ++ [SRaw]))
+
+-- the binders of parameters
+paramPaths :: [(Bind,Mode,VType)] -> [Path]
+paramPaths ps = concat [bindPaths x | (x,_,_) <- ps]
 
 -- the name under which the type of the hole is bound in the one-hole value of a context
 nameHole :: Path
@@ -710,8 +804,9 @@ data AVal
   --   Γ ⊢ fn(x̄ :q̄ V̄) : W -> e : (q̄ V̄) -> W
   --
   -- A closure consumes its captures Γ, which are owned in its body (`⌊Γ⌋`). Its parameters
-  -- are owned.
-  | Lam [(Path,Mode,VType)] VType VExpr
+  -- are owned. As every binder of a V, a parameter `⟨x | y⟩ : ⟨S | R⟩` binds x : S and y : R
+  -- (`Bind`); its mode is that of x.
+  | Lam [(Bind,Mode,VType)] VType VExpr
 
   --   Γ ⊢ v : V    |V| = n
   --  ────────────────────────────── [box-at]
@@ -726,9 +821,10 @@ data AVal
 -- Unboxed values `Γ ⊢ v :q V`.
 data VVal
   --  ───────────────── [var]
-  --   x :q V ⊢ x :q V
+  --   x :q S ⊢ x :q ⟨S | 𝟙⟩        x : R ⊢ x :q ⟨𝟙 | R⟩
   --
-  -- As in the paper, a variable is a value only at an unboxed type. A boxed variable (bound by
+  -- As in the paper, a variable is a value only at an unboxed type. A V of both sorts is the
+  -- `[pair]` of its variables (`bindVal`). A boxed variable (bound by
   -- `[case-a]`, `[deref]` or `[unfold]`) is only an operand: of a destructuring, `[unscalar]`,
   -- `[drop]`, `[dup]`, `[if-unique]` or `[app]`. It cannot be stored again as a boxed value.
   = Var Path
@@ -760,7 +856,8 @@ data VVal
   --  ───────────────────────────── [pair]
   --   Γ₁, Γ₂ ⊢ ⟨s | r⟩ :q ⟨S | R⟩
   --
-  -- Only the scan part carries the mode. The raw part is copied freely.
+  -- Only the scan part carries the mode. The raw part is copied freely. A pair occurs only at
+  -- the top of a value: no other value form takes one.
   | Pair VVal VVal
 
   --   Γ ⊢ v : A
@@ -844,7 +941,7 @@ data VVal
   deriving (Eq,Ord,Show)
 
 -- A recursive join point `j⟨ā⟩(x̄ :q̄ V̄) = e` of a group (`[join-rec]`).
-data JoinDef = JoinDef{ joinName :: Name, joinTVars :: [TVar], joinParams :: [(Path,Mode,VType)], joinBody :: VExpr }
+data JoinDef = JoinDef{ joinName :: Name, joinTVars :: [TVar], joinParams :: [(Bind,Mode,VType)], joinBody :: VExpr }
   deriving (Eq,Ord,Show)
 
 -- Expressions `Γ | J ⊢ e : W`. As in the paper, expressions always have an unboxed type.
@@ -854,26 +951,27 @@ data VExpr
   --   Γ ⊢ ret v :q V
   = Ret VVal
 
-  --   Γ₁, ^Γ₂ | ∅ ⊢ e₁ : V    Γ₂, x : V | J ⊢ e₂ : W
-  --  ─────────────────────────────────────────────────── [let]
-  --   Γ₁, Γ₂ | J ⊢ let x : V = e₁ in e₂ : W
+  --   Γ₁, ^Γ₂ | ∅ ⊢ e₁ : ⟨S | R⟩    Γ₂, x : S, y : R | J ⊢ e₂ : W
+  --  ──────────────────────────────────────────────────────────── [let]
+  --   Γ₁, Γ₂ | J ⊢ let ⟨x | y⟩ : ⟨S | R⟩ = e₁ in e₂ : W
   --
-  --   Γ₁, ^Γ₂ | ∅ ⊢ e₁ :! V    Γ₂, x :! V | J ⊢ e₂ : W
-  --  ─────────────────────────────────────────────────── [let-unique]
-  --   Γ₁, Γ₂ | J ⊢ let x : V = e₁ in e₂ : W
+  --   Γ₁, ^Γ₂ | ∅ ⊢ e₁ :! ⟨S | R⟩    Γ₂, x :! S, y : R | J ⊢ e₂ : W
+  --  ──────────────────────────────────────────────────────────── [let-unique]
+  --   Γ₁, Γ₂ | J ⊢ let ⟨x | y⟩ : ⟨S | R⟩ = e₁ in e₂ : W
   --
   -- The binder is unique if every tail position of e₁ has a unique result: a unique value, a
-  -- call of a function with a unique result, `[ctx-append]` or `[ctx-copy]`.
-  | Let Path VType VExpr VExpr
+  -- call of a function with a unique result, `[ctx-append]` or `[ctx-copy]`. Both binders
+  -- are roots.
+  | Let Bind VType VExpr VExpr
 
-  --   x : ∀ā. V ∈ Σ    Γ, y :* V[B̄/ā] | J ⊢ e : W
-  --  ──────────────────────────────────────────────── [let-glob]
-  --   Γ | J ⊢ let glob y = x[B̄] in e : W
+  --   x : ∀ā. ⟨S | R⟩ ∈ Σ    Γ, y :* S[B̄/ā], y' : R | J ⊢ e : W
+  --  ──────────────────────────────────────────────────────────── [let-glob]
+  --   Γ | J ⊢ let glob ⟨y | y'⟩ = x[B̄] in e : W
   --
   -- Reads a top-level value into a persistent variable (see "Structural rules"): the top
   -- blocks of every top-level value are never counted (C generation makes them static or
-  -- persistent), so a use of y needs no reference counting. The binder is a root.
-  | LetGlob Path Name [AType] VExpr
+  -- persistent), so a use of y needs no reference counting. The binders are roots.
+  | LetGlob Bind Name [AType] VExpr
 
   --  ───────────────────────────── [unreachable]
   --   Γ | J ⊢ unreachable s? : W
@@ -934,10 +1032,7 @@ data VExpr
   --
   -- Binds field i of a product; the other fields stay available. Products are logical: their
   -- fields are in source order and may be products themselves, and code generation lays out
-  -- their leaves in memory order (`Layout.layout`).
-  -- A pair has fixed fields 0 (scan : S) and 1 (raw : R), with paths
-  -- z.scan and z.raw. Projecting z.raw needs no reference to z.scan.
-  -- A single sort needs no step into its part.
+  -- their leaves in memory order (`Layout.layout`). A pair is not a product.
   | Proj VVal Int Path VExpr
 
   --   Γ₁ ⊢ v :^ ⊕ᵢ Vᵢ    Γ₂, xᵢ :^ Vᵢ ⊢ eᵢ : W   (for each i)
@@ -998,13 +1093,13 @@ data VExpr
   --   Γ₁, Γ₂ ⊢ let fold x = v in e : W
   | Unfold Path Path VExpr
 
-  --   Γ₁ ⊢ v :^ Box V    Γ₂, x :^ V ⊢ e : W
-  --  ──────────────────────────────────────── [unbox]
-  --   Γ₁, Γ₂ ⊢ let box x = v in e : W
+  --   Γ₁ ⊢ z :^ Box ⟨S | R⟩    Γ₂, z.scan :^ S, z.raw : R ⊢ e : W
+  --  ────────────────────────────────────────────────────────── [unbox]
+  --   Γ₁, Γ₂ ⊢ let box ⟨z.scan | z.raw⟩ = z in e : W
   --
-  -- For V = ⟨S | R⟩, x.scan is a borrowed child and x.raw is a copied root.
-  -- With just one sort, x itself is that child or root. The owned unbox is `[destruct]`.
-  | Unbox Path Path VExpr
+  -- Copies the contents out of the block. Their scan part is a child of z, and their raw part,
+  -- a copy, needs no mode. The owned unbox is `[destruct]`.
+  | Unbox Path Bind VExpr
 
   --   Γ₁ ⊢ v :^ Scalar raw    Γ₂, x : raw ⊢ e : W
   --  ───────────────────────────────────────────── [unscalar]
@@ -1044,9 +1139,10 @@ data VExpr
   --  ──────────────────────────────────────────────────────────────────────────────── [case-open]
   --   Γ₁, Γ₂ ⊢ case v of { Cᵢ(x̄ᵢ) -> eᵢ; _ -> e } : W
   --
-  -- Matches on the tag of an open datatype; the default is required. For a variable v, the
-  -- binders are the fields of the product `v.C` (just `v.C` if there is one field).
-  | CaseOpen Path [(Name,[Path],VExpr)] VExpr
+  -- Matches on the tag of an open datatype; the default is required. Each field binds a
+  -- variable per part (`Bind`). For a variable v, the scan binders are the fields of the
+  -- product `v.C` (just `v.C` if there is one field), and the raw binders are roots.
+  | CaseOpen Path [(Name,[Bind],VExpr)] VExpr
 
   --   Γ | ∅ ⊢ e : A*    ā ∉ ftv(Γ)
   --  ──────────────────────────────── [gen]
@@ -1075,16 +1171,16 @@ data VExpr
   -- Dropping a context drops its `res`.
   | Drop Path VExpr
 
-  --   Γ, t.contents : V, r : ◇n[tag(t); t.contents : V] | J ⊢ e : W    t : Box V    |V| = n
-  --  ─────────────────────────────────────────────────────────────────────── [reuse]
-  --   Γ, t : Box V, t.contents : V | J ⊢ let r = reuse t in e : W
+  --   Γ, t.scan : S, r : ◇n[tag(t); ⟨t.scan | t.raw⟩ : V] | J ⊢ e : W    t : Box V    |V| = n
+  --  ──────────────────────────────────────────────────────────────────────────────── [reuse]
+  --   Γ, t : Box V, t.scan : S | J ⊢ let r = reuse t in e : W
   --
   -- Consumes t: its contents become owned, and its block a credit, full if t was unique (and
   -- empty otherwise). As for `[destruct]`, the contents must have been read. Like the binder of
   -- `[copy-credit]`, r is a new root. Its definition (`Query.reuseDef`):
   --
   --   let r = reuse t in e  ≜  let r = if-unique t then (let @ t.credit = t in ret t.credit)
-  --                                    else (dup t.contents; drop t; ret no-reuse) in e
+  --                                    else (dup t.scan; drop t; ret no-reuse) in e
   --
   -- `DropSpec` expands it (see its header); the passes after it and code generation accept it
   -- too, and code generation expands it by its definition.
@@ -1125,9 +1221,9 @@ data VExpr
   -- Tests whether a credit holds a block (`ExpandReuse`).
   | IfFull Path VExpr VExpr
 
-  --   Γ, z.contents :^ V, z.credit : ◆n[tag(z); z.contents : V] ⊢ e : W    |V| = n
-  --  ──────────────────────────────────────────────────────────────── [destruct]
-  --   Γ, z :! Box V, z.contents :^ V ⊢ let @ z.credit = z in e : W
+  --   Γ, z.scan :^ S, z.credit : ◆n[tag(z); ⟨z.scan | z.raw⟩ : V] ⊢ e : W    |V| = n
+  --  ──────────────────────────────────────────────────────────────────────── [destruct]
+  --   Γ, z :! Box V, z.scan :^ S ⊢ let @ z.credit = z in e : W
   --
   -- The paper's `[destruct]`, and the inverse of `[box-at]`: a unique box whose contents were
   -- read splits into its contents and its block, which becomes the credit `z.credit`. No
@@ -1135,7 +1231,7 @@ data VExpr
   -- the credit names the contents, which the block still holds until it is written.
   | Destruct Path VExpr
 
-  --   Γ, z :^ Box V, r : ◆n[tag(z); z.contents : V] ⊢ e : W    |V| = n
+  --   Γ, z :^ Box V, r : ◆n[tag(z); ⟨z.scan | z.raw⟩ : V] ⊢ e : W    |V| = n
   --  ─────────────────────────────────────────────────────────────────── [copy-credit]
   --   Γ, z :^ Box V ⊢ let @copy r = z in e : W
   --
@@ -1155,9 +1251,9 @@ data VExpr
   -- The block of z is not read.
   | AllocCredit Path Path VExpr
 
-  --   Γ, z.contents :^ V, z.credit : cell_|V|⟨τ⟩ | J ⊢ e : W
-  --  ──────────────────────────────────────────────────────── [lock]
-  --   Γ, z : Box V, z.contents :^ V | J ⊢ let lock z.credit = z in e : W
+  --   Γ, z.scan :^ S, z.credit : cell_|V|⟨τ⟩ | J ⊢ e : W    V = ⟨S | R⟩
+  --  ──────────────────────────────────────────────────────────────────── [lock]
+  --   Γ, z : Box V, z.scan :^ S | J ⊢ let lock z.credit = z in e : W
   --                 (z = y.fold.delay.p.injⱼ with y : τ, p ∈ {lo,hi}*)
   --
   -- Like `[destruct]`, but for an owned thunk that may be shared (the `delay` step shows that
@@ -1182,7 +1278,7 @@ data VExpr
   -- bound again in e₂. The descriptions in V̄ do not mention x̄. The type parameters ā
   -- abstract over existentials that are unpacked before the jumps (`Elab.Match`).
   --
-  | Join Name [TVar] [(Path,Mode,VType)] VExpr VExpr
+  | Join Name [TVar] [(Bind,Mode,VType)] VExpr VExpr
 
   --   ^Γ_c, x̄ᵢ :q̄ᵢ V̄ᵢ | J_rec ⊢ eᵢ : W   (for each i)
   --   Γ, Γ_c | J, J_rec ⊢ e : W    āᵢ ∉ ftv(Γ_c, W)
@@ -1269,7 +1365,7 @@ data Def
   -- C generation defines an `inline` function (`InlineAlways`) in the header, where other
   -- modules can inline it, and no other (`noinline` or unannotated `InlineAuto`). Nor do the
   -- passes that a definition opts out of (`defPasses`).
-  = DefFun{ defName :: Name, defParams :: [TVar], defArgs :: [(Path,Mode,VType)], defResMode :: Mode, defRes :: VType, defBody :: VExpr, defInline :: DefInline, defPasses :: DefPasses }
+  = DefFun{ defName :: Name, defParams :: [TVar], defArgs :: [(Bind,Mode,VType)], defResMode :: Mode, defRes :: VType, defBody :: VExpr, defInline :: DefInline, defPasses :: DefPasses }
 
   --   ∅ | ∅ ⊢ e : V
   --  ───────────────────────── [defval]

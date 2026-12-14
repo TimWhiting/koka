@@ -80,8 +80,8 @@ liftDef sigs used def
           Let x t e1 e2
             -> do e1' <- liftE e1
                   case knownFun e1' of
-                    Just h -> do e2' <- liftE =<< directCalls x h e2
-                                 return (if usedIn x (fvE e2') then Let x t e1' e2' else e2')
+                    Just h -> do e2' <- liftE =<< directCalls (bindScan x) h e2
+                                 return (if usedIn (bindScan x) (fvE e2') then Let x t e1' e2' else e2')
                     Nothing -> Let x t e1' <$> liftE e2
           LetCast v b x e
             -> do v' <- liftV v
@@ -118,12 +118,12 @@ liftDef sigs used def
     -- can be a closure
     eta ps e
       = case e of
-          Call h tys vs | vs == [Var x | (x,_,_) <- ps]
+          Call h tys vs | vs == [bindVal x t | (x,_,t) <- ps]
                         , Just (SigFun tvs qs Owned r _) <- M.lookup h sigs, all ((== Owned) . fst) qs
             -> Just (h, forallA tvs (AFun qs r), tys)
           _ -> Nothing
 
-    define :: [TVar] -> [(Path,Mode,VType)] -> VType -> VExpr -> State (Int,[Def],NameSupply) Name
+    define :: [TVar] -> [(Bind,Mode,VType)] -> VType -> VExpr -> State (Int,[Def],NameSupply) Name
     define tvs ps r e
       = state (\(n,ds,ns) -> let (g,next) = freshLam n
                              in (g, (next, DefFun g tvs ps Owned r e InlineAuto (passesOf def) : ds, ns)))
@@ -175,7 +175,7 @@ callAt (Known h tys cast) vs res
         -> let call = Call h tys (if tokU then vs else take (length ps') vs)
            in case drop (length ps') vs of
                 [k] | not tokU -> do w0 <- unToken w
-                                     Let res r call <$> castTo r w0 res (\v -> retToken (const Nothing) w0 v k)
+                                     Let (bindAt r res) r call <$> castTo r w0 (bindVal (bindAt r res) r) (\v -> Just (retToken w0 v k))
                 _ | alphaEq r w -> Just call
-                  | otherwise -> Let res r call <$> castTo r w res (Just . Ret)
+                  | otherwise -> Let (bindAt r res) r call <$> castTo r w (bindVal (bindAt r res) r) (Just . Ret)
       Just _ -> Nothing

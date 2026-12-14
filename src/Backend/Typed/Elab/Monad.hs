@@ -11,7 +11,7 @@
 module Backend.Typed.Elab.Monad( Env(..), St(..), E
                               , runE, failE, tr, env, withLocals, withTypedLocals, withFields, withTVars, withHole
                               , withResult, result
-                              , rootOf, fresh, freshName, recordSig, note, vt
+                              , rootOf, fresh, freshAt, freshName, recordSig, note, vt
                               , currentToken, setToken, takeToken, takeTokenIf, tokenIn, funBody, regionAllowed, region, branch
                               ) where
 
@@ -111,6 +111,10 @@ rootOf = root . toLidar
 
 fresh :: String -> E Path
 fresh s = rootOf <$> freshName s
+
+-- a fresh binder at type t (`bindAt`) and its value
+freshAt :: String -> VType -> E (Bind,VVal)
+freshAt s t = (\x -> (bindAt t x, valAt t x)) <$> fresh s
 
 recordSig :: Name -> Sig -> E ()
 recordSig name sig = modify (\st -> st{ stSigs = M.insertWith (\_ old -> old) name sig (stSigs st) })

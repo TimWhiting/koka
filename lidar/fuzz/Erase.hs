@@ -29,7 +29,7 @@ eraseDef def
       DefFun f tvs ps q r e inl pa -> DefFun f tvs (params ps) q (vt r) (eraseE e) inl pa
       DefVal x tvs ini t e -> DefVal x tvs ini (vt t) (eraseE e)
 
-params :: [(Path,Mode,VType)] -> [(Path,Mode,VType)]
+params :: [(Bind,Mode,VType)] -> [(Bind,Mode,VType)]
 params ps = [(x,m,vt t) | (x,m,t) <- ps]
 
 -- the values in the descriptions of a type

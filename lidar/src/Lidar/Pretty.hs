@@ -99,15 +99,16 @@ shortSteps fields = go []
     go fs ss
       = case ss of
           [] -> []
-          SContents : rest | [f] <- fs -> show f : go [] rest
-          SContents : SField _ f : rest -> show f : go [] rest
+          s : rest | isPart s, [f] <- fs -> show f : go [] rest
+          s : SField _ f : rest | isPart s -> show f : go [] rest
           _ | (_:_, rest@(SInjA _ _ : _)) <- span toAlt ss -> go [] rest
-            | (_:_, rest@(SContents : SField _ _ : _)) <- span toBox ss -> go [] rest
+            | (_:_, rest@(s : SField _ _ : _)) <- span toBox ss, isPart s -> go [] rest
           SInjA _ c@(Con n) : rest -> show c : go (M.findWithDefault [] n fields) rest
           s : rest -> show s : go [] rest
     toAlt SRest{} = True
     toAlt s = isSplitStep s || s `elem` [SDeref, SFold, SWhnf, SDelay]
     toBox s = s `elem` [SDeref, SFold]
+    isPart s = s `elem` [SScan, SRaw]
 
 -- The paths of a definition: shortened, unless another binder of the definition would print the
 -- same, shortened or with all its steps. Steps compare by tag and index, so a path prints with
@@ -129,7 +130,7 @@ defPaths fields def = pathDoc . asBound
     binders = M.fromListWith (++) [(s,[x]) | x <- M.elems bound, s <- [short x, showPath x]]
     xs = params ++ bindersE (defBody def)
     params = case def of
-               DefFun{ defArgs = ps } -> [x | (x,_,_) <- ps]
+               DefFun{ defArgs = ps } -> paramPaths ps
                DefVal{} -> []
 
 --------------------------------------------------------------------------
@@ -228,7 +229,8 @@ prettyRaw r = pretty (rawName r)
 
 prettyT :: PP ann -> Ty -> Doc ann
 prettyT pp (A a) = prettyA pp a
-prettyT pp (V t) = prettyV pp t
+prettyT pp (S t) = prettyV pp (VScan t)
+prettyT pp (R r) = prettyV pp (rawV r)
 
 prettyContents :: PP ann -> Maybe Contents -> Doc ann
 prettyContents pp = maybe emptyDoc (\(Contents k p t) -> brackets (pretty (maybe "_" show k) <> semi <+> maybe "_" (prettyVal pp) p <+> ":" <+> prettyV pp t))
@@ -243,8 +245,12 @@ tyParams :: [TVar] -> Doc ann
 tyParams [] = emptyDoc
 tyParams vs = angles (commaSep (map tv vs))
 
-params :: PP ann -> [(Path,Mode,VType)] -> Doc ann
-params pp ps = parens (commaSep [mode m <> pp x <+> colon <+> prettyV pp t | (x,m,t) <- ps])
+params :: PP ann -> [(Bind,Mode,VType)] -> Doc ann
+params pp ps = parens (commaSep [mode m <> prettyBind pp x <+> colon <+> prettyV pp t | (x,m,t) <- ps])
+
+-- the binder of a V: `⟨x | y⟩`
+prettyBind :: PP ann -> Bind -> Doc ann
+prettyBind pp (Bind x y) = prettyPair (pp x) (pp y)
 
 side :: Side -> Doc ann
 side Whnf  = "whnf"
@@ -335,8 +341,8 @@ prettyExpr :: PP ann -> VExpr -> Doc ann
 prettyExpr pp expr
   = case expr of
       Ret v -> "ret" <+> atomVal pp v
-      Let x t e1 e2 -> letIn emptyDoc (pp x <+> colon <+> prettyV pp t) (align (prettyExpr pp e1)) e2
-      LetGlob x g ts e -> letIn emptyDoc ("glob" <+> pp x) (if null ts then nm g else nm g <> tyArgs pp ts) e
+      Let x t e1 e2 -> letIn emptyDoc (prettyBind pp x <+> colon <+> prettyV pp t) (align (prettyExpr pp e1)) e2
+      LetGlob x g ts e -> letIn emptyDoc ("glob" <+> prettyBind pp x) (if null ts then nm g else nm g <> tyArgs pp ts) e
       Unreachable msg _ -> maybe "unreachable" (("unreachable" <+>) . viaShow) msg
       Call f [] vs -> nm f <> args pp vs
       Call f ts vs -> nm f <> tyArgs pp ts <> args pp vs
@@ -350,7 +356,7 @@ prettyExpr pp expr
       Deref v x e -> letIn emptyDoc ("ptr" <+> pp x) (prettyVal pp v) e
       LetCast v b x e -> letIn emptyDoc ("cast" <> tyArgs pp [b] <+> pp x) (prettyVal pp v) e
       Unfold v x e -> letIn emptyDoc ("fold" <+> pp x) (pp v) e
-      Unbox v x e -> letIn emptyDoc ("box" <+> pp x) (pp v) e
+      Unbox v x e -> letIn emptyDoc ("box" <+> prettyBind pp x) (pp v) e
       Unscalar v x e -> letIn emptyDoc ("scalar" <+> pp x) (pp v) e
       IsNull v n (x,e) -> caseOf "is-null" (prettyVal pp v) [("null", n), (pp x, e)]
       Unpack v vs x e -> letIn emptyDoc ("pack" <> brackets (commaSep (map tv vs)) <+> pp x) (prettyVal pp v) e
@@ -381,7 +387,7 @@ prettyExpr pp expr
       Gen vs e -> "gen" <+> hsep (map tv vs) <> "." <+> align (prettyExpr pp e)
       Total k e -> "total" <+> pp k <> "." <+> align (prettyExpr pp e)
       Exceptional e -> "exceptional" <+> align (prettyExpr pp e)
-      CaseOpen v alts def -> caseOf "case" (pp v) ([(nm c <> parens (commaSep (map pp xs)), e) | (c,xs,e) <- alts] ++ [("_", def)])
+      CaseOpen v alts def -> caseOf "case" (pp v) ([(nm c <> parens (commaSep (map (prettyBind pp) xs)), e) | (c,xs,e) <- alts] ++ [("_", def)])
   where
     -- `let` with a mode, followed by the body on the next line
     letIn m lhs rhs body = vsep ["let" <> m <+> lhs <+> "=" <+> rhs <+> "in", prettyExpr pp body]

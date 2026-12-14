@@ -20,10 +20,17 @@ import Lidar.Name( Name )
 import Lidar.Syntax
 
 -- the steps from the scrutinee of a `[case-open]` alternative for `c` to its binders: the
--- fields of the product `v.C` (`[proj]`), or `v.C` itself if there is one field
-openSteps :: Name -> [Path] -> [[Step]]
-openSteps c [_] = [[SOpen c]]
-openSteps c xs = [[SOpen c, projStep i x] | (i,x) <- zip [0..] xs]
+-- fields of the product `v.C` (`[proj]`), or `v.C` itself if there is one field, for the scan
+-- parts, and none (roots) for the raw parts
+openSteps :: Name -> [Bind] -> [(Path,[Step])]
+openSteps c [Bind x y] = [(x,[SOpen c]),(y,[])]
+openSteps c bs = concat [[(x,[SOpen c, projStep i x]),(y,[])] | (i,Bind x y) <- zip [0..] bs]
+
+-- the binders of a list of the paths of binders (`bindPaths`)
+toBinds :: [Path] -> [Bind]
+toBinds (x:y:rest) = Bind x y : toBinds rest
+toBinds [] = []
+toBinds [_] = error "Lidar.Traversal.toBinds: odd number of binders"
 
 -- one-level traversals
 
@@ -71,7 +78,7 @@ mapV fa fv = runIdentity . descendV (Identity . fa) (Identity . fv)
 
 -- the bodies of the lambdas in a value (but not in their bodies), with their parameters and
 -- result types
-lamsV :: Applicative f => ([(Path,Mode,VType)] -> VType -> VExpr -> f VExpr) -> VVal -> f VVal
+lamsV :: Applicative f => ([(Bind,Mode,VType)] -> VType -> VExpr -> f VExpr) -> VVal -> f VVal
 lamsV f = goV
   where
     goV = descendV goA goV
@@ -85,7 +92,7 @@ descendE fn fv fe = descendB fn fv (\bs e -> let xs = map fst bs in (,) xs <$> f
 -- `descendE` that also applies `fe` to the bodies of the lambdas in the operands, with their
 -- parameters
 descendAll :: Applicative f => ([Path] -> VExpr -> f VExpr) -> VExpr -> f VExpr
-descendAll fe = descendE pure (lamsV (\ps _ -> fe [x | (x,_,_) <- ps])) fe
+descendAll fe = descendE pure (lamsV (\ps _ -> fe (paramPaths ps))) fe
 
 -- the subexpressions of an expression, in the order of `descendE`
 subexprs :: VExpr -> [VExpr]
@@ -108,8 +115,8 @@ descendB :: Applicative f => (Path -> f Path) -> (VVal -> f VVal) -> ([(Path,[St
 descendB fn fv fb expr
   = case expr of
       Ret v                 -> Ret <$> fv v
-      Let x t e1 e2         -> (\e1' (x',e2') -> Let x' t e1' e2') <$> plain e1 <*> one x [] e2
-      LetGlob x g ts e      -> (\(x',e') -> LetGlob x' g ts e') <$> one x [] e
+      Let x t e1 e2         -> (\e1' (x',e2') -> Let x' t e1' e2') <$> plain e1 <*> bind x [] [] e2
+      LetGlob x g ts e      -> (\(x',e') -> LetGlob x' g ts e') <$> bind x [] [] e
       Unreachable _ _       -> pure expr
       Call f ts vs          -> Call f ts <$> traverse fv vs
       App f vs              -> App <$> fn f <*> traverse fv vs
@@ -122,12 +129,12 @@ descendB fn fv fb expr
       Deref v x e           -> (\v' (x',e') -> Deref v' x' e') <$> fv v <*> one x [SDeref] e
       LetCast v b x e       -> (\v' (x',e') -> LetCast v' b x' e') <$> fv v <*> one x [SCast] e
       Unfold v x e          -> (\v' (x',e') -> Unfold v' x' e') <$> fn v <*> one x [SFold] e
-      Unbox v x e           -> (\v' (x',e') -> Unbox v' x' e') <$> fn v <*> one x [SContents] e
+      Unbox v x e           -> (\v' (x',e') -> Unbox v' x' e') <$> fn v <*> bind x [SScan] [SRaw] e
       Unscalar v x e        -> (\v' (x',e') -> Unscalar v' x' e') <$> fn v <*> one x [] e
       Unpack v tvs x e      -> (\v' (x',e') -> Unpack v' tvs x' e') <$> fv v <*> one x [SPack] e
       IsNull v n (x,e)      -> (\v' n' (x',e') -> IsNull v' n' (x',e')) <$> fv v <*> plain n <*> one x [SSome] e
       CaseLit v alts def    -> CaseLit <$> fv v <*> traverse (\(l,e) -> (,) l <$> plain e) alts <*> plain def
-      CaseOpen v alts def -> CaseOpen <$> fn v <*> traverse (\(c,xs,e) -> (\(xs',e') -> (c,xs',e')) <$> fb (zip xs (openSteps c xs)) e) alts
+      CaseOpen v alts def -> CaseOpen <$> fn v <*> traverse (\(c,xs,e) -> (\(xs',e') -> (c,toBinds xs',e')) <$> fb (openSteps c xs) e) alts
                                           <*> plain def
       Gen tvs e             -> Gen tvs <$> plain e
       Drop x e              -> Drop <$> fn x <*> plain e
@@ -152,8 +159,12 @@ descendB fn fv fb expr
       Memoize c d k v       -> Memoize <$> fv c <*> pure d <*> pure k <*> fv v
   where
     plain e = snd <$> fb [] e
-    params ps e = (\(xs,e') -> ([(x',m,t) | (x',(_,m,t)) <- zip xs ps],e')) <$> fb [(x,[]) | (x,_,_) <- ps] e
+    params ps e = (\(xs,e') -> ([(x',m,t) | (x',(_,m,t)) <- zip (toBinds xs) ps],e')) <$> fb [(x,[]) | x <- paramPaths ps] e
     one x s e = (\(xs,e') -> (single xs,e')) <$> fb [(x,s)] e
+    bind (Bind x y) s r e = (\(xs,e') -> (pair xs,e')) <$> fb [(x,s),(y,r)] e
+    pair xs = case xs of
+                [x,y] -> Bind x y
+                _     -> error "Lidar.Traversal.descendB: expecting two binders"
     single xs = case xs of
                   [x] -> x
                   _   -> error "Lidar.Traversal.descendB: expecting one binder"
@@ -208,18 +219,20 @@ injAStep i (Path x ss)
 sibling :: Step -> Maybe Step
 sibling s
   = case s of
-      SContents -> Just SCredit
-      SCredit   -> Just SContents
+      SScan     -> Just SCredit
+      SCredit   -> Just SScan
       _         -> Nothing
 
 -- A child without a sibling is all of its parent (in its alternative), so a use of it is a use
 -- of the parent. A field of a product has siblings, as products have at least two fields where
--- elaboration generates them (`[proj]`).
+-- elaboration generates them (`[proj]`). The raw part of a box has the scan part and the credit
+-- as siblings, but is not tracked (R variables are unrestricted), so `sibling` leaves it out.
 canonical :: Path -> Path
 canonical (Path x ss) = Path x (reverse (dropWhile (not . hasSibling) (reverse ss)))
   where
     hasSibling s = case s of
                      SField _ _ -> True
+                     SRaw -> True
                      _ -> isJust (sibling s)
 
 -- Whether the binder at a step from a variable has the same blocks: all but the contents and
@@ -228,7 +241,8 @@ canonical (Path x ss) = Path x (reverse (dropWhile (not . hasSibling) (reverse s
 sameBlock :: Step -> Bool
 sameBlock s
   = case s of
-      SContents -> False
+      SScan -> False
+      SRaw -> False
       SCredit -> False
       SOpen _ -> False
       _ -> True
@@ -305,12 +319,12 @@ joinCaptures caps xs e
 -- The captures of a group of recursive join points: those of all bodies, which jump only
 -- within the group.
 joinRecCaptures :: [JoinDef] -> S.Set Path
-joinRecCaptures ds = S.unions [joinCaptures (const S.empty) [x | (x,_,_) <- ps] e | JoinDef _ _ ps e <- ds]
+joinRecCaptures ds = S.unions [joinCaptures (const S.empty) (paramPaths ps) e | JoinDef _ _ ps e <- ds]
 
 fvA :: AVal -> S.Set Path
 fvA val
   = case val of
-      Lam ps _ e -> fvE e `S.difference` S.fromList [x | (x,_,_) <- ps]
+      Lam ps _ e -> fvE e `S.difference` S.fromList (paramPaths ps)
       _ -> getConst (descendA (Const . S.singleton) (Const . fvA) (Const . fvV) val)
 
 fvV :: VVal -> S.Set Path
@@ -374,7 +388,7 @@ bindersE = getConst . descendE (const (Const [])) (Const . bindersV) (\xs e -> C
 bindersA :: AVal -> [Path]
 bindersA val
   = case val of
-      Lam ps _ e -> [x | (x,_,_) <- ps] ++ bindersE e
+      Lam ps _ e -> paramPaths ps ++ bindersE e
       _ -> getConst (descendA (const (Const [])) (Const . bindersA) (Const . bindersV) val)
 
 bindersV :: VVal -> [Path]
@@ -395,9 +409,9 @@ destructAOf expr
                                   (\v' es -> CaseA v' [(i,x,e) | ((i,x,_),e) <- zip alts es]
                                     (fmap (\(x,_) -> (x,last es)) def)))
       Unfold v x e          -> Just (Destructuring v [([x],e)] (\v' es -> Unfold v' x (head es)))
-      Unbox v x e           -> Just (Destructuring v [([x],e)] (\v' es -> Unbox v' x (head es)))
+      Unbox v x e           -> Just (Destructuring v [(bindPaths x,e)] (\v' es -> Unbox v' x (head es)))
       Unscalar v x e        -> Just (Destructuring v [([x],e)] (\v' es -> Unscalar v' x (head es)))
-      CaseOpen v alts def -> Just (Destructuring v ([(xs,e) | (_,xs,e) <- alts] ++ [([],def)])
+      CaseOpen v alts def -> Just (Destructuring v ([(concatMap bindPaths xs,e) | (_,xs,e) <- alts] ++ [([],def)])
                                        (\v' es -> CaseOpen v' [(c,xs,e) | ((c,xs,_),e) <- zip alts es] (last es)))
       Proj{} -> Nothing
       CaseV{} -> Nothing

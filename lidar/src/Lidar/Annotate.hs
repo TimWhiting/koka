@@ -32,7 +32,7 @@ import Lidar.Syntax
 import Lidar.Types( pattern Nullable, pairType, inst, forallA, orNull, withToken, atAny, traverseReuseContents )
 import Lidar.Traversal( Destructuring(..), descendV, destructAOf, destructVOf )
 import Lidar.Env( Env(..), envOf, funSig, dataBody, lazySides )
-import Lidar.Query( Gamma, litType, bindAll, globType, altTypes, lamGamma, destructGamma, copyCreditGamma, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma )
+import Lidar.Query( Gamma, litType, bindAll, bindParams, sortedTy, globType, altTypes, lamGamma, destructGamma, copyCreditGamma, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma )
 import Lidar.Pretty( ppr )
 
 -- the environment, the types of the variables, and the type parameters and parameter types of
@@ -53,7 +53,7 @@ annDef :: Env -> Def -> An Def
 annDef env def
   = case def of
       DefFun f tvs ps q r e inl pa -> do ps' <- annParams c0 ps
-                                         e' <- annE (bindVars [(x,V t) | (x,_,t) <- ps'] c0) e r
+                                         e' <- annE (bindParamVars ps' c0) e r
                                          return (DefFun f tvs ps' q r e' inl pa)
       DefVal x tvs ini t e -> DefVal x tvs ini t <$> annE c0 e t
   where
@@ -62,10 +62,13 @@ annDef env def
 bindVars :: [(Path,Ty)] -> Ctx -> Ctx
 bindVars bs c = c{ ctxGamma = bindAll bs (ctxGamma c) }
 
+bindParamVars :: [(Bind,Mode,VType)] -> Ctx -> Ctx
+bindParamVars ps c = c{ ctxGamma = bindParams ps (ctxGamma c) }
+
 unknown :: String -> a -> An a
 unknown msg x = tell [msg] >> return x
 
-annParams :: Ctx -> [(Path,Mode,VType)] -> An [(Path,Mode,VType)]
+annParams :: Ctx -> [(Bind,Mode,VType)] -> An [(Bind,Mode,VType)]
 annParams c = mapM (\(x,m,t) -> (,,) x m <$> annTy c t)
 
 -- the values in the descriptions of the credits in a type
@@ -87,20 +90,20 @@ annE c expr w
   = dsBuild ds (dsScrut ds) <$> annAlts c expr (M.lookup (dsScrut ds) gamma) (dsAlts ds) w
   | Just ds <- destructVOf expr
   = case synthV c (dsScrut ds) of
-      Just (t,mv) -> dsBuild ds <$> mv <*> annAlts c expr (Just (V t)) (dsAlts ds) w
+      Just (t,mv) -> dsBuild ds <$> mv <*> annAlts c expr (either (const Nothing) Just (sortedTy t)) (dsAlts ds) w
       Nothing -> dsBuild ds (dsScrut ds) <$> annAlts c expr Nothing (dsAlts ds) w
   | otherwise
   = case expr of
       Ret v -> Ret <$> checkV c v w
       Let x t e1 e2 -> do t' <- annTy c t
                           e1' <- annE c e1 t'
-                          Let x t' e1' <$> annE (bindVars [(x,V t')] c) e2 w
-      LetGlob x g ts e -> LetGlob x g ts <$> within ((\t -> M.insert x (V t) gamma) <$> globType env g ts) e
+                          Let x t' e1' <$> annE (bindVars (bindTys x t') c) e2 w
+      LetGlob x g ts e -> LetGlob x g ts <$> within ((\t -> bindAll (bindTys x t) gamma) <$> globType env g ts) e
       Unreachable msg _ -> return (Unreachable msg w)
       CastEv u t e -> do u' <- annTy c u
                          t' <- annTy c t
                          CastEv u' t' <$> annE c e u'
-      Total k e -> Total k <$> annE (bindVars [(k,V (VScan SWorld))] c) e (withToken w)
+      Total k e -> Total k <$> annE (bindVars [(k,S SWorld)] c) e (withToken w)
       Exceptional e -> Exceptional <$> annE c e w
       Call f ts vs -> case funSig env f ts of
                         Right (ps,_) | length ps == length vs -> Call f ts <$> zipWithM (checkV c) vs ps
@@ -121,7 +124,7 @@ annE c expr w
       Dup n x e -> Dup n x <$> annE c e w
       IfUnique x e1 e2 -> IfUnique x <$> annE c{ ctxGamma = uniqueGamma gamma x } e1 w <*> annE c e2 w
       IfFull r e1 e2 -> let full = case M.lookup r gamma of
-                                     Just (V (VScan (SReuse _ n p))) -> bindVars [(r,V (VScan (SReuse Full n p)))] c
+                                     Just (S (SReuse _ n p)) -> bindVars [(r,S (SReuse Full n p))] c
                                      _ -> c
                         in IfFull r <$> annE full e1 w <*> annE c e2 w
       Destruct z e -> Destruct z <$> within (destructGamma gamma z) e
@@ -130,13 +133,13 @@ annE c expr w
       AllocCredit z r e -> AllocCredit z r <$> within (allocCreditGamma gamma z r) e
       Lock z e -> Lock z <$> within (lockGamma gamma z) e
       Join j tvs ps e1 e2 -> do ps' <- annParams c ps
-                                e1' <- annE (bindVars [(x,V t) | (x,_,t) <- ps'] c) e1 w
+                                e1' <- annE (bindParamVars ps' c) e1 w
                                 Join j tvs ps' e1' <$> annE c{ ctxJoins = M.insert j (tvs,[t | (_,_,t) <- ps']) (ctxJoins c) } e2 w
       JoinRec t ds e -> do t' <- annTy c t
                            pss <- mapM (annParams c . joinParams) ds
                            let points = M.fromList [(j,(tvs,[t1 | (_,_,t1) <- ps])) | (JoinDef j tvs _ _,ps) <- zip ds pss]
                                c' = c{ ctxJoins = M.union points (ctxJoins c) }
-                           ds' <- sequence [JoinDef j tvs ps <$> annE (bindVars [(x,V t1) | (x,_,t1) <- ps] c') e1 t'
+                           ds' <- sequence [JoinDef j tvs ps <$> annE (bindParamVars ps c') e1 t'
                                            | (JoinDef j tvs _ e1,ps) <- zip ds pss]
                            JoinRec t' ds' <$> annE c' e w
       Plug k v -> case synthV c k of
@@ -189,7 +192,7 @@ checkV c val t
       (Tuple vs, _) | Just fs <- viewProd t, length vs == length fs -> Tuple <$> zipWithM (checkV c) vs (map snd fs)
       (Ptr _ a, VScan (SPtr b)) -> Ptr b <$> checkA c a b
       (Pack _ ts v, _) | Just (bs,b) <- viewExists t, length ts == length bs -> Pack t ts <$> checkV c v (inst bs ts b)
-      (Context _ k, VScan (SContext _ a b)) -> Context b <$> checkV (bindVars [(nameHole,V (VScan (SPtr b)))] c) k (VScan (SPtr a))
+      (Context _ k, VScan (SContext _ a b)) -> Context b <$> checkV (bindVars [(nameHole,S (SPtr b))] c) k (VScan (SPtr a))
       (Some v, Nullable s) -> Some <$> checkV c v s
       (Null _, Nullable s) -> return (Null s)
       (NoReuse n p, _) -> NoReuse n <$> traverse (annContents c) p
@@ -202,14 +205,10 @@ checkV c val t
 synthV :: Ctx -> VVal -> Maybe (VType, An VVal)
 synthV c val
   = case val of
-      Var x -> case M.lookup x (ctxGamma c) of
-                 Just (V t) -> done t
-                 _ -> Nothing
+      Var x -> M.lookup x (ctxGamma c) >>= varType >>= done
       UnitV -> done unitV
       Lit l -> done (litType l)
-      Hole -> case M.lookup nameHole (ctxGamma c) of
-                Just (V t) -> done t
-                _ -> Nothing
+      Hole -> M.lookup nameHole (ctxGamma c) >>= varType >>= done
       NoReuse n p -> Just (VScan (SReuse MaybeEmpty n p), NoReuse n <$> traverse (annContents c) p)
       Pair s r -> do (a,ms) <- synthV c s
                      (b,mr) <- synthV c r

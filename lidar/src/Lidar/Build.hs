@@ -6,14 +6,13 @@
 -- found in the LICENSE file at the root of this distribution.
 -----------------------------------------------------------------------------
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
-{-# LANGUAGE PatternSynonyms #-}
 
 -- Builders for typed IR expressions and values.
 module Lidar.Build where
 
 import Lidar.Syntax
 import Lidar.Traversal( child )
-import Lidar.Types( Sort(..), pattern Nullable, alphaEq, partFields, prodFields, prodV, rawPart, scanPart, sortOf )
+import Lidar.Types( Sort(..), Types(alphaEq), partFields, prodFields, prodV, rawPart, scanPart, sortOf, withToken )
 
 -- A continuation that wraps an expression.
 type K = VExpr -> VExpr
@@ -23,46 +22,26 @@ compose = foldr (.) id
 
 -- Introduce and eliminate the result type Types.withToken. The token is
 -- the last scan field, or the entire scan part for a raw-only result.
-retToken :: Monad m => (String -> m Path) -> VType -> VVal -> VVal -> m VExpr
-retToken fresh t v k
-  = case t of
-      VRaw _ -> return (Ret (Pair k v))
-      VPair{} -> do (p,s,r) <- pairParts fresh t v
-                    return (p (Ret (Pair (Tuple [s,k]) r)))
-      _ -> return (Ret (Tuple [v,k]))
+retToken :: VType -> VVal -> VVal -> VExpr
+retToken t v k
+  = let (s,r) = valParts t v
+    in Ret (case t of
+              VRaw _ -> Pair k r
+              VPair{} -> Pair (Tuple [s,k]) r
+              _ -> Tuple [s,k])
 
--- Evaluate a pair once, even if its parts need separate projections. A type with one part
--- has the unit as its other part.
-pairParts :: Monad m => (String -> m Path) -> VType -> VVal -> m (K,VVal,VVal)
-pairParts _ _ (Pair s r) = return (id,s,r)
-pairParts _ (VScan _) v = return (id,v,UnitV)
-pairParts _ (VRaw _) v = return (id,UnitV,v)
-pairParts fresh t v
-  = do (p,x) <- case v of
-                  Var z -> return (id,z)
-                  _ -> do z <- fresh "pair"
-                          return (Let z t (Ret v),z)
-       let s = child x (SField 0 scanField)
-           r = child x (SField 1 rawField)
-       return (p . Proj (Var x) 0 s . Proj (Var x) 1 r, Var s, Var r)
-
--- Given x : t ⊗ World, bind y : t and k : World.
-bindToken :: VType -> Path -> Path -> Path -> K
-bindToken t x y k
+-- Bind the result of `e : t ⊗ World` as y : t (`bindAt t y`) and k : World, with r for its
+-- scan part where that is a product.
+bindToken :: VType -> Path -> Path -> Path -> VExpr -> K
+bindToken t r y k e
   = case t of
-      VRaw _ -> Proj (Var x) 1 y . Proj (Var x) 0 k
-      VPair{} -> let a = child x (SField 0 scanField)
-                     b = child x (SField 1 rawField)
-                     s = child a (SField 0 (posField 0))
-                 in Proj (Var x) 0 a . Proj (Var x) 1 b . Proj (Var a) 0 s . Proj (Var a) 1 k
-                    . Let y t (Ret (Pair (Var s) (Var b)))
-      _ -> Proj (Var x) 0 y . Proj (Var x) 1 k
+      VRaw _ -> Let (Bind k y) (withToken t) e
+      _ -> let Bind ys yr = bindAt t y
+           in Let (Bind r yr) (withToken t) e . Proj (Var r) 0 ys . Proj (Var r) 1 k
 
 -- `some v : V?` for `v : V`: `[some]` of the scan part (see "Nullable values" in `Syntax`)
-someValue :: Monad m => (String -> m Path) -> VType -> VVal -> m (K,VVal)
-someValue fresh t v
-  = do (p,s,r) <- pairParts fresh t v
-       return (p, someParts t s r)
+someValue :: VType -> VVal -> VVal
+someValue t v = let (s,r) = valParts t v in someParts t s r
 
 -- the `some` of a value of type `t` with the parts `s` and `r`
 someParts :: VType -> VVal -> VVal -> VVal
@@ -89,36 +68,38 @@ rawDummy r
       RSum ts@((_,x):_) -> Inj 0 (VRaw (RSum ts)) (rawDummy x)
       RSum [] -> UnitV
 
--- `z : U` at a type `W` that differs from U only in the types of pointers, which are cast by an
+-- `v : U` at a type `W` that differs from U only in the types of pointers, which are cast by an
 -- unchecked `[let-cast]`, and in `?`s that it adds (`[some]`) or keeps (`[is-null]`, which maps
--- the value), given to `k` (once in each branch of an `[is-null]`). Products are cast field by
--- field. `Nothing` if `W` removes a `?` or differs otherwise.
-castTo :: VType -> VType -> Path -> (VVal -> Maybe VExpr) -> Maybe VExpr
-castTo u w z k
-  | alphaEq u w = k (Var z)
+-- the value), given to `k` (once in each branch of an `[is-null]`). Only the scan part can
+-- differ, and products are cast field by field. `Nothing` if `W` removes a `?` or differs
+-- otherwise, or if a part to cast is not a variable.
+castTo :: VType -> VType -> VVal -> (VVal -> Maybe VExpr) -> Maybe VExpr
+castTo u w v k
+  | alphaEq u w = k v
+  | alphaEq (R (rawPart u)) (R (rawPart w))
+  = let (s,r) = valParts u v
+    in castScan (scanPart u) (scanPart w) s (\s' -> k (pairVal w s' r))
+  | otherwise = Nothing
+
+castScan :: SType -> SType -> VVal -> (VVal -> Maybe VExpr) -> Maybe VExpr
+castScan u w v k
+  | alphaEq (S u) (S w) = k v
   | otherwise
-  = case (u,w) of
-      (VScan (SPtr _), VScan (SPtr b)) -> let zc = child z SCast in LetCast (Var z) b zc <$> k (Var zc)
-      (VScan (SOrNull s), VScan (SOrNull t)) -> let zs = child z SSome
-                                                in IsNull (Var z) <$> k (Null (VScan t)) <*> ((,) zs <$> castTo (VScan s) (VScan t) zs (k . Some))
-      (_, Nullable t) | not (isNullable u) -> castTo u t z (\v -> k =<< some t v)
-      _ | Just fs <- viewProd u, Just gs <- viewProd w, length fs == length gs
+  = case (u,w,v) of
+      (SPtr _, SPtr b, Var z) -> let zc = child z SCast in LetCast v b zc <$> k (Var zc)
+      (SOrNull s, SOrNull t, Var z) -> let zs = child z SSome
+                                       in IsNull v <$> k (Null (VScan t)) <*> ((,) zs <$> castScan s t (Var zs) (k . Some))
+      (_, SOrNull t, _) | not (isNullable u) -> castScan u t v (k . Some)
+      (SProd fs, SProd gs, Var z) | length fs == length gs, not (null fs)
         -> let xs = [child z (SField i f) | (i,(f,_)) <- zip [0..] fs]
-               go acc [] = case (w,reverse acc) of
-                             (VPair{},[s,r]) -> k (Pair s r)
-                             (_,vs) -> k (Tuple vs)
-               go acc ((x,s,t):rest) = castTo s t x (\v -> go (v:acc) rest)
-           in compose [Proj (Var z) i x | (i,x) <- zip [0..] xs] <$> go [] (zip3 xs (map snd fs) (map snd gs))
+               go acc [] = k (Tuple (reverse acc))
+               go acc ((x,s,t):rest) = castScan s t (Var x) (\y -> go (y:acc) rest)
+           in compose [Proj v i x | (i,x) <- zip [0..] xs] <$> go [] (zip3 xs (map snd fs) (map snd gs))
       _ -> Nothing
   where
     isNullable t = case t of
-                     Nullable _ -> True
+                     SOrNull _ -> True
                      _ -> False
-    some t v = case (t,v) of
-                 (VPair{}, Pair s r) -> Just (someParts t s r)
-                 (VPair{}, _) -> Nothing
-                 (VRaw _, _) -> Just (someParts t UnitV v)
-                 _ -> Just (someParts t v UnitV)
 
 -- the product of values (`Types.prodV`)
 prodVal :: [VVal] -> VVal
@@ -150,25 +131,20 @@ sumParts alts s r = [(VScan (SSum [(c,scanPart x) | (c,x,_) <- alts]), s) | scan
     scan = fields [x | (_,x,_) <- alts]
 
 -- The value of the product `Types.prodFields fs` of fields with the values vs. Fields of
--- different sorts are split into a pair, and the parts of a mixed field are projected.
-packFields :: Monad m => (String -> m Path) -> [(Field,VType)] -> [VVal] -> m (K,VVal)
-packFields fresh fs vs
+-- different sorts are split into a pair, and so are the parts of a mixed field.
+packFields :: [(Field,VType)] -> [VVal] -> VVal
+packFields fs vs
   | VPair{} <- prodFields fs, length fs > 1
-  = do (ks,ss,rs) <- unzip3 <$> sequence (zipWith part ts vs)
-       let side s ws = prodVal (map fst (partFields s (zip ws ts)))
-       return (compose ks, Pair (side Scan ss) (side Raw rs))
-  | otherwise = return (id,prodVal vs)
+  = let (ss,rs) = unzip (zipWith valParts ts vs)
+        side s ws = prodVal (map fst (partFields s (zip ws ts)))
+    in Pair (side Scan ss) (side Raw rs)
+  | otherwise = prodVal vs
   where
     ts = map snd fs
-    part t v = case sortOf t of
-                 Mixed -> pairParts fresh t v
-                 Raw -> return (id,UnitV,v)
-                 _ -> return (id,v,UnitV)
 
 -- Undo prodVal, projecting only when the product is not already a tuple.
 fieldsOf :: Monad m => (String -> m Path) -> [Field] -> VVal -> m (K,[VVal])
 fieldsOf _ [_] v = return (id,[v])
-fieldsOf _ [_,_] (Pair s r) = return (id,[s,r])
 fieldsOf _ _ (Tuple vs) = return (id,vs)
 fieldsOf fresh fs v
   = do let field (i,f) = case v of

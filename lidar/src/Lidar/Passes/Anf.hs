@@ -55,7 +55,7 @@ anfE expr
          Let x t e1 e2 -> bind x t e1 e2
          _ -> return expr'
 
-bind :: Path -> VType -> VExpr -> VExpr -> P VExpr
+bind :: Bind -> VType -> VExpr -> VExpr -> P VExpr
 bind x t (Let y s e1 e2) body = Let y s e1 <$> bind x t e2 body
 bind x t (LetGlob y h ts e) body = LetGlob y h ts <$> bind x t e body
 bind x t e body
@@ -74,8 +74,8 @@ toJumps j t expr
     jump v = Jump j [] [v]
     tailJump e = case e of
                    Ret v -> return (jump v)
-                   _ -> do y <- root <$> fresh "res"
-                           return (Let y t e (jump (Var y)))
+                   _ -> do y <- bindAt t . root <$> fresh "res"
+                           return (Let y t e (jump (bindVal y t)))
 
 -- One layer of the tail positions of an expression, or `Nothing` if it is a tail itself. A
 -- jump has none, and a lambda, `gen` and a recursive join point are tails.

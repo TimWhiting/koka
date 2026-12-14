@@ -59,7 +59,7 @@ mutants p
 
 -- the variables that a definition binds
 definedVars :: Def -> [Path]
-definedVars d = [x | DefFun{ defArgs = ps } <- [d], (x,_,_) <- ps] ++ bindersE (defBody d)
+definedVars d = [x | DefFun{ defArgs = ps } <- [d], x <- paramPaths ps] ++ bindersE (defBody d)
 
 flipMode :: Mode -> [Mode]
 flipMode m = case m of

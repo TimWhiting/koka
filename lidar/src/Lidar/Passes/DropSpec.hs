@@ -23,7 +23,7 @@
     let r = reuse t in drop f̄; e
       ~>  join j(r) = e
           if-unique t then (let @ r' = t in drop f̄; jump j(r'))
-          else (dup <fields of t.contents not in f̄>; drop t; jump j(no-reuse n))
+          else (dup <fields of t.scan not in f̄>; drop t; jump j(no-reuse n))
 
   Where `free r` comes before or after the drops, the unique branch frees the block instead and
   the join point takes no credit. This plain case saves a dup and a decrement per field passed
@@ -37,6 +37,7 @@ module Lidar.Passes.DropSpec( dropSpecProgram ) where
 
 import qualified Data.Map as M
 import Lidar.Syntax
+import Lidar.Types( scanPart )
 import Lidar.Build( compose )
 import Lidar.Traversal( child, fieldsAt, scrutVar, stepsFrom, subexprs, within )
 import Lidar.Passes.Common( trivialTy, defGamma, typedChildren, NameSupply, freshFor, freshNameFrom, perBody, projectAll, scopeOf )
@@ -72,7 +73,7 @@ dups = count (\e -> case e of { Dup{} -> True; _ -> False })
 count :: (VExpr -> Bool) -> VExpr -> Int
 count p e = fromEnum (p e) + sum (map (count p) (subexprs e))
 
--- `let r = reuse t in e`. The drops of fields of `t.contents` at the start of `e` move into its
+-- `let r = reuse t in e`. The drops of fields of `t.scan` at the start of `e` move into its
 -- unique branch, whose shared branch duplicates the other fields instead (the projections,
 -- dereferences, casts and unfoldings of fields among them move before it). A plain drop (`free r`
 -- before or after the drops) is not specialized if the drops are more than `dropsPerPassed`
@@ -80,8 +81,8 @@ count p e = fromEnum (p e) + sum (map (count p) (subexprs e))
 reuseBox :: Path -> Path -> VExpr -> D VExpr
 reuseBox t r = reads False []
   where
-    p = child t SContents
-    -- the field of `t.contents` that a drop of `y` drops: `y`, or the pointer that `y` aliases
+    p = child t SScan
+    -- the field of `t.scan` that a drop of `y` drops: `y`, or the pointer that `y` aliases
     -- (by dereferences, casts and unfoldings)
     fieldOf y | not (y `within` p) = Nothing
               | otherwise = case span isField (stepsFrom p y) of
@@ -101,14 +102,14 @@ reuseBox t r = reads False []
           Unfold x _ _ | Just _ <- fieldOf x -> typedChildren (reads plain ds) expr
           Drop y e | Just f <- fieldOf y -> reads plain (ds ++ [(Drop y,f)]) e
           -- a dropped sum
-          Let u (VScan (SProd [])) e1 e | Just f <- scrutVar e1 >>= fieldOf -> bind [(u,V unitV)] (reads plain (ds ++ [(Let u unitV e1,f)]) e)
+          Let u (VScan (SProd [])) e1 e | Just f <- scrutVar e1 >>= fieldOf -> bind (bindTys u unitV) (reads plain (ds ++ [(Let u unitV e1,f)]) e)
           _ -> expand plain ds expr
     expand plain ds e
       = do (env,g) <- ask
            s <- liftE (inferAVar g t >>= boxContents)
            t'@(VScan (SReuse _ n desc)) <- liftE (reuseCredit g t)
            g' <- liftE (reuseBoxGamma g t r)
-           let passed = dupExcept env g (map snd ds) p s
+           let passed = dupExcept env g (map snd ds) p (VScan (scanPart s))
                dropped = compose (map fst ds)
            body <- withGamma (if plain then M.delete r g' else g') (dsE e)
            if null ds && not plain then liftE (reuseDef g t r body)
@@ -116,13 +117,13 @@ reuseBox t r = reads False []
            else do j <- state (freshNameFrom "dsj")
                    let (ps,give,giveNone)
                          | plain = ([],Free (child t SCredit) (Jump j [] []),Jump j [] [])
-                         | otherwise = ([(r,Owned,t')],Jump j [] [Var (child t SCredit)],Jump j [] [NoReuse n desc])
+                         | otherwise = ([(scanBind r,Owned,t')],Jump j [] [Var (child t SCredit)],Jump j [] [NoReuse n desc])
                    return (Join j [] ps body (IfUnique t (Destruct t (dropped give)) (passed (Drop t giveNone))))
 
 -- Duplicate `v : t` except for its fields `xs`, which the unique branch drops.
 dupExcept :: Env -> Gamma -> [Path] -> Path -> VType -> VExpr -> VExpr
 dupExcept env g xs v t e
-  | trivialTy env (V t) || any (v `within`) xs = e
+  | trivialTy env (S (scanPart t)) || any (v `within`) xs = e
   | not (any (`within` v) xs) = Dup 1 v e
   | otherwise = projectAll (scopeOf (M.keys g)) v fields (foldr (\(y,_,s) -> dupExcept env g xs y s) e fields)
   where

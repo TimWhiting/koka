@@ -50,9 +50,9 @@ lazyFuns nt tdefs
 whnfTests :: VExpr -> E VExpr
 whnfTests expr
   = case expr of
-      Let b _ e body
+      Let b t e body
         | Just (x,pre) <- whnfTest e
-        , Just (joins,b',alts) <- joinsTo body, b == b'
+        , Just (joins,b',alts) <- joinsTo body, bindVar b t == Just b'
         , [e0,e1] <- [e' | (_,_,e') <- sortOn (\(i,_,_) -> i) alts]
         -> do d <- fresh "d"
               r <- fresh "r"
@@ -62,7 +62,7 @@ whnfTests expr
                         <$> whnfTests e1 <*> whnfTests e0
               joins' <- mapM (\(j,tvs,ps,e2) -> Join j tvs ps <$> whnfTests e2) joins
               let expr' = pre (foldr ($) test joins')
-              if S.member b (fvE expr') then descend else return expr'
+              if any (`S.member` fvE expr') (bindPaths b) then descend else return expr'
       _ -> descend
   where
     descend = descendAll (\_ -> whnfTests) expr

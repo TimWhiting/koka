@@ -85,9 +85,9 @@ credited expr = M.union here (getConst (descendAll (\_ e -> Const (credited e)) 
     here = case expr of
              Join _ _ ps _ _ -> credits ps
              JoinRec _ ds _ -> M.unions (map (credits . joinParams) ds)
-             Let x (VScan (SReuse _ _ p)) _ _ -> M.singleton x p
+             Let x (VScan (SReuse _ _ p)) _ _ -> M.singleton (bindScan x) p
              _ -> M.empty
-    credits ps = M.fromList [(x,p) | (x,_,VScan (SReuse _ _ p)) <- ps]
+    credits ps = M.fromList [(bindScan x,p) | (x,_,VScan (SReuse _ _ p)) <- ps]
 
 -- Variables used implicitly by jumps to each join in scope.
 type Captures = M.Map Name (S.Set Path)
@@ -102,13 +102,14 @@ jaE decl joins outer borrowed scope expr
       JoinRec t ds e0
         -> let caps = joinRecCaptures ds
                group = M.fromList [(joinName d,caps) | d <- ds]
-               ds1 = [d{ joinBody = jaE decl group outer (borrowedOf (joinParams d)) (scopeOf [x | (x,_,_) <- joinParams d]) (joinBody d) } | d <- ds]
+               ds1 = [d{ joinBody = jaE decl group outer (borrowedOf (joinParams d)) (scopeOf (paramPaths (joinParams d))) (joinBody d) } | d <- ds]
                e0' = jaE decl (M.union group joins) outer borrowed scope e0
                bound = S.fromList (concatMap bindersE (e0' : map joinBody ds1))
                args j es = transpose (concatMap (jumpArgs j) es) ++ repeat []
-               invariant tvs (x,Borrowed,t1) vs@(Var y : _) ws
-                 | all (== Var y) vs, all (== Var x) ws, inScope y scope, not (readIn scope y), S.notMember y bound, not (fieldsOutside y), capturable y
-                 , all (`notElem` tvs) (ftv t1) = Just y
+               invariant tvs (x,Borrowed,t1) vs@(v : _) ws
+                 | all (== v) vs, all (== bindVal x t1) ws, Just ys <- varsOf v
+                 , all (\y -> inScope y scope && not (readIn scope y) && S.notMember y bound && not (fieldsOutside y) && capturable y) ys
+                 , all (`notElem` tvs) (ftv t1) = Just v
                invariant _ _ _ _ = Nothing
                yss = [once $ zipWith3 (invariant tvs) ps (args j (e0' : [joinBody d' | d' <- ds1, joinName d' /= j])) (args j [body])
                      | JoinDef j tvs ps body <- ds1]
@@ -116,8 +117,8 @@ jaE decl joins outer borrowed scope expr
                ds2 = [JoinDef j tvs ps' (uncaptured body) | (JoinDef j tvs ps e1,ys) <- zip ds1 yss, let (ps',body) = capture scope ps ys e1]
            in JoinRec t ds2 (uncaptured e0')
       Join j tvs ps e1 e0
-        -> let e1' = jaE decl joins outer (S.union (borrowedOf ps) borrowed) (bindScope [x | (x,_,_) <- ps] scope) e1
-               caps = joinCaptures (\k -> M.findWithDefault S.empty k joins) [x | (x,_,_) <- ps] e1'
+        -> let e1' = jaE decl joins outer (S.union (borrowedOf ps) borrowed) (bindScope (paramPaths ps) scope) e1
+               caps = joinCaptures (\k -> M.findWithDefault S.empty k joins) (paramPaths ps) e1'
                e0' = jaE decl (M.insert j caps joins) outer borrowed scope e0
                args0 = transpose (jumpArgs j e0') ++ repeat []
                -- the reads of fields that every jump passes to an owned parameter
@@ -129,8 +130,10 @@ jaE decl joins outer borrowed scope expr
                bound = S.fromList (bindersE e1' ++ bindersE e2')
                args = transpose (jumpArgs j e2') ++ repeat []
                -- for each parameter, the variable that every jump passes to it
-               invariant (_,Owned,_) vs@(Var y : _) | all (== Var y) vs, inScope y scope', not (readIn scope' y), S.notMember y bound
-                                                     , not (belowAny caps y), not (belowAny borrowed y), not (fieldsOutside y), capturable y = Just y
+               invariant (_,Owned,_) vs@(v : _)
+                 | all (== v) vs, Just ys <- varsOf v
+                 , all (\y -> inScope y scope' && not (readIn scope' y) && S.notMember y bound && not (belowAny caps y)
+                               && not (belowAny borrowed y) && not (fieldsOutside y) && capturable y) ys = Just v
                invariant _ _ = Nothing
                ys = once (zipWith invariant ps args)
                -- the description of every credit that the jumps pass to a credit without one
@@ -154,33 +157,41 @@ jaE decl joins outer borrowed scope expr
   where
     -- only the captures are in scope in the body of a lambda (`[lam]`): substitution must not
     -- reuse the outer fields of a captured variable that the body destructures itself
-    lamScope ps e = bindScope [x | (x,_,_) <- ps] (restrictScope (fvE e) scope)
+    lamScope ps e = bindScope (paramPaths ps) (restrictScope (fvE e) scope)
     capturable y = not (belowAny (dPersistent decl) y)
     -- the descendants of a path follow it in the order of paths
     fieldsOutside y = maybe False (`within` y) (S.lookupGT y outer)
     -- a descendant of `y` is in scope: the body would bind it again when it reads the parameter
     readIn sc y = maybe False (`within` y) (S.lookupGT y (scopePaths sc))
 
--- the join body captures the variable `y` instead of each parameter with `Just y`, which
--- the parameters no longer contain
-capture :: Scope -> [(Path,Mode,VType)] -> [Maybe Path] -> VExpr -> ([(Path,Mode,VType)],VExpr)
+-- the variables of a value that a parameter can capture: a variable, or a pair of them
+varsOf :: VVal -> Maybe [Path]
+varsOf v
+  = case v of
+      Var y -> Just [y]
+      Pair (Var y) (Var y') -> Just [y,y']
+      _ -> Nothing
+
+-- the join body captures the value `v` (variables) instead of each parameter with `Just v`,
+-- which the parameters no longer contain
+capture :: Scope -> [(Bind,Mode,VType)] -> [Maybe VVal] -> VExpr -> ([(Bind,Mode,VType)],VExpr)
 capture scope ps ys body
-  = (ps', substEIn (bindScope [x | (x,_,_) <- ps'] scope) (valueAt sub) body)
+  = (ps', substEIn (bindScope (paramPaths ps') scope) (valueAt sub) body)
   where
     ps' = kept ys ps
-    sub = M.fromList [(x,Var y) | ((x,_,_),Just y) <- zip ps ys]
+    sub = M.fromList (concat [bindParts x t v | ((x,_,t),Just v) <- zip ps ys])
 
--- capture a variable for its first parameter only: the parameters hold separate references,
+-- capture variables for their first parameter only: the parameters hold separate references,
 -- and the paths that the body binds of them would be bound twice
-once :: [Maybe Path] -> [Maybe Path]
+once :: [Maybe VVal] -> [Maybe VVal]
 once = go S.empty
   where
-    go seen (Just y : ys) | S.notMember y seen = Just y : go (S.insert y seen) ys
-    go seen (_ : ys) = Nothing : go seen ys
+    go seen (Just v : vs) | Just ys <- varsOf v, all (`S.notMember` seen) ys = Just v : go (foldr S.insert seen ys) vs
+    go seen (_ : vs) = Nothing : go seen vs
     go _ [] = []
 
 -- the arguments of the parameters that are not captured
-kept :: [Maybe Path] -> [a] -> [a]
+kept :: [Maybe VVal] -> [a] -> [a]
 kept ys vs = [v | (v,Nothing) <- zip vs ys]
 
 -- the variable and field of each borrowed `[proj]` that binds `y`

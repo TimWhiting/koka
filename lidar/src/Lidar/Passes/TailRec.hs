@@ -58,9 +58,9 @@ import Control.Monad.State( evalState, state )
 import Data.Maybe( fromMaybe, maybeToList )
 import Lidar.Name( Name, makeHiddenName )
 import Lidar.Syntax
-import Lidar.Types( Types(..), Sort(..), atAny, holdsToken, inst, prodV, sortOf )
-import Lidar.Build( K, compose, mixedSum, mixedInj, prodVal )
-import Lidar.Traversal( child, descendE, fieldsAt, jumps )
+import Lidar.Types( Types(..), Sort(..), atAny, holdsToken, inst, prodV, rawPart, scanPart, sortOf )
+import Lidar.Build( compose, mixedSum, mixedInj, prodVal )
+import Lidar.Traversal( child, descendE, fieldsAt, jumps, toBinds )
 import Lidar.Passes.Common( NameSupply(..), freshFor, substJump, substTypesE, substTypesV, freshNameFrom, freshPathFrom, mentionedT, renameE, cloneE )
 
 -- the worker of a group of functions, named after its first one
@@ -91,10 +91,10 @@ tailRecDef def
       DefFun{ defName = f, defParams = tvs, defArgs = args, defRes = res, defBody = body }
         | all (\(_,_,t) -> null (mentionedT t)) args     -- the parameters are renamed
         , body0 <- tailJumps (M.singleton f (tvs,cands,j)) body, body0 /= body
-        -> let (ys,_) = foldr (\_ (ps,s) -> let (p,s') = freshPathFrom "arg" s in (p:ps,s')) ([],supply') args
+        -> let (ys,_) = foldr (\(_,_,t) (ps,s) -> let (p,s') = freshPathFrom "arg" s in (bindAt t p:ps,s')) ([],supply') args
                (bs,bodies) = restrict j cands [body0]
            in def{ defArgs = [(y,m,t) | (y,(_,m,t)) <- zip ys args]
-                 , defBody = JoinRec res [JoinDef j bs args e | e <- bodies] (Jump j (map AVar bs) (map Var ys)) }
+                 , defBody = JoinRec res [JoinDef j bs args e | e <- bodies] (Jump j (map AVar bs) [bindVal y t | (y,(_,_,t)) <- zip ys args]) }
       _ -> def
   where
     (j,supply') = freshNameFrom "loop" (freshFor def)
@@ -120,18 +120,18 @@ sharesLoops d
       DefVal{} -> False
 
 -- Borrowed arguments, tokens and trees of units other than 𝟙 stay separate.
-packs :: (Path,Mode,VType) -> Bool
+packs :: (Bind,Mode,VType) -> Bool
 packs (_,m,t) = m /= Borrowed && not (holdsToken t) && (sortOf t /= Unit || t == unitV)
 
--- Project only mixed products, keeping each single-sort argument intact. The paths
--- identify the pieces when rebuilding the original arguments at the jump.
-splitArg :: Path -> VType -> ([K],[(Path,VType)],[(Path,VType)])
+-- The scanned and raw parts of an argument, each single-sort part intact. The paths identify
+-- the pieces when rebuilding the original arguments at the jump.
+splitArg :: Bind -> VType -> ([(Path,VType)],[(Path,VType)])
 splitArg x t
   = case sortOf t of
-      Scan -> ([],[(x,t)],[])
-      Raw -> ([],[],[(x,t)])
+      Scan -> ([(bindScan x,t)],[])
+      Raw -> ([],[(bindRaw x,t)])
       Unit -> mempty
-      Mixed -> mconcat [([Proj (Var x) i y],[],[]) <> splitArg y u | (y,i,u) <- fieldsAt x t]
+      Mixed -> ([(bindScan x,VScan (scanPart t))],[(bindRaw x,rawV (rawPart t))])
 
 -- the types that the functions of a worker's group share up to a renaming: the result and the
 -- parameters that the worker takes as its own
@@ -164,7 +164,7 @@ renaming ts us
 -- the worker of a group of functions, and their wrappers
 mutual :: [Def] -> (Def,[Def])
 mutual ds
-  = (DefFun w tvs ((s,q,sumType) : own) (defResMode d1) res (JoinRec res points entry) InlineAuto (defPasses d1)
+  = (DefFun w tvs ((sb,q,sumType) : own) (defResMode d1) res (JoinRec res points entry) InlineAuto (defPasses d1)
     , zipWith wrapper [0..] ds)
   where
     d1 = head ds
@@ -177,7 +177,7 @@ mutual ds
     tvs = wtvs ++ concatMap others ds
     sigmas = [fromMaybe M.empty (renaming (shared d) (shared d1)) | d <- ds]
     -- the parameters that the worker takes as its own
-    own = [(z,m,t) | (z,(_,m,t)) <- zip zs (filter (not . packs) (defArgs d1))]
+    own = [(bindAt t z,m,t) | (z,(_,m,t)) <- zip zs (filter (not . packs) (defArgs d1))]
     -- the parameters and bodies with the type parameters of the worker, those after the first
     -- renamed apart
     supply = NameSupply 0 (S.unions [used | d <- ds, let NameSupply _ used = freshFor d])
@@ -191,9 +191,9 @@ mutual ds
                ps = [(x,m,subst sub t) | (x,m,t) <- defArgs d]
                body = substTypesE sub (defBody d)
            if i == 0 then return (ps,body)
-           else do ys <- mapM (const fresh) ps
-                   body' <- cloneE fresh (renameE (M.fromList [(x,y) | ((x,_,_),y) <- zip ps ys]) body)
-                   return ([(y,m,t) | ((_,m,t),y) <- zip ps ys], body')
+           else do ys <- mapM (const fresh) (paramPaths ps)
+                   body' <- cloneE fresh (renameE (M.fromList (zip (paramPaths ps) ys)) body)
+                   return ([(y,m,t) | ((_,m,t),y) <- zip ps (toBinds ys)], body')
     fresh = state (freshPathFrom "x")
     -- the type parameters of each function in the worker, and those its join may quantify over
     targets = M.fromList [(defName d,([M.findWithDefault a a sigma | a <- defParams d],others d,j)) | (d,sigma,j) <- zip3 ds sigmas js]
@@ -203,15 +203,16 @@ mutual ds
     parts = [mconcat [splitArg x t | p@(x,_,t) <- defArgs d, packs p] | d <- ds]
     payload = prodV . map snd
     alts = [(tagCon i, subst sub (payload sc), subst sub (payload raw))
-           | (i,(_,sc,raw),sigma) <- zip3 [0..] parts sigmas, let sub = M.map AVar sigma]
+           | (i,(sc,raw),sigma) <- zip3 [0..] parts sigmas, let sub = M.map AVar sigma]
     sumType = mixedSum alts
     -- A single sum carries whichever part is present (neither for an enum).
     arm x i k = let y = child x (SInjV i (tagCon i)) in (i,y,k y)
-    entry = case fieldsAt s sumType of
-              [(a,_,_),(b,_,_)] ->
-                Proj (Var s) 0 a $ Proj (Var s) 1 b $
-                CaseV (Var a) [arm a i (second i sc raw b) | (i,(_,sc,raw)) <- zip [0..] parts]
-              _ -> CaseV (Var s) [arm s i (\y -> unpack y (sc ++ raw) (enter i)) | (i,(_,sc,raw)) <- zip [0..] parts]
+    sb = bindAt sumType s
+    entry = case sumType of
+              VPair _ _ -> CaseV (Var (bindScan sb)) [arm (bindScan sb) i (second i sc raw (bindRaw sb)) | (i,(sc,raw)) <- zip [0..] parts]
+              VRaw _ -> single (bindRaw sb)
+              VScan _ -> single (bindScan sb)
+    single x = CaseV (Var x) [arm x i (\y -> unpack y (sc ++ raw) (enter i)) | (i,(sc,raw)) <- zip [0..] parts]
     second i sc raw b y = CaseV (Var b) [arm b k (match k) | k <- [0 .. length ds - 1]]
       where
         match k z | k == i = unpack y sc (\vs -> unpack z raw (enter i . (vs ++)))
@@ -220,25 +221,24 @@ mutual ds
     unpack y [(x,_)] k = k [(x,Var y)]
     unpack y ts k = let fs = fieldsAt y (payload ts)
                     in compose [Proj (Var y) ix x | (x,ix,_) <- fs] (k [(x,Var z) | ((x,_),(z,_,_)) <- zip ts fs])
-    enter i bindings = Jump (joinName p) (map AVar (joinTVars p)) [restore x t | (x,_,t) <- args]
+    enter i bindings = Jump (joinName p) (map AVar (joinTVars p)) [pairVal t (restore (bindScan x) (VScan (scanPart t))) (restore (bindRaw x) (rawV (rawPart t))) | (x,_,t) <- args]
       where
         p = points !! i
         args = defArgs (ds !! i)
-        direct = [x | arg@(x,_,_) <- args, not (packs arg)]
-        env = M.fromList (bindings ++ zip direct (map Var zs))
+        direct = concat [bindParts x t (bindVal (bindAt t z) t) | ((x,_,t),z) <- zip (filter (not . packs) args) zs]
+        env = M.fromList (bindings ++ direct)
         restore x t
           | Just v <- M.lookup x env = v
           | t == unitV = UnitV
-          | VPair{} <- t, [(a,_,u),(b,_,v)] <- fieldsAt x t = Pair (restore a u) (restore b v)
           | otherwise = Tuple [restore y u | (y,_,u) <- fieldsAt x t]
     wrapper i d
       = let inverse = M.fromList [(b,a) | (a,b) <- M.toList (sigmas !! i)]
             tys = [AVar (M.findWithDefault b b inverse) | b <- wtvs]
                   ++ concat [map (if k == i then AVar else const atAny) (others e) | (k,e) <- zip [0 :: Int ..] ds]
-            (projs,sc,raw) = parts !! i
+            (sc,raw) = parts !! i
             values = prodVal . map (Var . fst)
             packed = substTypesV (M.fromList (zip tvs tys)) (mixedInj alts i (values sc) (values raw))
-        in d{ defBody = compose projs (Call w tys (packed : [Var x | p@(x,_,_) <- defArgs d, not (packs p)]))
+        in d{ defBody = Call w tys (packed : [bindVal x t | p@(x,_,t) <- defArgs d, not (packs p)])
             , defInline = InlineAlways }
 
 -- replace the tail calls to the functions of `points` by jumps to their join points, with the

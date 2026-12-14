@@ -14,19 +14,19 @@
   makes the test the scope of a join point, which takes the credit (besides the variables that
   it passes on) for a `reuse` followed by drops of fields:
 
-    join j(ȳ,r : ◇n[k; z.contents : V]) = e
-    if-unique z then (..; jump j(v̄,r')) else (..; jump j(w̄,no-reuse n [k; z.contents : V]))
+    join j(ȳ,r : ◇n[k; ⟨z.scan | z.raw⟩ : V]) = e
+    if-unique z then (..; jump j(v̄,r')) else (..; jump j(w̄,no-reuse n [k; ⟨z.scan | z.raw⟩ : V]))
 
   or, for a `reuse` without them, binds it by a `let` (its definition, `reuseDef`):
 
-    let r : ◇n[k; z.contents : V] = if-unique z then (let @ r' = z in ret r')
-                                    else (dup z.contents; drop z; ret no-reuse n [k; z.contents : V]) in e
+    let r : ◇n[k; ⟨z.scan | z.raw⟩ : V] = if-unique z then (let @ r' = z in ret r')
+                                    else (dup z.scan; drop z; ret no-reuse n [k; ⟨z.scan | z.raw⟩ : V]) in e
 
   The credit is the one that describes the contents of `z`. If every path of `e` allocates in
   it (`consumed`), the shared branch fills it with a copy of the block of `z` (`[copy-credit]`)
   instead, so that it is full on both paths:
 
-    join j(ȳ,r : ◆n[k; z.contents : V]) = e
+    join j(ȳ,r : ◆n[k; ⟨z.scan | z.raw⟩ : V]) = e
     if-unique z then (..; jump j(v̄,r')) else (let @copy c = z in ..; jump j(w̄,c))
 
   `ExpandReuse` then tests nothing in `e`. Lean's `ExpandResetReuse` also keeps one `e`, but
@@ -70,18 +70,18 @@ fillE expr
   = case expr of
       Join j tvs ps e (IfUnique z u s)
         | ((i,r,m,n,p):_) <- [(i,r,m,n,p) | (i,(r,m,VScan (SReuse MaybeEmpty n p))) <- zip [0 :: Int ..] ps, describes z p]
-        , consumed r e
+        , consumed (bindScan r) e
         -> do c <- state (freshPathFrom "fc")
-              let (t,fill) = filled z r n p e c
+              let (t,fill) = filled z (bindScan r) n p e c
                   ps' = [if k == i then (r,m,t) else b | (k,b) <- zip [0..] ps]
                   s' = substJump j (\ts vs -> Jump j ts [if k == i then Var c else v | (k,v) <- zip [0..] vs]) s
               Join j tvs ps' <$> fillE e <*> (IfUnique z <$> fillE u <*> (fill <$> fillE s'))
       -- the definition of `reuse` (`reuseDef`)
       Let r (VScan (SReuse MaybeEmpty n p)) (IfUnique z u (Dup 1 y (Drop z' (Ret NoReuse{})))) e
-        | y == child z SContents, z' == z, describes z p, consumed r e
+        | y == child z SScan, z' == z, describes z p, consumed (bindScan r) e
         -> do c <- state (freshPathFrom "fc")
               u' <- fillE u
-              let (t,fill) = filled z r n p e c
+              let (t,fill) = filled z (bindScan r) n p e c
               Let r t (IfUnique z u' (fill (Dup 1 y (Drop z (Ret (Var c)))))) <$> fillE e
       _ -> descendAll (\_ -> fillE) expr
 
@@ -89,7 +89,7 @@ fillE expr
 describes :: Path -> Maybe Contents -> Bool
 describes z p
   = case p of
-      Just (Contents _ (Just (Var x)) _) -> x == child z SContents
+      Just (Contents _ (Just v) t) -> v == bindVal (contentsOf z) t
       _ -> False
 
 -- The type of the credit `r` of size `n` and description `p` for the block of `z`, filled in the
@@ -102,20 +102,20 @@ filled z r n p e c
   where forget (Contents k _ s) = Contents k Nothing s
 
 -- whether some allocation in the credit `r` keeps a field of the block of `z`: its payload is
--- the contents of `z`, or a tuple with a field `z.contents.i` at the index `i` (code generation
--- stores only the fields that change), or with an enum constant, which `InlineValues` replaces
--- by the old field where the branch proves them equal
+-- the contents of `z` of one sort (`z.scan` or `z.raw`), or a tuple with a field `z.scan.i` or
+-- `z.raw.i` at the index `i` (code generation stores only the fields that change), or with an
+-- enum constant, which `InlineValues` replaces by the old field where the branch proves them equal
 keepsField :: Path -> Path -> VExpr -> Bool
 keepsField z r = any keeps . allocsE
   where
-    zc = child z SContents
-    keeps v = case collapse v of
-                Var y -> y == zc
-                Tuple ws -> or (zipWith isField [0..] ws)
-                _ -> False
-    isField i (Var (Path x ss)) | (SField j _ : rs) <- reverse ss = j == i && Path x (reverse rs) == zc
-    isField _ (Inj _ _ UnitV) = True
-    isField _ _ = False
+    keeps v = any (keepsPart (collapse v)) (bindPaths (contentsOf z))
+    keepsPart v zc = case v of
+                       Var y -> y == zc
+                       Tuple ws -> or (zipWith (isField zc) [0..] ws)
+                       _ -> False
+    isField zc i (Var (Path x ss)) | (SField j _ : rs) <- reverse ss = j == i && Path x (reverse rs) == zc
+    isField _ _ (Inj _ _ UnitV) = True
+    isField _ _ _ = False
     allocsE = getConst . descendE (const (Const [])) (Const . allocsV) (\_ e -> Const (allocsE e))
     allocsV = getConst . descendV (Const . allocsA) (Const . allocsV)
     allocsA a = case a of

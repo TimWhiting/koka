@@ -255,7 +255,7 @@ roundTrip p
     -- paths compare by tag and index (by design).
     relabelled = any (clash . binders) (progDefs p)
     clash xs = or [show x /= show y | x <- xs, y <- xs, x == y]
-    binders d = [x | DefFun{ defArgs = ps } <- [d], (x,_,_) <- ps] ++ bindersE (defBody d)
+    binders d = [x | DefFun{ defArgs = ps } <- [d], x <- paramPaths ps] ++ bindersE (defBody d)
     -- A scrutinee that is not a variable and whose type does not follow from it (an injection,
     -- say) has no type in the printed program: `Annotate` cannot restore it (by design).
     annotated q

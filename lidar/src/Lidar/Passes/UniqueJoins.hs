@@ -62,10 +62,10 @@ uniqueJoinsProgram prog = prog{ progDefs = map def (progDefs prog) }
                  DefVal{} -> []
 
 -- rewrite the body of a definition or closure; names are fresh in the whole definition
-uniqueScope :: Env -> [(Path,Mode,VType)] -> VExpr -> State NameSupply VExpr
+uniqueScope :: Env -> [(Bind,Mode,VType)] -> VExpr -> State NameSupply VExpr
 uniqueScope env ps body
   = do body' <- closures body
-       let u = unique env (Facts [x | (x,_,_) <- ps] [x | (x,Unique,t) <- ps, isCtx t] S.empty [] <> facts env M.empty body')
+       let u = unique env (Facts (map bindScan [x | (x,_,_) <- ps]) [bindScan x | (x,Unique,t) <- ps, isCtx t] S.empty [] <> facts env M.empty body')
        rewrite u body'
   where
     closures e = descendE pure (lamsV (\qs _ b -> uniqueScope env qs b)) (\_ b -> closures b) e
@@ -122,13 +122,13 @@ facts env js expr
       -- the jumps in the bodies iterate, and their captures are borrowed
       JoinRec _ ds e
         -> let js' = M.union (M.fromList [(j,[m | (_,m,_) <- ps]) | JoinDef j _ ps _ <- ds]) js
-           in mconcat [point ps (hasCopy body) (fvE body `S.difference` S.fromList [x | (x,_,_) <- ps])
+           in mconcat [point ps (hasCopy body) (fvE body `S.difference` S.fromList (paramPaths ps))
                              (concatMap (jumpArgs j . joinBody) ds)
-                       <> mempty{ fFlows = [(x,FVal v) | vs <- jumpArgs j e, ((x,_,u),v) <- zip ps vs, Just _ <- [viewOrNull u]] }
+                       <> mempty{ fFlows = [(bindScan x,FVal v) | vs <- jumpArgs j e, ((x,_,u),v) <- zip ps vs, Just _ <- [viewOrNull u]] }
                        <> facts env js' body
                       | JoinDef j _ ps body <- ds]
               <> facts env js' e
-      Let x t e1 _ -> bound x t e1 <> sub
+      Let x t e1 _ -> bound (bindScan x) t e1 <> sub
       Dup _ x _ -> demote [Var x] <> sub
       Call f _ vs -> demote (borrowed (paramModes env f (length vs)) vs)
       Jump j _ vs -> demote (borrowed (M.findWithDefault [] j js) vs)
@@ -137,8 +137,8 @@ facts env js expr
     sub = getConst (descendE (const (Const mempty)) (const (Const mempty)) (\xs e -> Const (Facts xs [] S.empty [] <> facts env js e)) expr)
     -- a join point with the arguments of the jumps that flow into its parameters
     point ps profitable caps iters
-      = let xs = [x | (x,_,_) <- ps]
-        in Facts xs [x | (x,m,t) <- ps, isCtx t, m == Unique || (m == Owned && profitable)] caps
+      = let xs = [bindScan x | (x,_,_) <- ps]
+        in Facts xs [bindScan x | (x,m,t) <- ps, isCtx t, m == Unique || (m == Owned && profitable)] caps
                  [(x,FVal v) | vs <- iters, (x,v) <- zip xs vs]
     bound x t e1 = Facts [] [x | isCtx t] S.empty [(x,r) | r <- tails e1]
     demote vs = mempty{ fDemoted = S.map canonical (S.unions (map fvV vs)) }
@@ -199,16 +199,16 @@ rewrite u expr
           entry j tvs ps tys vs = do (ks,vs') <- unzip <$> zipWithM (arg tvs tys) ps vs
                                      return (compose ks (Jump j tys vs'))
           -- the argument of an owned parameter that becomes unique is copied unless it is unique
-          arg :: [TVar] -> [AType] -> (Path,Mode,VType) -> VVal -> State NameSupply (K,VVal)
+          arg :: [TVar] -> [AType] -> (Bind,Mode,VType) -> VVal -> State NameSupply (K,VVal)
           arg tvs tys (x,m,t) v
-            | m == Owned, S.member x u, not (uniq u v)
+            | m == Owned, S.member (bindScan x) u, not (uniq u v)
             = do c <- state (freshPathFrom "copy")
-                 return (Let c (inst tvs tys t) (CtxCopy v), Var c)
+                 return (Let (scanBind c) (inst tvs tys t) (CtxCopy v), Var c)
             | otherwise = return (id,v)
       CtxCopy v | uniq u v -> pure (Ret v)
       -- Rewrite with the facts about x before substituting v: a dup of x may
       -- have demoted it even though v was unique at the copy.
-      Let x _ (CtxCopy v) e | uniq u v -> replaceE (M.singleton x v) <$> rewrite u e
+      Let x _ (CtxCopy v) e | uniq u v -> replaceE (M.singleton (bindScan x) v) <$> rewrite u e
       _ -> descendE pure pure (\_ e -> rewrite u e) expr
   where
-    params ps = [(x,if S.member x u then Unique else m,t) | (x,m,t) <- ps]
+    params ps = [(x,if S.member (bindScan x) u then Unique else m,t) | (x,m,t) <- ps]

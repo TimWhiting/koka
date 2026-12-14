@@ -58,7 +58,7 @@ import Lidar.Traversal( descendA, descendAll, descendE, descendV, destructAOf, d
 import Lidar.Pretty( ppr )
 import Lidar.Passes.Common( recGroups, trivialTy )
 import Lidar.Env( Env(..), envOf, M, ask, asks, gets, liftE, local, modify, runM, state )
-import Lidar.Query( Gamma, bindAll, globType, inferVar, inferV, altTypes, destructGamma, copyCreditGamma, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma )
+import Lidar.Query( Gamma, bindAll, bindParams, sortedTy, globType, inferVar, inferV, altTypes, destructGamma, copyCreditGamma, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma )
 
 -- The allocations of the most allocating path; whether there are allocations, calls to the
 -- recursive group, and both in sequence; and the types of the values boxed for polymorphism.
@@ -86,7 +86,7 @@ data Info = Info{ iFip :: Fip, iGroup :: S.Set Name, iBorrowed :: [Path] }
 
 -- a join point in scope: its instance, parameters, body, and the environment of its
 -- definition; or a recursive join point in its own body
-data JoinPt = JoinPt Int [(Path,Mode,VType)] VExpr FEnv | Loop
+data JoinPt = JoinPt Int [(Bind,Mode,VType)] VExpr FEnv | Loop
 
 -- `fFull`: the credits that are full besides those of a full type;
 -- `fFailing`: the join points whose bodies fail
@@ -105,8 +105,8 @@ checkFip prog
   where
     groups = recGroups (globalsE . unexceptional) prog
     checkDef d fip
-      = let info = Info fip (M.findWithDefault S.empty (defName d) groups) [x | (x,Borrowed,_) <- defArgs d]
-            fenv = FEnv info (envOf prog) (M.fromList [(x,V t) | (x,_,t) <- defArgs d]) S.empty M.empty S.empty
+      = let info = Info fip (M.findWithDefault S.empty (defName d) groups) [bindScan x | (x,Borrowed,_) <- defArgs d]
+            fenv = FEnv info (envOf prog) (bindParams (defArgs d) M.empty) S.empty M.empty S.empty
             label msg = show (defName d) ++ ": " ++ show fip ++ " fun: " ++ msg
         in case runM (fipE (defBody d)) fenv (FS 0 M.empty []) of
              Right ((cost,_),st) -> map label (nub (fsMsgs st) ++ allocMsg fip cost)
@@ -181,7 +181,7 @@ isFull r
        t <- typeOfVar r
        return (S.member r full || isFullType t)
   where
-    isFullType (V (VScan (SReuse Full _ _))) = True
+    isFullType (S (SReuse Full _ _)) = True
     isFullType _ = False
 
 -- whether a value is a full credit
@@ -198,7 +198,7 @@ untracked t
        return (trivialTy env t || isInt t)
   where
     isInt (A a) = isIntA a
-    isInt (V (VScan (SPtr a))) = isIntA a
+    isInt (S (SPtr a)) = isIntA a
     isInt _ = False
     isIntA a = a == APrim PInt
 
@@ -220,9 +220,9 @@ fipE expr
        destruct t ds
   | Just ds <- destructVOf expr
   = do fe <- ask
-       t <- liftE (inferV (fEnv fe) (fGamma fe) (dsScrut ds))
+       t <- liftE (inferV (fEnv fe) (fGamma fe) (dsScrut ds) >>= sortedTy)
        c <- fipV (dsScrut ds)
-       (c',full) <- destruct (V t) ds
+       (c',full) <- destruct t ds
        return (c <> c',full)
   where
     destruct t ds
@@ -235,7 +235,7 @@ fipE expr
       Ret v -> (,) <$> fipV v <*> fullV v
       Let x t e1 e2
         -> do (c1,full) <- fipE e1
-              (c2,full') <- bind [(x,V t)] (withFull [x | full] (fipE e2))
+              (c2,full') <- bind (bindTys x t) (withFull [bindScan x | full] (fipE e2))
               return (c1 <> c2,full')
       Call f _ vs
         -> do cs <- mapM fipV vs
@@ -257,8 +257,8 @@ fipE expr
       LetGlob x g ts e
         -> do env <- asks fEnv
               t <- liftE (globType env g ts)
-              bind [(x,V t)] (fipE e)
-      Total k e -> bind [(k,V (VScan SWorld))] (fipE e)
+              bind (bindTys x t) (fipE e)
+      Total k e -> bind [(k,S SWorld)] (fipE e)
       Drop x e
         -> do t <- typeOfVar x
               u <- untracked t
@@ -310,7 +310,7 @@ fipE expr
       -- each body runs from the jumps that enter it
       JoinRec _ ds e
         -> do is <- mapM (const (state (\s -> (fsUniq s, s{ fsUniq = fsUniq s + 1 })))) ds
-              let body ps fe = fe{ fInfo = (fInfo fe){ iBorrowed = [x | (x,Borrowed,_) <- ps] ++ iBorrowed (fInfo fe) }
+              let body ps fe = fe{ fInfo = (fInfo fe){ iBorrowed = [bindScan x | (x,Borrowed,_) <- ps] ++ iBorrowed (fInfo fe) }
                                  , fJoins = M.fromList [(joinName d,Loop) | d <- ds], fFailing = S.empty }
                   enter fe = fe{ fJoins = M.union (M.fromList [(j,JoinPt i ps e1 (body ps fe)) | (i,JoinDef j _ ps e1) <- zip is ds]) (fJoins fe)
                                , fFailing = S.union (S.fromList [j | JoinDef j _ _ e1 <- ds, fails S.empty e1]) (fFailing fe) }
@@ -337,7 +337,7 @@ fipE expr
     operands vs = do cs <- mapM fipV vs
                      return (mconcat cs,False)
     isFun t = case t of
-                V (VScan (SPtr a)) -> isFunA a
+                S (SPtr a) -> isFunA a
                 A a        -> isFunA a
                 _          -> False
     isFunA a = case a of
@@ -383,8 +383,8 @@ jump j vs
                  runs <- gets fsRuns
                  case M.lookup (i,fulls) runs of
                    Just r -> return r
-                   Nothing -> do let enter = fe{ fGamma = bindAll [(x,V t) | (x,_,t) <- ps] (fGamma fe)
-                                               , fFull = S.union (S.fromList [x | ((x,_,_),True) <- zip ps fulls]) (fFull fe) }
+                   Nothing -> do let enter = fe{ fGamma = bindParams ps (fGamma fe)
+                                               , fFull = S.union (S.fromList [bindScan x | ((x,_,_),True) <- zip ps fulls]) (fFull fe) }
                                  r <- local (const enter) (fipE body)
                                  modify (\s -> s{ fsRuns = M.insert (i,fulls) r (fsRuns s) })
                                  return r
@@ -409,7 +409,7 @@ fipV :: VVal -> F Cost
 fipV v
   = case v of
       Ptr t a -> fipA (Just t) a
-      Context b k -> bind [(nameHole,V (VScan (SPtr b)))] (fipV k)
+      Context b k -> bind [(nameHole,S (SPtr b))] (fipV k)
       _ -> mconcat <$> sequence (getConst (descendV (\a -> Const [fipA Nothing a]) (\w -> Const [fipV w]) v))
 
 -- the cost of a boxed value, given the type of the pointer to it unless it is the payload of a
@@ -428,7 +428,7 @@ fipA ptr val
       Fun h -> do closure h
                   return mempty
       Lam ps _ e -> do require mayAlloc "allocating a lambda expression"
-                       let enter fe = fe{ fGamma = bindAll [(x,V t) | (x,_,t) <- ps] (fGamma fe), fJoins = M.empty }
+                       let enter fe = fe{ fGamma = bindParams ps (fGamma fe), fJoins = M.empty }
                        fst <$> local enter (fipE e)
       _ -> mconcat <$> sequence (getConst (descendA (const (Const [])) (\a -> Const [fipA Nothing a]) (\w -> Const [fipV w]) val))
   where

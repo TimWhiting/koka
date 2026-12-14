@@ -77,8 +77,8 @@ expandReuseProgram prog
 fresh :: String -> X Name
 fresh s = state (\(n,u) -> let (x,n') = freshNameFrom s n in (x,(n',u)))
 
-fullOf :: [(Path,VType)] -> Full
-fullOf bs = S.fromList [x | (x,VScan (SReuse Full _ _)) <- bs]
+fullOf :: [(Bind,VType)] -> Full
+fullOf bs = S.fromList [bindScan x | (x,VScan (SReuse Full _ _)) <- bs]
 
 -- the type of a binder, without the tag of its description if a case forgot it
 untagged :: Path -> VType -> X VType
@@ -94,7 +94,7 @@ exE full expr
       _ | isStatement expr -> statement expr >>= allocate full
       Let x t e1 e2 -> do e1' <- exE full e1
                           e2' <- exE (S.union full (fullOf [(x,t)])) e2
-                          t' <- untagged x t
+                          t' <- untagged (bindScan x) t
                           return (Let x t' e1' e2')
       Join j tvs ps e1 e2 -> do (ps',e1') <- point ps e1
                                 Join j tvs ps' e1' <$> exE full e2
@@ -118,7 +118,7 @@ exE full expr
                         Just alloc -> merge full (withArms expr alts) alloc
                         Nothing -> descendE pure exV (\_ e -> exE full e) expr
     point ps e1 = do e1' <- exE (S.union full (fullOf [(x,t) | (x,_,t) <- ps])) e1
-                     ps' <- mapM (\(x,m,t) -> (,,) x m <$> untagged x t) ps
+                     ps' <- mapM (\(x,m,t) -> (,,) x m <$> untagged (bindScan x) t) ps
                      return (ps',e1')
 
 -- a statement, whose closures are expanded
@@ -156,7 +156,7 @@ allocate full stmt
               e <- allocate full (replace u (Var x) stmt)
               (u',bs) <- hoist u
               body <- test full (Jump j [] [u'])
-              return (lets bs (Join j [] [(x,m,t)] e body))
+              return (lets bs (Join j [] [(scanBind x,m,t)] e body))
 
 -- Alternatives that are the same statement up to an allocation in the same credit `r` jump to
 -- one join point, after one test of `r` if it may be empty.
@@ -169,9 +169,9 @@ merge full expr (r,m,t,stmt,us)
        let jumps f = withArms expr [lets bs (f (Jump j [] [u'])) | (u',bs) <- hs]
        when (length (nub (map tagOf us)) > 1) (modify (\(n,u) -> (n,S.insert r u)))
        if S.member r full
-         then return (Join j [] [(x,m,t)] e (jumps id))
+         then return (Join j [] [(scanBind x,m,t)] e (jumps id))
          else do slow <- cloneE (root <$> fresh "reusecopy") (jumps (allocFresh r))
-                 return (Join j [] [(x,m,t)] e (IfFull r (jumps id) slow))
+                 return (Join j [] [(scanBind x,m,t)] e (IfFull r (jumps id) slow))
   where
     tagOf v = case v of
                 Context _ k -> tagOf k
@@ -225,7 +225,7 @@ hoist u = runStateT (descendV hoistA hoistV u) []
     hoistA = descendA pure hoistA hoistV
 
 lets :: [(Path,VType,VVal)] -> VExpr -> VExpr
-lets bs e = foldr (\(y,t,v) -> Let y t (Ret v)) e bs
+lets bs e = foldr (\(y,t,v) -> Let (scanBind y) t (Ret v)) e bs
 
 -- whether a boxed value allocates a block (closures included)
 allocates :: AVal -> Bool

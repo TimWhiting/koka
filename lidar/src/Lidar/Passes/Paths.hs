@@ -43,7 +43,7 @@ import Data.Functor.Const( Const(..) )
 import Lidar.Types( Sub, Types(subst) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( child, descendA, descendB, descendV, lastCast, pathOf, scrutVar )
+import Lidar.Traversal( toBinds, child, descendA, descendB, descendV, lastCast, pathOf, scrutVar )
 import Lidar.Passes.Common( replaceAType, replaceContents, replaceVType, substTypesV )
 
 -- the new names of the variables in scope, and the new names in scope (also of variables whose
@@ -103,11 +103,11 @@ renDef :: Global -> Def -> R Def
 renDef global def
   = case def of
       DefFun{ defArgs = args, defRes = res, defBody = body }
-        -> do xs <- mapM (\(x,_,_) -> bindRoot x) args
-              let ren = bindRen (zip [x | (x,_,_) <- args] xs) noRen
+        -> do xs <- mapM bindRoot (paramPaths args)
+              let ren = bindRen (zip (paramPaths args) xs) noRen
                   sub = described global ren
               body' <- renE global ren body
-              return def{ defArgs = [(x',m,replaceVType sub t) | (x',(_,m,t)) <- zip xs args], defRes = replaceVType sub res, defBody = body' }
+              return def{ defArgs = [(x',m,replaceVType sub t) | (x',(_,m,t)) <- zip (toBinds xs) args], defRes = replaceVType sub res, defBody = body' }
       DefVal x tvs ini t body
         -> DefVal x tvs ini (replaceVType (described global noRen) t) <$> renE global noRen body
 
@@ -163,9 +163,9 @@ renE global ren expr
   where
     renJoin (JoinDef j tvs ps b) = do
       (ws,inner) <- bindTypes ren tvs
-      xs <- mapM (\(x,_,_) -> bindRoot x) ps
-      let inner' = bindRen (zip [x | (x,_,_) <- ps] xs) inner
-          qs = [(y,m,replaceVType sub (renameType inner t)) | (y,(_,m,t)) <- zip xs ps]
+      xs <- mapM bindRoot (paramPaths ps)
+      let inner' = bindRen (zip (paramPaths ps) xs) inner
+          qs = [(y,m,replaceVType sub (renameType inner t)) | (y,(_,m,t)) <- zip (toBinds xs) ps]
       JoinDef j ws qs <$> renE global inner' b
     tyV = replaceVType sub . renameType ren
     tyA = replaceAType sub . renameType ren
@@ -220,10 +220,10 @@ renV global ren val
 renA :: Global -> Ren -> AVal -> R AVal
 renA global ren val
   = case val of
-      Lam ps r e -> do xs <- mapM (\(x,_,_) -> bindRoot x) ps
-                       let ren' = bindRen (zip [x | (x,_,_) <- ps] xs) ren
+      Lam ps r e -> do xs <- mapM bindRoot (paramPaths ps)
+                       let ren' = bindRen (zip (paramPaths ps) xs) ren
                            tyV = replaceVType (described global ren') . renameType ren
-                       Lam [(x',m,tyV t) | (x',(_,m,t)) <- zip xs ps] (tyV r) <$> renE global ren' e
+                       Lam [(x',m,tyV t) | (x',(_,m,t)) <- zip (toBinds xs) ps] (tyV r) <$> renE global ren' e
       InjA i a v -> InjA i (tyA a) <$> renA global ren v
       InjLazy d a v -> InjLazy d (tyA a) <$> renA global ren v
       Fold a v -> Fold (tyA a) <$> renA global ren v

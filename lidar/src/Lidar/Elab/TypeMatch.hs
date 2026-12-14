@@ -28,7 +28,8 @@ instance TypeMatch AType where
 
 instance TypeMatch Ty where
   matchWith tvs sub (A a) (A b) = matchAWith tvs sub a b
-  matchWith tvs sub (V a) (V b) = matchVWith tvs sub a b
+  matchWith tvs sub (S a) (S b) = matchSWith tvs sub a b
+  matchWith _ sub (R a) (R b) | alphaEq (R a) (R b) = Just sub
   matchWith _ _ _ _ = Nothing
 
 -- Raw types have no type variables, so only the scan parts can bind them.

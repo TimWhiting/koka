@@ -78,10 +78,10 @@ import Lidar.Name
 import Lidar.Syntax
 import Lidar.Build( K, compose )
 import Lidar.Traversal( Destructuring(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpTargets, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within )
-import Lidar.Passes.Common( keepsPtr, letGlobs, paramModes, prefixes, rawProjection, trivialTy, trivialVarIn, NameSupply, descendTyped, dropValue, freshFor, perDef, freshPathFrom, mapLams, nameChildren, projectAll, renamePath, scopeOf )
+import Lidar.Passes.Common( keepsPtr, letGlobs, paramModes, prefixes, trivialTy, trivialV, trivialVarIn, NameSupply, descendTyped, dropValue, freshFor, perDef, freshPathFrom, mapLams, nameChildren, projectAll, renamePath, scopeOf )
 import Lidar.Env( Env(..), envOf, boxContents, reuseSize, M, evalM, evalStateT, modify, get, lift, liftE, put, state, StateT, runStateT )
-import Lidar.Query( Gamma, bindAll, globType, inferV, altTypes, lamGamma, lockGamma, uniqueGamma )
-import Lidar.Types( inst, isPtr )
+import Lidar.Query( Gamma, bindAll, bindParams, globType, inferV, altTypes, altTypesV, lamGamma, lockGamma, uniqueGamma )
+import Lidar.Types( inst, isPtr, scanPart )
 
 type VarSet = S.Set Path
 
@@ -116,7 +116,7 @@ perceusDef env def
     pe = paramEnv (PEnv env M.empty M.empty S.empty globs) args M.empty
     globs = S.fromList [r | Path r _ <- S.toList (letGlobs (defBody def))]
 
-type JoinParams = [(Path,Mode,VType)]
+type JoinParams = [(Bind,Mode,VType)]
 
 -- Function, closure and recursive join bodies cannot jump to an enclosing join.
 prepareClosed :: PEnv -> VExpr -> P VExpr
@@ -138,9 +138,11 @@ prepare pe expr
       _ | (x:_) <- nestedCaptures env g expr
         -> do t <- maybe (fail ("unknown variable " ++ show x)) return (M.lookup x g)
               let inClosures f = runIdentity (descendE pure (pure . mapLams f) (const pure) expr)
+                  rebind vt = do c <- lift (fresh "c")
+                                 prepare pe (Let (bindAt vt c) vt (Ret (Var x)) (inClosures (\_ _ -> renamePath x c)))
               case t of
-                V vt -> do c <- lift (fresh "c")
-                           prepare pe (Let c vt (Ret (Var x)) (inClosures (\_ _ -> renamePath x c)))
+                S s -> rebind (VScan s)
+                R r -> rebind (rawV r)
                 -- A boxed operand cannot be let-bound. Rebuild one alias at a time
                 -- inside the closure, so that p.deref.fold can share a capture of p.
                 A _ | Path n ss <- x, step : rest <- reverse ss
@@ -176,27 +178,27 @@ prepare pe expr
       Jump j _ vs
         -> do modify (M.adjust (zipWith transfer vs) j)
               next expr
-      LetGlob (Path r _) _ _ _ -> descend pe{ peBorrowed = S.insert r (peBorrowed pe) } expr
+      LetGlob x _ _ _ -> descend pe{ peBorrowed = S.union (S.fromList [r | Path r _ <- bindPaths x]) (peBorrowed pe) } expr
       Call f tys vs
         | ((i,v):_) <- [(i,v) | (i,(Borrowed,v)) <- zip [0..] (zip (paramModes env f (length vs)) vs), not (borrowable v)]
-        -> bindVal "a" v (\s -> Call f tys (take i vs ++ [Var s] ++ drop (i+1) vs))
+        -> letVal "a" v (\w -> Call f tys (take i vs ++ [w] ++ drop (i+1) vs))
       _ | Just ds <- destructVOf expr
         -> case dsScrut ds of
              Var _ -> next (nameChildren expr)
-             v -> bindVal "s" v (\s -> dsBuild ds (Var s) (map snd (dsAlts ds)))
+             v -> letVal "s" v (\w -> dsBuild ds w (map snd (dsAlts ds)))
       _ -> next expr
   where
     env = peEnv pe
     g = peGamma pe
     transfer v (x,Borrowed,t)
-      | not (trivialTy env (V t)), any (ownable pe) (occurrences v) = (x,Owned,t)
+      | not (trivialV env t), any (ownable pe) (occurrences v) = (x,Owned,t)
     transfer _ p = p
     next = descend pe
     descend scope = descendTyped env g (lamsV lam) (\g' -> prepare scope{ peGamma = g' })
     lam ps _ e = lift (prepareClosed pe{ peGamma = lamGamma ps e g, peBorrowed = S.empty } e)
-    bindVal prefix v k = do t <- lift (liftE (inferV env g v))
-                            s <- lift (fresh prefix)
-                            prepare pe (Let s t (Ret v) (k s))
+    letVal prefix v k = do t <- lift (liftE (inferV env g v))
+                           s <- bindAt t <$> lift (fresh prefix)
+                           prepare pe (Let s t (Ret v) (k (bindVal s t)))
 
 -- the captures of the closures in the operands of an expression that are below another capture
 -- of the same closure (and not of a trivial type), and the captures below those. Only those with
@@ -212,30 +214,30 @@ nestedCaptures env g expr
 
 
 -- the environment of the body of a function or recursive join point in that of the definition
-paramEnv :: PEnv -> [(Path,Mode,VType)] -> M.Map Name ([Mode],[Path]) -> PEnv
-paramEnv pe ps js = PEnv (peEnv pe) (M.fromList [(x,V t) | (x,_,t) <- ps]) js (borrowedRoots ps) (pePersistent pe)
+paramEnv :: PEnv -> [(Bind,Mode,VType)] -> M.Map Name ([Mode],[Path]) -> PEnv
+paramEnv pe ps js = PEnv (peEnv pe) (bindParams ps M.empty) js (borrowedRoots ps) (pePersistent pe)
 
-borrowedRoots :: [(Path,Mode,VType)] -> S.Set Name
-borrowedRoots ps = S.fromList [r | (Path r _,Borrowed,_) <- ps]
+borrowedRoots :: [(Bind,Mode,VType)] -> S.Set Name
+borrowedRoots ps = S.fromList [r | (x,Borrowed,_) <- ps, Path r _ <- bindPaths x]
 
 joinEnv :: PEnv -> JoinParams -> PEnv
-joinEnv pe ps = (bind pe [(x,V t) | (x,_,t) <- ps]){ peBorrowed = S.union (borrowedRoots ps) (peBorrowed pe) }
+joinEnv pe ps = (bind pe (paramTys ps)){ peBorrowed = S.union (borrowedRoots ps) (peBorrowed pe) }
 
 -- The captures of a join point with the parameters `ps` and the body `e`: the topmost of the
 -- variables that the body uses besides its parameters (closed under in-scope alias prefixes), including the
 -- captures of the join points that it jumps to.
-captures :: PEnv -> [(Path,Mode,VType)] -> VExpr -> [Path]
+captures :: PEnv -> [(Bind,Mode,VType)] -> VExpr -> [Path]
 captures pe ps e = topmost (usesOf pe (free ++ jumped))
   where
-    free = [x | x <- S.toList (fvE e), not (any (x `within`) [p | (p,_,_) <- ps])]
+    free = [x | x <- S.toList (fvE e), not (any (x `within`) (paramPaths ps))]
     jumped = concat [cs | (_,cs) <- M.elems (M.restrictKeys (peJoins pe) (jumpTargets e))]
 
 -- A jump passes a capture owned where it can hold a reference, and borrowed otherwise.
 captureMode :: PEnv -> Path -> Mode
 captureMode pe x = if ownable pe x then Owned else Borrowed
 
-ownedParams :: Env -> [(Path,Mode,VType)] -> [Path]
-ownedParams env ps = [x | (x,m,t) <- ps, owning m, not (trivialTy env (V t))]
+ownedParams :: Env -> [(Bind,Mode,VType)] -> [Path]
+ownedParams env ps = [y | (x,m,t) <- ps, owning m, (y,ty) <- bindTys x t, not (trivialTy env ty)]
 
 typeOfV :: PEnv -> VVal -> P VType
 typeOfV pe v = liftE (inferV (peEnv pe) (peGamma pe) v)
@@ -296,7 +298,8 @@ topmost = tops . S.toAscList
 pointer :: Ty -> Bool
 pointer t
   = case t of
-      V v -> isPtr v
+      S s -> isPtr (VScan s)
+      R _ -> False
       A _ -> True
 
 -- the bound proper descendants of a variable, in ascending order
@@ -359,10 +362,10 @@ settle :: PEnv -> Live -> Path -> VExpr -> P VExpr
 settle pe live z body
   = do t <- tyOfVar pe z
        case t of
-         V v | Just _ <- viewProd v -> do
-           let fields = [f | f@(_,_,s) <- fieldsAt z v, not (trivialTy (peEnv pe) (V s))]
+         S s0 | Just _ <- viewProd (VScan s0) -> do
+           let fields = [f | f@(_,_,s) <- fieldsAt z (VScan s0), not (trivialV (peEnv pe) s)]
                missing = [f | f@(y,_,_) <- fields, M.notMember y (peGamma pe)]
-           projectAll (scopeOf []) z missing <$> enter (bind pe [(y,V s) | (y,_,s) <- missing]) live [y | (y,_,_) <- fields] (Done body)
+           projectAll (scopeOf []) z missing <$> enter (bind pe [(y,S (scanPart s)) | (y,_,s) <- missing]) live [y | (y,_,_) <- fields] (Done body)
          _ | not (pointer t) -> enter pe live (childrenOf pe z) (Done body)
          _ -> do let xs = topBelow z live
                  case [p | x <- xs, Just p <- [contentsOn z x]] of
@@ -370,8 +373,8 @@ settle pe live z body
                      | let y = Path r (init ss), Right s <- reusable y
                      -> do ys <- dupsOf pe [x | x <- xs, not (x `within` p)]
                            ru <- fresh "ru"
-                           let readP = if M.member p (peGamma pe) then id else Unbox y p
-                           body' <- if p `elem` xs then return body else settle (bind pe [(p,V s)]) live p body
+                           let readP = if M.member p (peGamma pe) then id else Unbox y (contentsOf y)
+                           body' <- if p `elem` xs then return body else settle (bind pe (bindTys (contentsOf y) s)) live p body
                            return (compose (map (Dup 1) ys) (readP (ReuseBox y ru (Free ru body'))))
                      | otherwise
                      -> do ys <- dupsOf pe xs
@@ -381,7 +384,7 @@ settle pe live z body
   where
     -- the contents of the box on the way from `y` to `x`
     contentsOn y x = case break (not . keepsPtr) (stepsFrom y x) of
-                       (as,SContents:_) -> Just (foldl child y (as ++ [SContents]))
+                       (as,SScan:_) -> Just (foldl child y (as ++ [SScan]))
                        _ -> Nothing
     -- the contents of a box whose block can be reused
     reusable y = do t <- maybe (Left "unbound") Right (M.lookup y (peGamma pe))
@@ -389,7 +392,7 @@ settle pe live z body
                       A a -> do s <- boxContents a
                                 _ <- reuseSize s
                                 return s
-                      V _ -> Left "not a box"
+                      _ -> Left "not a box"
 
 -- Discard variables using their types, expanding unboxed aggregates into moves. An
 -- aggregate whose children are bound is discarded by discarding its children. A product
@@ -401,11 +404,11 @@ dropNames pe xs e = foldM (\body x -> step body (longestAlias pe x)) e (reverse 
   where
     step body x = do t <- tyOfVar pe x
                      case t of
-                       V (VScan (SCell _ _)) -> fail ("a cell that is not filled: " ++ show x)
+                       S (SCell _ _) -> fail ("a cell that is not filled: " ++ show x)
                        _ -> return ()
                      let discard = dropValue (trivialTy (peEnv pe)) (fresh "d") (scopeOf (M.keys (peGamma pe))) x t body
                      case (t,childrenOf pe x) of
-                       (V v,_) | Just _ <- viewProd v -> discard
+                       (S s,_) | Just _ <- viewProd (VScan s) -> discard
                        (_,ps@(_:_)) | not (pointer t) -> dropNames pe ps body
                        _ -> discard
 
@@ -460,25 +463,25 @@ percExpr pe live expr
       -- the duplications at the start of `e1` come before the `let`, so that it binds a value
       -- where it can (such as a unique one)
       Let x t e1 e2
-        -> do let pe2 = bind pe [(x,V t)]
+        -> do let pe2 = bind pe (bindTys x t)
               (u2,e2') <- percB pe2 live e2
-              e2'' <- enter pe2 (S.union live u2) (ownedOf pe [(x,V t)]) e2'
-              let u2' = removeWithin x u2
+              e2'' <- enter pe2 (S.union live u2) (ownedOf pe (bindTys x t)) e2'
+              let u2' = foldr removeWithin u2 (bindPaths x)
               (u1,e1') <- percE pe (S.union live u2') e1
               return (S.union u1 u2', hoistDups (\e1'' -> Let x t e1'' e2'') e1')
       -- a persistent root, which holds no reference
-      LetGlob x@(Path r _) g ts e
+      LetGlob x g ts e
         -> do t <- liftE (globType (peEnv pe) g ts)
-              let pe' = (bind pe [(x,V t)]){ peBorrowed = S.insert r (peBorrowed pe) }
+              let pe' = (bind pe (bindTys x t)){ peBorrowed = S.union (S.fromList [r | Path r _ <- bindPaths x]) (peBorrowed pe) }
               (u,e') <- percE pe' live e
-              return (removeWithin x u, LetGlob x g ts e')
+              return (foldr removeWithin u (bindPaths x), LetGlob x g ts e')
       Call f tys vs
         -> do (u,k,vs',ending) <- consume pe live (zip (paramModes (peEnv pe) f (length vs)) vs)
               let call = Call f tys vs'
               if null ending then return (u,k call)
-                else do r <- fresh "r"
-                        t <- resultOfCall pe f tys
-                        (,) u . k . Let r t call <$> enter pe live ending (Done (Ret (Var r)))
+                else do t <- resultOfCall pe f tys
+                        r <- bindAt t <$> fresh "r"
+                        (,) u . k . Let r t call <$> enter pe live ending (Done (Ret (bindVal r t)))
       Jump j ts vs
         -> do (ms,cs) <- maybe (fail ("unknown join point " ++ show j)) return (M.lookup j (peJoins pe))
               operation pe live (zip ms vs ++ [(captureMode pe c,Var c) | c <- cs]) (Jump j ts . take (length vs))
@@ -505,7 +508,7 @@ percExpr pe live expr
       CastEv u t e -> fmap (CastEv u t) <$> percE pe live e
       Exceptional e -> fmap Exceptional <$> percE pe live e
       Total k e
-        -> do let pe' = bind pe [(k,V (VScan SWorld))]
+        -> do let pe' = bind pe [(k,S SWorld)]
               (u,e') <- percB pe' live e
               (,) (removeWithin k u) . Total k <$> enter pe' (S.union live u) [k] e'
       CaseLit v alts def
@@ -522,7 +525,7 @@ percExpr pe live expr
       Lock z e
         -> do g' <- liftE (lockGamma (peGamma pe) z)
               let pe' = pe{ peGamma = g' }
-                  children = [x | x <- [child z SContents, child z SCredit], M.member x g']
+                  children = [x | x <- [child z SScan, child z SRaw, child z SCredit], M.member x g']
               (u,e') <- percB pe' live e
               let uses = S.union (removeWithin z u) (usesOf pe [z] `S.difference` live)
                   owner = aliased pe z
@@ -533,7 +536,7 @@ percExpr pe live expr
       _ | Just ds <- destructVOf expr
         -> do let v = dsScrut ds
               t <- typeOfV pe v
-              tss <- liftE (altTypes (peEnv pe) (V t) expr)
+              tss <- liftE (altTypesV (peEnv pe) t expr)
               let branch (xs,e) ts = Branch (bind pe{ peBorrowed = S.union (S.fromList [r | Path r _ <- xs]) (peBorrowed pe) } (zip xs ts)) xs [] e
               (u,es) <- branches pe live (usesOf pe (S.toList (fvV v))) (zipWith branch (dsAlts ds) tss) []
               return (u,dsBuild ds v es)
@@ -561,9 +564,8 @@ percRead pe live x expr
               return (u,Read x (leadingRead expr) (fmap (dsBuild ds x) . k))
         | Just ds <- destructVOf expr
         -> do t <- typeOfV pe (Var x)
-              tss <- liftE (altTypes (peEnv pe) (V t) expr)
-              let scrut = if rawProjection t expr then S.empty else usesOf pe [x]
-              (u,k) <- branchesB pe live scrut [Branch (bind pe (zip xs ts)) xs [] e | ((xs,e),ts) <- zip (dsAlts ds) tss]
+              tss <- liftE (altTypesV (peEnv pe) t expr)
+              (u,k) <- branchesB pe live (usesOf pe [x]) [Branch (bind pe (zip xs ts)) xs [] e | ((xs,e),ts) <- zip (dsAlts ds) tss]
               return (u,Read x (leadingRead expr) (fmap (dsBuild ds (Var x)) . k))
       _ -> fail ("not a read: " ++ show expr)
 
@@ -612,7 +614,7 @@ dupsOf pe xs = concat <$> mapM one xs
     one x = do t <- tyOfVar pe x
                case t of
                  _ | trivialVar pe x || persistent pe x -> return []
-                 V (VScan (SCell _ _)) -> fail ("duplication of a cell: " ++ show x)
+                 S (SCell _ _) -> fail ("duplication of a cell: " ++ show x)
                  _ -> return [x]
 
 -- values
@@ -677,9 +679,9 @@ useVal _ _ Borrowed i v = return (id,i,v)
 useVal pe moving Unique i v
   = do (k,j,w) <- useVal pe moving Owned i v
        case w of
-         Var x | Just (V t@(VScan SContext{})) <- M.lookup x (peGamma pe)
+         Var x | Just (S t@SContext{}) <- M.lookup x (peGamma pe)
            -> do c <- fresh "ctx"
-                 return (k . Let c t (CtxCopy w),j,Var c)
+                 return (k . Let (scanBind c) (VScan t) (CtxCopy w),j,Var c)
          _ -> return (k,j,w)
 useVal pe moving Owned i val
   = case val of

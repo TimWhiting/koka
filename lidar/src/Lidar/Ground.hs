@@ -37,7 +37,7 @@ import Lidar.Types( inst )
 
 -- | The body of a ground value: its bindings, in order, and its result. The values of the
 -- bindings and the result only use the variables bound before them.
-data Ground = Ground{ groundBinds :: [(Path,VType,GroundBind)], groundResult :: GroundBind }
+data Ground = Ground{ groundBinds :: [(Bind,VType,GroundBind)], groundResult :: GroundBind }
             deriving (Show)
 
 data GroundBind = GValue VVal               -- ^ a ground value
@@ -96,14 +96,15 @@ groundBody constEval sigs globals body
                         Just ((x,inst tvs tys t,GGlob g tys) : b2, r2)
                 -- a cast binds its scrutinee at the target type
                 LetCast v b x e' -> do (b2,r2) <- chain e'
-                                       Just ((x,VScan (SPtr b),GValue v) : b2, r2)
+                                       let t = VScan (SPtr b)
+                                       Just ((bindAt t x,t,GValue v) : b2, r2)
                 Dup _ _ e' -> chain e'
                 _ -> Nothing
     -- each binding uses only the variables bound before it
     checkBinds bound binds
       = case binds of
           [] -> Just bound
-          (x,_,b):rest | all (groundV bound) (bindVals b) -> checkBinds (S.insert x bound) rest
+          (x,_,b):rest | all (groundV bound) (bindVals b) -> checkBinds (S.union (S.fromList (bindPaths x)) bound) rest
           _ -> Nothing
 
 -- | Whether a value is ground, given the ground variables in scope.

@@ -21,7 +21,7 @@ import Lidar.Syntax
 import Lidar.Passes.Common( defGamma, descendTyped, lamsTyped, NameSupply, freshFor, freshNameFrom, perBody, renameE )
 import Lidar.Traversal( bindersE, descendE, fvA, fvE, fvV, hasRegion )
 import Lidar.Env( Env, envOf, M, evalM, liftE, state )
-import Lidar.Query( Gamma, inferVar, tokenTy )
+import Lidar.Query( Gamma, bindParams, inferVar, tokenTy )
 
 type P a = M () NameSupply a
 
@@ -34,19 +34,20 @@ contifyProgram prog = perBody (\d -> evalM (contifyE (envOf prog) (defGamma d) (
 contifyE :: Env -> Gamma -> VExpr -> P VExpr
 contifyE env g expr
   = case expr of
-      Let f _ (Ret (Ptr _ lam@(Lam ps _ body))) rest
-        | tailOnly f rest
+      Let f0 _ (Ret (Ptr _ lam@(Lam ps _ body))) rest
+        | let f = bindScan f0
+        , tailOnly f rest
         , not (hasRegion body && any tokenTy (M.elems g))   -- no `[total]` region in token-threaded code
         , let captures = S.toList (fvA lam)
         , all (`notElem` bindersE rest) (f:captures)
         -> do ts <- mapM (liftE . inferVar g) captures
-              case sequence [case t' of V v -> Just v; A _ -> Nothing | t' <- ts] of
+              case traverse varType ts of
                 Just vs -> do j <- fresh "join"
                               qs <- mapM (const (root <$> fresh "capture")) captures
                               let sub = M.fromList (zip captures qs)
-                                  params = ps ++ zipWith (\q v -> (q,Owned,v)) qs vs
+                                  params = ps ++ zipWith (\q v -> (bindAt v q,Owned,v)) qs vs
                                   closed = renameE sub body
-                              body' <- contifyE env (M.fromList [(x,V v) | (x,_,v) <- params]) closed
+                              body' <- contifyE env (bindParams params M.empty) closed
                               rest' <- contifyE env g (redirect f j (map Var captures) rest)
                               return (Join j [] params body' rest')
                 Nothing -> descend
@@ -64,11 +65,11 @@ tailOnly :: Path -> VExpr -> Bool
 tailOnly f e = occurs e && tails e
   where
     occurs b = f `S.member` fvE b
-    bodyOk ps e1 = f `elem` [x | (x,_,_) <- ps] || not (occurs e1)
+    bodyOk ps e1 = f `elem` paramPaths ps || not (occurs e1)
     tails b
       | Just vs <- callOf f b = all (S.notMember f . fvV) vs
       | otherwise = case b of
-          Let x _ e1 e2 -> not (occurs e1) && (x == f || tails e2)
+          Let x _ e1 e2 -> not (occurs e1) && (f `elem` bindPaths x || tails e2)
           Gen{} -> not (occurs b)
           CastEv{} -> not (occurs b)
           Exceptional{} -> not (occurs b)

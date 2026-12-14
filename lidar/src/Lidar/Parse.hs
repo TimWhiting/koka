@@ -361,45 +361,48 @@ aP = tyP >>= asA
 vP :: P VType
 vP = tyP >>= asV
 
-asA :: Ty -> P AType
-asA t = case t of
-          A a -> return a
-          V v -> fail ("expecting a boxed type instead of " ++ ppr v)
+-- a type as it is read: boxed or unboxed
+data PTy = PA AType | PV VType
 
-asV :: Ty -> P VType
+asA :: PTy -> P AType
+asA t = case t of
+          PA a -> return a
+          PV v -> fail ("expecting a boxed type instead of " ++ ppr v)
+
+asV :: PTy -> P VType
 asV t = case t of
-          V v -> return v
-          A a -> fail ("expecting an unboxed type instead of " ++ ppr a)
+          PV v -> return v
+          PA a -> fail ("expecting an unboxed type instead of " ++ ppr a)
 
 -- Boxed and unboxed types share parts of their syntax, so they are parsed together.
-tyP :: P Ty
+tyP :: P PTy
 tyP = choice
-        [ do kw "forall"; vs <- many1 tvarP; sym "."; A . AForall vs <$> aP
+        [ do kw "forall"; vs <- many1 tvarP; sym "."; PA . AForall vs <$> aP
         , do t <- baseTyP
-             t' <- (sym "*" >> (V . VScan . SPtr <$> asA t)) <|> return t
+             t' <- (sym "*" >> (PV . VScan . SPtr <$> asA t)) <|> return t
              nullable t' ]
   where
-    nullable t = (sym "?" >> (asV t >>= nullable . V . orNull)) <|> return t
+    nullable t = (sym "?" >> (asV t >>= nullable . PV . orNull)) <|> return t
 
-baseTyP :: P Ty
+baseTyP :: P PTy
 baseTyP
   = choice
-      [ kw "Box" >> (A . ABox <$> parensP vP)
-      , kw "Scalar" >> (A . AScalar <$> parensP rawP)
-      , A AUnit <$ tokenP (\t -> if t == TInt 1 then Just () else Nothing)
-      , do (s,r) <- pairP vP; V <$> either fail return (pairType s r)
-      , V unitV <$ kw "I"
-      , V (VScan SWorld) <$ kw "World"
-      , V . VRaw . RRaw <$> rawP
+      [ kw "Box" >> (PA . ABox <$> parensP vP)
+      , kw "Scalar" >> (PA . AScalar <$> parensP rawP)
+      , PA AUnit <$ tokenP (\t -> if t == TInt 1 then Just () else Nothing)
+      , do (s,r) <- pairP vP; PV <$> either fail return (pairType s r)
+      , PV unitV <$ kw "I"
+      , PV (VScan SWorld) <$ kw "World"
+      , PV . VRaw . RRaw <$> rawP
       , do (f,n) <- (do kw "reuse"; sym "!"; n <- intP; return (Full,n)) <|> ((,) MaybeEmpty <$> numbered "reuse")
-           V . VScan . SReuse f n <$> optionMaybe contentsP
-      , do kw "ctx"; f <- option MaybeEmpty (Full <$ sym "+"); sym "<"; a <- aP; sym ","; b <- aP; sym ">"; return (V (VScan (SContext f a b)))
-      , do n <- numbered "cell"; V . VScan . SCell n <$> anglesP aP
-      , do v <- tvarP; mts <- optionMaybe (anglesP (commaSep aP)); return (A (maybe (AVar v) (AApp v) mts))
-      , A AAny <$ kw "any"
-      , A (APrim PInt) <$ kw "int"
-      , A (APrim PString) <$ kw "string"
-      , do n <- nameP; ts <- option [] (anglesP (commaSep aP)); return (A (ACon (globalName n) ts))
+           PV . VScan . SReuse f n <$> optionMaybe contentsP
+      , do kw "ctx"; f <- option MaybeEmpty (Full <$ sym "+"); sym "<"; a <- aP; sym ","; b <- aP; sym ">"; return (PV (VScan (SContext f a b)))
+      , do n <- numbered "cell"; PV . VScan . SCell n <$> anglesP aP
+      , do v <- tvarP; mts <- optionMaybe (anglesP (commaSep aP)); return (PA (maybe (AVar v) (AApp v) mts))
+      , PA AAny <$ kw "any"
+      , PA (APrim PInt) <$ kw "int"
+      , PA (APrim PString) <$ kw "string"
+      , do n <- nameP; ts <- option [] (anglesP (commaSep aP)); return (PA (ACon (globalName n) ts))
       , sym "(" >> parenTyP ]
 
 rawP :: P Raw
@@ -419,16 +422,16 @@ contentsP = bracketsP (do k <- (Nothing <$ kw "_") <|> (Just <$> intP)
 
 -- after an opening parenthesis: an existential, a type function, a sum, a lazy sum, the
 -- parameters of a function, a sum or product of unboxed types, or a type in parentheses
-parenTyP :: P Ty
+parenTyP :: P PTy
 parenTyP
   = choice
       [ do kw "exists"; vs <- many1 tvarP; sym "."; b <- vP; sym ")"
            case b of
-             VScan s -> return (V (VScan (SExists vs s)))
+             VScan s -> return (PV (VScan (SExists vs s)))
              _ -> fail ("an existential over a type that is not a scan type: " ++ ppr b)
-      , do sym "\\"; vs <- many1 tvarP; sym "."; b <- aP; sym ")"; return (A (ALam vs b))
+      , do sym "\\"; vs <- many1 tvarP; sym "."; b <- aP; sym ")"; return (PA (ALam vs b))
       , sym ")" >> funTail []
-      , do ts <- sepBy1 sumAlt (sym "+"); sym ")"; return (A (ASum ts))
+      , do ts <- sepBy1 sumAlt (sym "+"); sym ")"; return (PA (ASum ts))
       , do m <- modeP; l <- optionMaybe (try (labelP <* sym ":")); t <- tyP; components m l t ]
   where
     sumAlt = do i <- try (intP <* sym ":"); t <- aP; return (i,t)
@@ -440,15 +443,15 @@ parenTyP
                ts <- mapM (\(l',s) -> (,) l' <$> asV s) ((l,t) : rest)
                let made = if op == "+" then sortedSum [(maybe (tagCon i) (Con . labelName) l', s) | (i,(l',s)) <- zip [0..] ts]
                                        else sortedProd [(maybe (posField i) (Field . labelName) l', s) | (i,(l',s)) <- zip [0..] ts]
-               maybe (fail "a sum or product of mixed sorts") (return . V) made
-          , do sym "~>"; s <- aP; sym ")"; a <- asA t; return (A (ALazy a s))
+               maybe (fail "a sum or product of mixed sorts") (return . PV) made
+          , do sym "~>"; s <- aP; sym ")"; a <- asA t; return (PA (ALazy a s))
           , do sym ","; ps <- sepBy1 ((,) <$> modeP <*> tyP) (sym ","); sym ")"; funTail ((m,t) : ps)
-          , sym ")" >> (funTail [(m,t)] <|> (A <$> asA t)) ]
+          , sym ")" >> (funTail [(m,t)] <|> (PA <$> asA t)) ]
     opP = try (do sym "("; op <- ("+" <$ sym "+") <|> ("x" <$ kw "x"); sym ")"; return op)
     funTail ps = do sym "->"
                     r <- vP
                     ps' <- mapM (\(m,t) -> (,) m <$> asV t) ps
-                    return (A (AFun ps' r))
+                    return (PA (AFun ps' r))
 
 --------------------------------------------------------------------------
 -- Values
@@ -511,8 +514,12 @@ aValP
       , atomAValP ]
 
 -- the parameters of a function, closure or join point, which are roots
-paramsP :: P [(Path,Mode,VType)]
-paramsP = parensP (commaSep (do m <- modeP; raw <- pathP; sym ":"; t <- vP; x <- rootBinder raw; return (x,m,t)))
+paramsP :: P [(Bind,Mode,VType)]
+paramsP = parensP (commaSep (do m <- modeP; raws <- pairP pathP; sym ":"; t <- vP; x <- rootBinds raws; return (x,m,t)))
+
+-- the binder of a V, `⟨x | y⟩`, of two roots
+rootBinds :: (RawPath,RawPath) -> P Bind
+rootBinds (x,y) = Bind <$> rootBinder x <*> rootBinder y
 
 --------------------------------------------------------------------------
 -- Expressions
@@ -565,11 +572,13 @@ letP
       [ kw "scalar" >> unscalar
       , kw "ptr" >> (do raw <- pathP; sym "="; v <- valP; kw "in"; x <- childBinder v (const SDeref) raw; Deref v x <$> exprP)
       , kw "cast" >> (do b <- bracketsP aP; raw <- pathP; sym "="; v <- valP; kw "in"; x <- childBinder v (const SCast) raw; LetCast v b x <$> exprP)
-      , kw "glob" >> (do raw <- pathP; sym "="; g <- globalName <$> nameP; ts <- option [] tyArgsP; kw "in"
-                         x <- rootBinder raw
+      , kw "glob" >> (do raws <- pairP pathP; sym "="; g <- globalName <$> nameP; ts <- option [] tyArgsP; kw "in"
+                         x <- rootBinds raws
                          LetGlob x g ts <$> exprP)
       , kw "fold" >> destruct Unfold SFold
-      , kw "box" >> destruct Unbox SContents
+      , kw "box" >> (do (rs,rr) <- pairP pathP; sym "="; z <- localP; kw "in"
+                        x <- Bind <$> childBinder (Var z) (const SScan) rs <*> childBinder (Var z) (const SRaw) rr
+                        Unbox z x <$> exprP)
       , kw "pack" >> (do vs <- bracketsP (commaSep tvarP); raw <- pathP; sym "="; v <- valP; kw "in"
                          x <- childBinder v (const SPack) raw
                          Unpack v vs x <$> exprP)
@@ -577,18 +586,20 @@ letP
       , kw "@copy" >> (do (raw,z) <- takeBlock; r <- rootBinder raw; CopyCredit z r <$> exprP)
       , kw "@alloc" >> (do (raw,z) <- takeBlock; r <- rootBinder raw; AllocCredit z r <$> exprP)
       , kw "lock" >> (do (raw,z) <- takeBlock; _ <- bind raw (child z SCredit); Lock z <$> exprP)
+      , do raws <- pairP pathP; sym ":"; typed raws
       , do raw <- pathP
-           (sym ":" >> typed raw) <|> (sym "=" >> (reuseBox raw <|> proj raw)) ]
+           sym "="
+           reuseBox raw <|> proj raw ]
   where
     unscalar = do raw <- pathP; sym "="; z <- localP; kw "in"; x <- rootBinder raw; Unscalar z x <$> exprP
     destruct form step = do raw <- pathP; sym "="; z <- localP; kw "in"; x <- childBinder (Var z) (const step) raw; form z x <$> exprP
     takeBlock = do raw <- pathP; sym "="; z <- localP; kw "in"; return (raw,z)
-    typed raw = do t <- vP
-                   sym "="
-                   x <- rootBinder raw
-                   e1 <- exprP
-                   kw "in"
-                   Let x t e1 <$> exprP
+    typed raws = do t <- vP
+                    sym "="
+                    x <- rootBinds raws
+                    e1 <- exprP
+                    kw "in"
+                    Let x t e1 <$> exprP
     reuseBox raw = do kw "reuse"; t <- localP; kw "in"; r <- rootBinder raw; ReuseBox t r <$> exprP
     proj raw = do (v,i) <- projected
                   kw "in"
@@ -605,7 +616,7 @@ data Alt = AltV Int Path VExpr
          | AltA Int Path VExpr
          | AltRest (Maybe Path) VExpr
          | AltLit Lit VExpr
-         | AltOpen Name [Path] VExpr
+         | AltOpen Name [Bind] VExpr
 
 caseP :: P VExpr
 caseP = do v <- valP
@@ -634,12 +645,14 @@ altP cons v tags
              <|> (do raw <- pathP; sym "->"; x <- childBinder v (const (restStep tags)) raw; AltRest (Just x) <$> exprP)
       , do l <- litP; sym "->"; AltLit l <$> exprP
       , do c <- globalName <$> nameP
-           raws <- parensP (commaSep pathP)
+           raws <- parensP (commaSep (pairP pathP))
            sym "->"
-           xs <- openBinders c raws
-           AltOpen c xs <$> exprP ]
+           xs <- openBinders c (map fst raws)
+           ys <- mapM (rootBinder . snd) raws
+           AltOpen c (zipWith Bind xs ys) <$> exprP ]
   where
-    -- the fields of the product `v.C`, or `v.C` itself if there is one (`Traversal.openSteps`)
+    -- the scan parts of the fields of the product `v.C`, or `v.C` itself if there is one
+    -- (`Traversal.openSteps`)
     openBinders c raws
       = case raws of
           [raw] -> sequence [childBinder v (const (SOpen c)) raw]
@@ -767,7 +780,7 @@ funP = do inl <- option InlineAuto ((InlineAlways <$ kw "inline") <|> (InlineNev
                     when (pa /= allPasses) (fail "a function without a body that opts out of passes")
                     ts <- mapM unnamed ps; return (ISig n (SigFun tvs ts q r fip)))
   where
-    param = do m <- modeP; mx <- optionMaybe (try (pathP <* sym ":")); t <- vP; x <- traverse rootBinder mx; return (m,x,t)
+    param = do m <- modeP; mx <- optionMaybe (try (pairP pathP <* sym ":")); t <- vP; x <- traverse rootBinds mx; return (m,x,t)
     named (m,mx,t) = maybe (fail "a parameter without a name") (\x -> return (x,m,t)) mx
     unnamed (m,mx,t) = maybe (return (m,t)) (const (fail "a named parameter of a function without a body")) mx
 

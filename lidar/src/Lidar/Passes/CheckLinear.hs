@@ -28,8 +28,9 @@
   the scrutinee (`Nothing`), the scrutinee needs no references: its net count is free to agree with
   the other returning alternatives or, when they all prove it trivial, with its enclosing scope.
   A destructuring of a variable therefore needs no mode: it only reads the scrutinee, and its alternatives consume the children
-  they take over. `Unbox` and `Unscalar` copy the raw part into an unrestricted root.
-  Only the scan part is a child of the box. The binders of a destructuring of a value that is
+  they take over. `Unscalar` copies the raw part into an unrestricted root. The parts `z.scan`
+  and `z.raw` that `Unbox` binds are children of the box, but only `z.scan` holds references:
+  `z.raw`, as every variable of a raw type, is unrestricted. The binders of a destructuring of a value that is
   not a variable are borrowed roots, which borrow the variables of the value for the whole
   alternative.
 
@@ -106,10 +107,10 @@ import Data.Functor.Const( Const(..) )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Traversal( child, descendV, destructAOf, destructVOf, dsAlts, dsScrut, fieldsAt, fvA, joinCaptures, joinRecCaptures, sameBlock, sibling, stepsFrom, within )
-import Lidar.Types( checkDupType, prodV )
-import Lidar.Passes.Common( paramModes, prefixes, rawProjection, resultMode, trivialTy, trivialVarIn )
+import Lidar.Types( checkDupType, prodV, scanPart )
+import Lidar.Passes.Common( paramModes, prefixes, resultMode, trivialTy, trivialVarIn )
 import Lidar.Env( Env(..), envOf, M, ask, evalM, get, gets, liftE, local, modify )
-import Lidar.Query( Gamma, bindAll, borrowedVars, inferV, globType, inferA, inferVar, altTypes, destructGamma, copyCreditGamma, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma )
+import Lidar.Query( Gamma, bindAll, bindParams, sortedTy, borrowedVars, inferV, globType, inferA, inferVar, altTypes, destructGamma, copyCreditGamma, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma )
 
 -- A join capture may be passed even as unique, so its uses are checked as if it were
 -- (`ownerMode`): the jump then makes the same use of it in the enclosing scope. Keep its
@@ -178,23 +179,23 @@ checkDef :: Env -> Def -> Either String ()
 checkDef env def
   = case def of
       DefFun _ _ args q _ body _ _
-        -> run (M.fromList [(x,V t) | (x,_,t) <- args]) (params env args) q body
+        -> run (bindParams args M.empty) (params env args) q body
       DefVal _ _ _ _ body -> run M.empty [] Owned body
   where
     run g ps q body = evalM (closed ps (checkE env g M.empty q body)) (LinearEnv M.empty []) (Children S.empty M.empty S.empty)
 
 -- the parameters that are not of a trivial type
-params :: Env -> [(Path,Mode,VType)] -> [(Path,Mode)]
-params env ps = [(x,m) | (x,m,t) <- ps, not (trivialTy env (V t))]
+params :: Env -> [(Bind,Mode,VType)] -> [(Path,Mode)]
+params env ps = [(y,m) | (x,m,t) <- ps, (y,ty) <- bindTys x t, not (trivialTy env ty)]
 
 -- The product that a destructuring of `z` with binders `bs` takes apart, with its type: `z`
--- for a projection, and `z.C`, the fields of the binders, for `[case-open]`.
+-- for a projection, and `z.C`, the scan parts of the fields of the binders, for `[case-open]`
+-- with several fields (their raw parts are roots).
 destructed :: Gamma -> Path -> [(Path,Ty)] -> Maybe (Path,VType)
 destructed g z@(Path _ zs) bs
-  = case (M.lookup z g, bs) of
-      (Just (V t), _) -> Just (z,t)
-      (_, (Path _ ss,_):_:_) | (SOpen c : _) <- drop (length zs) ss
-        -> Just (child z (SOpen c), prodV [t | (_,V t) <- bs])
+  = case (M.lookup z g >>= varType, [(c,s) | (Path _ ss,S s) <- bs, SOpen c : _ : _ <- [drop (length zs) ss]]) of
+      (Just t, _) -> Just (z,t)
+      (_, fs@((c,_):_)) -> Just (child z (SOpen c), prodV [VScan s | (_,s) <- fs])
       _ -> Nothing
 
 -- references
@@ -329,7 +330,8 @@ alternative s
       SDeref -> False
       SCast -> False
       SFold -> False
-      SContents -> False
+      SScan -> False
+      SRaw -> False
       SCredit -> False
 
 -- The references needed at and below the alternative `a` of a variable, as references needed at
@@ -561,7 +563,7 @@ ownedA env g val
         -> do unless (all (\(_,m,_) -> m == Owned) ps) (fail ("closure with parameters that are not owned: " ++ show val))
               let caps = S.toList (fvA val)
               closed ([(x,Owned) | x <- caps, not (trivialVarIn env g x)] ++ params env ps)
-                     (checkE env (bindAll [(x,V t) | (x,_,t) <- ps] g) M.empty Owned e)
+                     (checkE env (bindParams ps g) M.empty Owned e)
               uses (map (consume env g) caps)
       UnitA -> return noUse
       InjA _ _ v -> ownedA env g v
@@ -613,11 +615,8 @@ checkE env g js q expr@(Unscalar z x e)
        [[tx]] <- liftE (altTypes env t expr)
        before (readVar env g z) (checkE env (bindAll [(x,tx)] g) js q e)
 checkE env g js q expr
-  | Proj (Var z) _ x e <- expr, Just (V t) <- M.lookup z g, rawProjection t expr
-  = do [[tx]] <- liftE (altTypes env (V t) expr)
-       checkE env (M.insert x tx g) js q e
   | Just ds <- destructAOf expr = destructE (liftE (inferVar g (dsScrut ds))) (Var (dsScrut ds)) (dsAlts ds)
-  | Just ds <- destructVOf expr = destructE (V <$> liftE (inferV env g (dsScrut ds))) (dsScrut ds) (dsAlts ds)
+  | Just ds <- destructVOf expr = destructE (liftE (inferV env g (dsScrut ds) >>= sortedTy)) (dsScrut ds) (dsAlts ds)
   where
     destructE infer v alts
       = do t <- infer
@@ -631,16 +630,17 @@ checkE env g js q expr
       Ret v | q == Unique -> uniqueV env g v
             | otherwise -> ownedV env g v
       -- the binder is unique if it is used as unique (and the expression's result is unique)
-      Let x t e1 e2 -> do u2 <- withOwners [(x,Owned)] (checkE env (M.insert x (V t) g) js q e2)
-                          let m = if S.member x (uUnique u2) then Unique else Owned
-                          rest <- leave [(x,m) | not (trivialTy env (V t))] u2
+      Let x t e1 e2 -> do let bs = bindTys x t
+                          u2 <- withOwners [(bindScan x,Owned)] (checkE env (bindAll bs g) js q e2)
+                          let m = if S.member (bindScan x) (uUnique u2) then Unique else Owned
+                          rest <- leave [(y,m) | (y,ty) <- bs, not (trivialTy env ty)] u2
                           u1 <- checkE env g M.empty m e1
                           andThen u1 rest
       -- a persistent root, which holds no reference
-      LetGlob x@(Path r _) y ts e
+      LetGlob x y ts e
         -> do t <- liftE (globType env y ts)
-              modify (\tr -> tr{ chPersistent = S.insert r (chPersistent tr) })
-              roots env Borrowed [(x,V t)] (checkE env (M.insert x (V t) g) js q e)
+              modify (\tr -> tr{ chPersistent = S.union (S.fromList [r | Path r _ <- bindPaths x]) (chPersistent tr) })
+              roots env Borrowed (bindTys x t) (checkE env (bindAll (bindTys x t) g) js q e)
       -- control never gets here, so every reference counts as consumed
       Unreachable _ _ -> return noUse{ uDiverges = True }
       Call f _ vs -> do when (q == Unique && resultMode env f /= Unique)
@@ -652,7 +652,7 @@ checkE env g js q expr
       -- the captured variables that are not descendants of other captured variables, including those
       -- of the join points that the body jumps to
       Join j _ ps e1 e2
-                        -> do let fvs = S.toList (joinCaptures (maybe S.empty joinVars . (`M.lookup` js)) [x | (x,_,_) <- ps] e1)
+                        -> do let fvs = S.toList (joinCaptures (maybe S.empty joinVars . (`M.lookup` js)) (paramPaths ps) e1)
                               tr <- get
                               let xs = [x | x <- fvs, not (trivialVarIn env g x), not (any (\y -> y /= x && x `within` y) fvs)]
                                   -- the captures by their keys: one for each key (a cast `z.cast` is all
@@ -662,7 +662,7 @@ checkE env g js q expr
                               modes <- mapM (modeOf enclosingMode) xs
                               let capturedOwners = M.fromList (zip xs (map Capture modes))
                               u <- local (\ctx -> ctx{ owners = capturedOwners }) $ withOwners (params env ps)
-                                         (checkE env (bindAll [(x,V t) | (x,_,t) <- ps] g) js q e1)
+                                         (checkE env (bindParams ps g) js q e1)
                               outer <- leave (params env ps) u
                               caps <- concat <$> mapM (captured outer) reps
                               -- A call in the body can both consume and borrow the same
@@ -677,7 +677,7 @@ checkE env g js q expr
         -> do let fvs = S.toList (joinRecCaptures ds)
                   caps = [(x,Borrowed) | x <- fvs, not (trivialVarIn env g x), not (any (\y -> y /= x && x `within` y) fvs)]
                   group = M.fromList [(j,JoinUse (S.fromList (map fst caps)) [m | (_,m,_) <- ps] caps noUse) | JoinDef j _ ps _ <- ds]
-              forM_ ds $ \(JoinDef _ _ ps e1) -> closed (params env ps ++ caps) (checkE env (bindAll [(x,V t) | (x,_,t) <- ps] g) group q e1)
+              forM_ ds $ \(JoinDef _ _ ps e1) -> closed (params env ps ++ caps) (checkE env (bindParams ps g) group q e1)
               checkE env g (M.union group js) q e
       App f vs -> do ft <- liftE (inferVar g f)
                      case ft of
@@ -693,7 +693,7 @@ checkE env g js q expr
       ReuseBox t r e -> do tr <- get
                            when (persistent tr t) (fail ("reuse of a persistent variable: " ++ show t))
                            g' <- liftE (reuseBoxGamma g t r)
-                           before (useVar env g Borrowed (-1) True (child t SContents))
+                           before (useVar env g Borrowed (-1) True (child t SScan))
                                   (before (consume env g t) (roots env Owned [(r,g' M.! r)] (checkE env g' js q e)))
       Free r e -> before (consume env g r) (checkE env g js q e)
       Dup n x e -> do liftE (inferVar g x >>= checkDupType)
@@ -738,7 +738,7 @@ checkE env g js q expr
       -- the region makes its token, which its body consumes
       Exceptional e -> checkE env g M.empty q e
       Total k e -> do ownedResult expr
-                      leave [(k,Owned)] =<< withOwners [(k,Owned)] (checkE env (M.insert k (V (VScan SWorld)) g) M.empty Owned e)
+                      leave [(k,Owned)] =<< withOwners [(k,Owned)] (checkE env (M.insert k (S SWorld) g) M.empty Owned e)
       Plug c v -> ownedResult expr >> uses [uniqueV env g c, ownedV env g v]
       -- after `Passes.LazyUpdate`, only a cell is memoized (not `[memoize-ptr]`)
       Memoize c _ _ v -> do tc <- liftE (inferV env g c)
@@ -803,7 +803,7 @@ destruct env g js q nulls v alts
                     alt zc bs e
                       = do let ts = [x | (x,t) <- bs, trivialTy env t]
                                fields = [(p,fieldsAt p t) | Just (p,t) <- [destructed g z bs]]
-                           modify (record ([(x,trivialVarIn env (bindAll bs g) x) | (x,_) <- bs] ++ [(y,trivialTy env (V u)) | (_,fs) <- fields, (y,_,u) <- fs])
+                           modify (record ([(x,trivialVarIn env (bindAll bs g) x) | (x,_) <- bs] ++ [(y,trivialTy env (S (scanPart u))) | (_,fs) <- fields, (y,_,u) <- fs])
                                           [(p,[y | (y,_,_) <- fs]) | (p,fs@(_:_)) <- fields])
                            tr <- get
                            let whole = not (trivialVarIn env g z) && (any ((== zc) . key tr) ts || (nulls && null bs))

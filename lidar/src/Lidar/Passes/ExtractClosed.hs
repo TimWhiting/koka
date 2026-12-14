@@ -62,7 +62,7 @@ import Lidar.Types( Types(ftv), inst, isPtr )
 import Lidar.Traversal( descendA, descendV, descendAll, descendE, fvA, fvE, fvV, globalsE, globalsV, sameBlock, stepsFrom, within )
 import Lidar.Ground( GroundBind(..), bindVals )
 import Lidar.Env( Env(..), envOf, M, ask, evalM, liftE )
-import Lidar.Query( Gamma, reuseDef )
+import Lidar.Query( Gamma, reuseDef, sortedTy )
 import Lidar.Passes.Common( recGroups, paramModes, trivialTy, defGamma, typedChildren, NameSupply, dropValue, freshFor, freshPathFrom, mapAll, renameE, renameV, scopeOf, tvarsV )
 
 -- | Extract the closed ground values and calls of the functions of a program that do not opt
@@ -103,12 +103,12 @@ closedBody env constEval extractable group def
   = do -- the globals that lets stand for: those they read, then the extracted lets, in the
        -- order of binding, so that each finds its dependencies
        letNames <- foldM (\m x -> case letBody env gs m x of
-                                    Just b -> do g <- global constEval f b (fst3 (gs M.! x))
+                                    Just b -> do g <- global constEval (globalTypes gs m) f b (fst3 (gs M.! x))
                                                  return (M.insert x g m)
                                     Nothing -> return m)
                          (M.mapMaybe readOf gs) (sortOn index (filter (candidate gs) (M.keys gs)))
        let (body',operands) = extractOperands gs letNames (defBody def)
-       opNames <- mapM (\(_,v,t) -> global constEval f (Ret v) t) operands
+       opNames <- mapM (\(_,v,t) -> global constEval (globalTypes gs letNames) f (Ret v) t) operands
        let ops = M.fromList (zip (map placeholder [0 ..]) (zip opNames [v | (v,_,_) <- operands]))
            kept = keptLets gs letNames body'
        -- the rewritten body reads the new globals
@@ -154,9 +154,10 @@ closedLets sigs constEval extractable group body = (grounds,drops)
                  -> (M.insert x (t,GCall g tys vs,i) gs, M.insert x zs ds, mark vs)
              Right _ -> (gs,ds,recs)
     lets e = case e of
-               Let x t e1 e2 | Just _ <- callThenDrops e1 -> (x,t,Right e1) : lets e2
-               Let x t e1 _ -> (x,t,Right e1) : descend e
-               LetGlob x g tys e2 | Just (SigVal tvs t) <- M.lookup g sigs -> (x,inst tvs tys t,Left (g,tys)) : lets e2
+               Let x t e1 e2 | Just y <- bindVar x t, Just _ <- callThenDrops e1 -> (y,t,Right e1) : lets e2
+               Let x t e1 _ | Just y <- bindVar x t -> (y,t,Right e1) : descend e
+               LetGlob x g tys e2 | Just (SigVal tvs t) <- M.lookup g sigs, let t' = inst tvs tys t
+                                  , Just y <- bindVar x t' -> (y,t',Left (g,tys)) : lets e2
                _ -> descend e
     descend e = concat (getConst (descendAll (\_ e' -> Const [lets e']) e))
 
@@ -166,7 +167,8 @@ callThenDrops :: VExpr -> Maybe (Name,[AType],[VVal],[Path])
 callThenDrops e
   = case e of
       Call g tys vs -> Just (g,tys,vs,[])
-      Let r _ (Call g tys vs) rest -> do zs <- drops r rest
+      Let r t (Call g tys vs) rest -> do y <- bindVar r t
+                                         zs <- drops y rest
                                          Just (g,tys,vs,zs)
       _ -> Nothing
   where
@@ -256,12 +258,17 @@ expand gs names = go
                _ -> descendV goA go val
     goA a = case a of
               Lam ps r e -> do e' <- foldM capture e (S.toList (fvA a))
-                               Just (Lam ps r (readGlobals "c" (`elem` M.elems names) e'))
+                               Just (Lam ps r (readGlobals "c" (globalTypes gs names) e'))
               _ -> descendA pure goA go a
-    capture e x = case M.lookup x names of
-                    Just g -> Just (LetGlob x g [] (persist x e))
-                    Nothing -> do v <- go (Var x)
-                                  Just (Let x (fst3 (gs M.! x)) (Ret v) e)
+    capture e x = let t = fst3 (gs M.! x)
+                  in case M.lookup x names of
+                       Just g -> Just (LetGlob (bindAt t x) g [] (persist x e))
+                       Nothing -> do v <- go (Var x)
+                                     Just (Let (bindAt t x) t (Ret v) e)
+
+-- the types of the globals that closed lets stand for
+globalTypes :: Grounds -> M.Map Path Name -> M.Map Name VType
+globalTypes gs names = M.fromList [(g,fst3 (gs M.! x)) | (x,g) <- M.toList names]
 
 -- The body of the global of a closed let, given the globals that the lets before stand for (see
 -- `expand`). A closed call passes a let that stands for a global to a borrowed parameter,
@@ -292,8 +299,8 @@ noPtr val
 -- the same body, or a new one, initialised on demand if its body calls a function that is not
 -- constant-evaluated or reads (outside closures) a global other than those made before that are
 -- initialised when the program is loaded.
-global :: (Name -> Bool) -> Name -> VExpr -> VType -> State St Name
-global constEval f marked t
+global :: (Name -> Bool) -> M.Map Name VType -> Name -> VExpr -> VType -> State St Name
+global constEval tys f marked t
   = state $ \st ->
       case M.lookup key (stKeys st) of
         Just g -> (g,st)
@@ -307,16 +314,16 @@ global constEval f marked t
                             , stNext = stNext st + 1
                             , stAtLoad = (if onDemand then id else S.insert g) (stAtLoad st) })
   where
-    body = readGlobals "g" (const True) marked
+    body = readGlobals "g" tys marked
     key = show body ++ show t
 
 -- An expression in which `expand` named the globals it reads after them (its free variables
--- with names that satisfy the predicate), with `let glob`s that read them into variables with
--- the given prefix (a closure in the body of a global has its own, so that it shadows none).
-readGlobals :: String -> (Name -> Bool) -> VExpr -> VExpr
-readGlobals prefix isGlobal e = foldr (\(y,g) -> LetGlob y g []) (renameE (M.fromList [(root g,y) | (y,g) <- reads]) e) reads
+-- with the given types), with `let glob`s that read them into variables with the given prefix
+-- (a closure in the body of a global has its own, so that it shadows none).
+readGlobals :: String -> M.Map Name VType -> VExpr -> VExpr
+readGlobals prefix tys e = foldr (\(y,g,t) -> LetGlob (bindAt t y) g []) (renameE (M.fromList [(root g,y) | (y,g,_) <- reads]) e) reads
   where
-    reads = [(root (newHiddenName (prefix ++ show i)),g) | (i,g) <- zip [0 :: Int ..] [g | Path g [] <- S.toList (fvE e), isGlobal g]]
+    reads = [(root (newHiddenName (prefix ++ show i)),g,t) | (i,(g,t)) <- zip [0 :: Int ..] [(g,t) | Path g [] <- S.toList (fvE e), Just t <- [M.lookup g tys]]]
 
 -- A placeholder for the global of the i-th extracted operand.
 placeholder :: Int -> Name
@@ -331,7 +338,7 @@ extractOperands gs names body = (body',reverse ops)
     (body',ops) = runState (goE body) []
     goE :: VExpr -> State [(VVal,VVal,VType)] VExpr
     goE e = case e of
-              Let x t e1 e2 | M.member x gs -> Let x t e1 <$> goE e2
+              Let x t e1 e2 | Just y <- bindVar x t, M.member y gs -> Let x t e1 <$> goE e2
               _ -> descendE pure goV (\_ e' -> goE e') e
     goV :: VVal -> State [(VVal,VVal,VType)] VVal
     goV v = case operandType v of
@@ -364,7 +371,7 @@ keptLets gs names body = go S.empty (S.toList used)
       | otherwise = go (S.insert x seen) (depsOf gs x ++ xs)
     -- the body without its closed lets
     strip e = case e of
-                Let x _ _ e2 | M.member x gs -> strip e2
+                Let x t _ e2 | Just y <- bindVar x t, M.member y gs -> strip e2
                 _ -> runIdentity (descendAll (\_ e' -> Identity (strip e')) e)
 
 -- The body of a `let glob` that binds `x` in place of an owned variable: without the dups and
@@ -425,10 +432,10 @@ rewrite :: Env -> Grounds -> Dropped -> S.Set Path -> M.Map Path Name -> M.Map N
 rewrite env gs dropped kept letNames ops = go
   where
     go e = case e of
-             Let x _ _ e2 | Just (_,b,_) <- M.lookup x gs ->
-               case M.lookup x letNames of
-                 _ | not (S.member x kept) -> lose (consumedBy x b) =<< go e2
-                 Just g -> lose (consumedBy x b) =<< typedChildren go (LetGlob x g [] (persist x e2))
+             Let x t _ e2 | Just y <- bindVar x t, Just (_,b,_) <- M.lookup y gs ->
+               case M.lookup y letNames of
+                 _ | not (S.member y kept) -> lose (consumedBy y b) =<< go e2
+                 Just g -> lose (consumedBy y b) =<< typedChildren go (LetGlob x g [] (persist y e2))
                  Nothing -> typedChildren go e
              _ -> do let vals = getConst (descendE (const (Const [])) (\v -> Const [v]) (\_ _ -> Const []) e)
                          ps = concatMap (placeholdersIn ops) vals
@@ -437,7 +444,7 @@ rewrite env gs dropped kept letNames ops = go
                      let ren = M.fromList (zip (map root ps) ys)
                          e' = runIdentity (descendE pure (Identity . renameV ren) (\_ e1 -> Identity e1) e)
                          reads = [(y,fst (ops M.! p)) | (y,p) <- zip ys ps]
-                     lose lost =<< typedChildren go (foldr (\(y,g) -> LetGlob y g []) e' reads)
+                     lose lost =<< typedChildren go (foldr (\(y,g) -> LetGlob (scanBind y) g []) e' reads)
     -- the values that a closed let consumes: a constant-evaluated call's arguments at owned parameters and
     -- the variables it drops after the call
     consumedBy x b = case b of
@@ -451,9 +458,10 @@ rewrite env gs dropped kept letNames ops = go
     lose vals e = foldM dropLet e [z | z <- concatMap consumed vals, S.member z kept, M.notMember z letNames]
     -- Drop a let through a fresh variable, as a let can lose several consumptions in one scope.
     dropLet e z
-      | trivialTy env (V t) = return e
-      | otherwise = do (_,g) <- ask
-                       y <- fresh
-                       Let y t (Ret (Var z)) <$> dropValue (trivialTy env) fresh (scopeOf (M.keys g)) y (V t) e
+      = do ty <- liftE (sortedTy t)
+           if trivialTy env ty then return e
+           else do (_,g) <- ask
+                   y <- fresh
+                   Let (bindAt t y) t (Ret (Var z)) <$> dropValue (trivialTy env) fresh (scopeOf (M.keys g)) y ty e
       where t = fst3 (gs M.! z)
     fresh = state (freshPathFrom "cd")

@@ -19,7 +19,7 @@ module Lidar.Name
   , newName, newModuleName, newQualified, newLocallyQualified
   , readQualifiedName
   , qualify, unqualify, unqualifyFull, qualifier, isQualified, nameLocal
-  , newHiddenName, makeHiddenName
+  , newHiddenName, makeHiddenName, nameMapStem
   ) where
 
 import Data.Char( toLower, isAlpha, isAlphaNum, isDigit )

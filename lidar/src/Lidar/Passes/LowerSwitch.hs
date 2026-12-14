@@ -111,7 +111,7 @@ reuseEstablished scope e
   where
     branch xs b = Identity (reuseEstablished (bindAlt e xs scope) b)
     -- only the captures of a closure are in scope in its body
-    value = mapLams (\ps _ b -> reuseEstablished (bindScope [x | (x,_,_) <- ps] (restrictScope (fvE b) scope)) b)
+    value = mapLams (\ps _ b -> reuseEstablished (bindScope (paramPaths ps) (restrictScope (fvE b) scope)) b)
 
 -- test levels
 
@@ -138,7 +138,7 @@ chain expr
 collect :: VExpr -> VExpr -> ([VExpr -> Op],VExpr)
 collect failure expr
   = case (readStep expr, failingTo failure expr) of
-      (Just (x,build,next),_) -> continue (const (op False build [x])) next
+      (Just (xs,build,next),_) -> continue (const (op False build xs)) next
       (_,Just s) -> continue (test s) (snd (sideTaken s))
       _ -> ([],expr)
   where
@@ -151,14 +151,14 @@ op :: Bool -> (VExpr -> VExpr) -> [Path] -> Op
 op isTest build xs = Op isTest build xs (fvE (build (Unreachable Nothing unitV)))
 
 -- Reads of variables cannot fail, call, yield, force or allocate.
-readStep :: VExpr -> Maybe (Path,VExpr -> VExpr,VExpr)
+readStep :: VExpr -> Maybe ([Path],VExpr -> VExpr,VExpr)
 readStep expr
   = case expr of
-      Proj v@(Var _) i x b -> Just (x,Proj v i x,b)
-      Deref v@(Var _) x b -> Just (x,Deref v x,b)
-      Unfold v x b -> Just (x,Unfold v x,b)
-      Unbox v x b -> Just (x,Unbox v x,b)
-      CaseA v [(i,x,b)] Nothing -> Just (x,\b' -> CaseA v [(i,x,b')] Nothing,b)
+      Proj v@(Var _) i x b -> Just ([x],Proj v i x,b)
+      Deref v@(Var _) x b -> Just ([x],Deref v x,b)
+      Unfold v x b -> Just ([x],Unfold v x,b)
+      Unbox v x b -> Just (bindPaths x,Unbox v x,b)
+      CaseA v [(i,x,b)] Nothing -> Just ([x],\b' -> CaseA v [(i,x,b')] Nothing,b)
       _ -> Nothing
 
 -- Level by level: the reads that the tests of a level need first needed there, then those

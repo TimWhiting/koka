@@ -61,7 +61,7 @@ pruned dj expr
       | otherwise = CaseLit v alts def
     caseOpen v alts def
       | null alts = def
-      | dead dj def, (_,xs,e) <- last alts, unused xs e = caseOpen v (init alts) e
+      | dead dj def, (_,xs,e) <- last alts, unused (concatMap bindPaths xs) e = caseOpen v (init alts) e
       | otherwise = CaseOpen v alts def
 
 -- Whether every path of an expression reaches `unreachable` without an effect before.

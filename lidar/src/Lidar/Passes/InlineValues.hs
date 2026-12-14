@@ -65,7 +65,7 @@ inlineDef env def
     allVals = M.map snd (M.filter canInline (M.withoutKeys bindings tested))
     -- A join captures each owner once. Substituting a borrowed parameter for
     -- its owned copy can make a drop of the copy consume the borrowed capture.
-    canInline (t,v) = trivialTy env (V t) || not (any (belowAny borrowed) (fvV v))
+    canInline (t,v) = trivialTy env t || not (any (belowAny borrowed) (fvV v))
     borrowed = borrowedIn (defBody def) <> case def of
                  DefFun{ defArgs = ps } -> borrowedOf ps
                  DefVal{} -> S.empty
@@ -83,10 +83,12 @@ inlineDef env def
     candidates = M.filter (not . any (belowAny globs) . fvV) (M.withoutKeys allVals (S.union kept separate))
     globs = letGlobs (defBody def)
     -- Only a let that owns references needs a distinct root for case accounting.
-    counted = M.keysSet (M.filter (not . trivialTy env . V . fst) bindings)
+    counted = M.keysSet (M.filter (not . trivialTy env . fst) bindings)
     -- Retaining a structural let can leave a path named that previously resolved
     -- to a constructor. Check the remaining substitutions against those names.
-    vals = protectCases candidates
+    vals = whole (protectCases candidates)
+    -- a `let` goes away only with all of its parts
+    whole vs = M.withoutKeys vs (S.fromList [y | ys <- letParts (defBody def), any (`M.notMember` vs) ys, y <- ys])
     protectCases vs
       | S.null keep = vs
       | otherwise = protectCases (M.withoutKeys vs keep)
@@ -134,11 +136,11 @@ structural v
       Lit _ -> True
       _ -> False
 
-valuesE :: VExpr -> (M.Map Path (VType,VVal),S.Set Path,S.Set Path,S.Set Path)
+valuesE :: VExpr -> (M.Map Path (Ty,VVal),S.Set Path,S.Set Path,S.Set Path)
 valuesE expr = here <> getConst (descendAll (\_ e -> Const (valuesE e)) expr)
   where
     here = case expr of
-             Let x t (Ret v) _ | structural v -> (M.singleton x (t,v),mempty,mempty,mempty)
+             Let x t (Ret v) _ | structural v -> (M.fromList (structuralParts x t v),mempty,mempty,mempty)
              Deref (Var x) _ _ -> (mempty,S.singleton x,mempty,mempty)
              LetCast (Var x) _ _ _ -> (mempty,S.singleton x,mempty,mempty)
              Dup _ x _ -> (mempty,S.singleton x,mempty,mempty)
@@ -147,6 +149,18 @@ valuesE expr = here <> getConst (descendAll (\_ e -> Const (valuesE e)) expr)
              Lock x _ -> (mempty,mempty,S.singleton x,mempty)
              IfUnique (Path n _) _ _ -> (mempty,mempty,mempty,S.singleton (root n))
              _ -> mempty
+
+-- the parts of a `let` of a structural value, with their types and values
+structuralParts :: Bind -> VType -> VVal -> [(Path,(Ty,VVal))]
+structuralParts x t v = [(y,(ty,u)) | (y,u) <- bindParts x t v, Just ty <- [lookup y (bindTys x t)]]
+
+-- the variables of the parts of each `let` of a structural value
+letParts :: VExpr -> [[Path]]
+letParts expr = here ++ getConst (descendAll (\_ e -> Const (letParts e)) expr)
+  where
+    here = case expr of
+             Let x t (Ret v) _ | structural v -> [map fst (structuralParts x t v)]
+             _ -> []
 
 -- A branching destructuring can consume its scrutinee implicitly in a trivial
 -- alternative. Preserve both owners when substitution would identify nested
@@ -185,8 +199,7 @@ caseOwners vals = snd . visit S.empty M.empty
 inlineE :: Values -> VExpr -> VExpr
 inlineE vals expr
   = case expr of
-      Let x _ _ e | M.member x vals -> inlineE vals e
-      Proj (Var z) _ _ e | Just Pair{} <- known vals z -> inlineE vals e
+      Let x t (Ret v) e | structural v, all ((`M.member` vals) . fst) (bindParts x t v) -> inlineE vals e
       Proj (Var z) _ _ e | Just Tuple{} <- known vals z -> inlineE vals e
       CaseV (Var z) alts | Just (Inj i _ _) <- known vals z, (e:_) <- [e | (j,_,e) <- alts, j == i] -> inlineE vals e
       _ -> mapAll (\_ -> inlineE vals) expr
@@ -200,13 +213,13 @@ reuseE expr
   = do (env,g,facts) <- ask
        let under g' = local (const (env,g',facts)) . reuseE
        case expr of
-         CaseV (Var z) alts | Right (V t) <- inferVar g z, enumType t
-           -> CaseV (Var z) <$> sequence [(,,) i x <$> local (const (env,M.insert x (V unitV) g,M.insert z (Inj i t UnitV) facts)) (reuseE e)
+         CaseV (Var z) alts | Right (R r) <- inferVar g z, enumType r
+           -> CaseV (Var z) <$> sequence [(,,) i x <$> local (const (env,M.insert x (S unitS) g,M.insert z (Inj i (rawV r) UnitV) facts)) (reuseE e)
                                            | (i,x,e) <- alts]
          _ -> descendTyped env g reuseV under expr
 
-enumType :: VType -> Bool
-enumType (VRaw (RSum ts)) = not (null ts) && all ((== RProd []) . snd) ts
+enumType :: RType -> Bool
+enumType (RSum ts) = not (null ts) && all ((== RProd []) . snd) ts
 enumType _ = False
 
 reuseV :: VVal -> Reuse VVal
@@ -219,7 +232,7 @@ reuseA val
                       v' <- reuseV v
                       t <- liftE (inferVar g r)
                       return (BoxAt r (case t of
-                        V (VScan (SReuse _ _ (Just (Contents _ (Just old) _)))) -> restore g facts old v'
+                        S (SReuse _ _ (Just (Contents _ (Just old) _))) -> restore g facts old v'
                         _ -> v'))
       Lam ps r e -> Lam ps r <$> local (\(env,g,_) -> (env,lamGamma ps e g,M.empty)) (reuseE e)
       _ -> descendA pure reuseA reuseV val
@@ -228,7 +241,7 @@ reuseA val
 -- Description names may be out of scope, and must not become runtime uses.
 restore :: Gamma -> Values -> VVal -> VVal -> VVal
 restore g facts old new
-  | Var x <- old, Just (V t) <- M.lookup x g, enumType t, M.lookup x facts == Just new
+  | Var x <- old, Just (R r) <- M.lookup x g, enumType r, M.lookup x facts == Just new
   = Var x
   | Tuple ws <- new, Just xs <- mapM (\i -> project old [SField i (posField i)]) [0 .. length ws - 1]
   = Tuple (zipWith (restore g facts) xs ws)
