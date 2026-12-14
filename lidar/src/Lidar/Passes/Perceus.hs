@@ -731,14 +731,16 @@ stepA pe occ v
 
 -- a borrowed argument that needs no binding: an atom, or an upcast of one (the same pointer, as
 -- an argument of type `any`), which stays borrowed: binding it would own it, so a call of
--- Lean's `isExclusiveUnsafe` would see the extra reference
+-- Lean's `isExclusiveUnsafe` would see the extra reference. A raw part is not reference
+-- counted, so only the scan part decides.
 borrowable :: VVal -> Bool
-borrowable (Var _) = True
-borrowable (Small _) = True
-borrowable (Lit _) = True
-borrowable UnitV = True
-borrowable (VUp v) = borrowable v
-borrowable _ = False
+borrowable (VVal s _) = atom s
+  where
+    atom (SVar _) = True
+    atom (SLit _) = True
+    atom SUnit = True
+    atom (Up s') = atom s'
+    atom _ = False
 
 resultOfCall :: PEnv -> Name -> [AType] -> P VType
 resultOfCall pe f tys
