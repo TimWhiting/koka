@@ -17,10 +17,11 @@
 
   A path denotes one value, so it is bound at most once in a scope (`Check`): a destructuring
   of a variable whose binders in one of its alternatives are already in scope is that
-  alternative. A cast of a variable `z` while `z.cast` is in scope casts `z.cast` instead,
-  since that binder may have another type. The default path of a `[case-a]` includes the
-  excluded tags, which determine the type of its binder. Likewise, the paths of
-  a `[split-a]` include its threshold.
+  alternative. The raw part of a field of a constructor alternative is a root, which such an
+  alternative names like the raw part bound with the path of the scan part. A cast of
+  a variable `z` while `z.cast` is in scope casts `z.cast` instead, since that binder may have
+  another type. The default path of a `[case-a]` includes the excluded tags, which determine
+  the type of its binder. Likewise, the paths of a `[split-a]` include its threshold.
 
   Each type variable is bound only once in a definition, also by binders in separate scopes:
   a binder of a type variable that is already bound gets a fresh one. Moving or copying the
@@ -50,6 +51,7 @@ import Lidar.Passes.Common( replaceAType, replaceContents, replaceVType, substTy
 -- name an inner binder shadows)
 data Ren = Ren{ renNames :: M.Map Path Path, renScope :: S.Set Path
               , renPacks :: M.Map Path [TVar]  -- witnesses of each unpack in scope
+              , renRaws :: M.Map Path Path     -- the raw part bound with the scan part of a field
               , renTypes :: Sub }
 
 -- bind variables to new names
@@ -58,7 +60,7 @@ bindRen bs ren = ren{ renNames = M.union (M.fromList bs) (renNames ren)
                     , renScope = S.union (S.fromList (map snd bs)) (renScope ren) }
 
 noRen :: Ren
-noRen = Ren M.empty S.empty M.empty M.empty
+noRen = Ren M.empty S.empty M.empty M.empty M.empty
 
 -- Rename type variables that are already bound in the definition, which also keeps enclosing
 -- witnesses available under shadowing binders. Types in annotations have their own binders,
@@ -175,9 +177,16 @@ renE global ren expr
     known
           = do z <- scrut
                let alts = getConst (descendB (const (Const [])) (const (Const [])) (\bs e -> Const [(bs,e)]) expr)
-               listToMaybe [(zip (map fst bs) ps, e) | (bs@(_:_),e) <- alts
-                           , let ss = map snd bs, all (not . null) ss
-                           , Just ps <- [traverse (boundPath . foldl child z) ss]]
+               listToMaybe [(b, e) | (bs@(_:_),e) <- alts, Just b <- [boundAlt z bs]]
+    -- each binder of an alternative with the binder in scope that it names
+    boundAlt z bs = case bs of
+      [] -> Just []
+      (x,ss@(_:_)) : (y,[]) : rest -> do p <- boundPath (foldl child z ss)
+                                         r <- M.lookup p (renRaws ren)
+                                         ([(x,p),(y,r)] ++) <$> boundAlt z rest
+      (x,ss@(_:_)) : rest -> do p <- boundPath (foldl child z ss)
+                                ((x,p) :) <$> boundAlt z rest
+      _ -> Nothing
     -- Steps compare by index or tag. Keep the labels of the surviving binders.
     boundPath x = do y <- S.lookupGE x inScope
                      guard (x == y)
@@ -185,8 +194,14 @@ renE global ren expr
     sub = described global ren
     scrut = look ren <$> scrutVar expr
     alt bs e = do xs <- mapM bind bs
-                  e' <- renE global (bindRen (zip (map fst bs) xs) ren) e
+                  let raws = M.fromList (rawParts (map snd bs) xs)
+                  e' <- renE global (bindRen (zip (map fst bs) xs) ren){ renRaws = M.union raws (renRaws ren) } e
                   return (xs,e')
+    -- the scan part of a field of a constructor alternative with its raw part (`openSteps`)
+    rawParts steps xs = case (steps,xs) of
+      ((_:_) : [] : ss, x : y : ys) -> (x,y) : rawParts ss ys
+      (_ : ss, _ : ys) -> rawParts ss ys
+      _ -> []
     bind (x,s) = case pathOf scrut s of
                    Just x' -> record x x'
                    Nothing -> bindRoot x
