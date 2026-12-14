@@ -49,8 +49,9 @@ elabProgram :: Newtypes -> Foreign -> [C.Core] -> C.Core -> (Program,[String],[S
 elabProgram nt ffi imports core
   = let defs    = map closeDef (filter (not . isLeftOut) (C.flattenDefGroups (C.coreProgDefs core)))
         externs = externsOf (core:imports)
-        exts    = M.keysSet externs
-        isigs   = M.fromList [(n,withModesAndFip modes fip sig) | (n,(tp,isFun,modes,fip)) <- M.toList (importSigs (core:imports)), Right sig <- [typeSig nt (S.member n exts) n tp isFun]]
+        sigTypes = importSigs (core:imports)
+        exts    = externalFuns (M.keysSet externs) (M.keysSet sigTypes)
+        isigs   = M.fromList [(n,withModesAndFip modes fip sig) | (n,(tp,isFun,modes,fip)) <- M.toList sigTypes, Right sig <- [typeSig nt (S.member n exts) n tp isFun]]
         (tdefs,tdefErrs) = typeDefs nt
         env0    = Env nt tdefs S.empty S.empty isigs M.empty M.empty (VScan (SProd [])) M.empty exts False
         run (sigs,ds,errs,notes) def
@@ -75,6 +76,12 @@ elabInline inl
 
 hndName :: String -> Name
 hndName s = qualify nameCoreHnd (newName s)
+
+-- The externals `exts`, and those of the functions `names` by which Koka wraps an external that
+-- is not `inline` (`fun f(xs) = @extern-f(xs)`, `Syntax.Parse`). Such a function yields only
+-- if its external does (`funTypeOf`).
+externalFuns :: S.Set Name -> S.Set Name -> S.Set Name
+externalFuns exts names = exts `S.union` S.filter (\n -> S.member (newHiddenExternalName n) exts) names
 
 -- the externals of a module and its imports
 externsOf :: [C.Core] -> M.Map Name Extern
@@ -188,7 +195,8 @@ typeSig nt isExt n tp isFun
   | isFun     = (\(tvs,args,res) -> SigFun tvs args Owned res (NoFip False)) <$> funSigOf nt isExt n tp
   | otherwise = uncurry SigVal <$> elabScheme nt tp
 
--- The IR type of the function `n` (an external if `isExt`) of the Koka type `tp`:
+-- The IR type of the function `n` (an external, or the function that wraps one, if `isExt`)
+-- of the Koka type `tp`:
 --
 -- * The tests of the yield flag, `yielding()` and `yielding-non-final()`, take the token like
 --   an effectful external (Koka types them total), so that they are ordered after the calls
@@ -248,7 +256,7 @@ stripTypeLam e               = e
 funSig :: Name -> Type -> E ([TVar],[(Mode,VType)],VType)
 funSig n tp
   = do e <- env
-       tr (funSigOf (envNT e) False n tp)
+       tr (funSigOf (envNT e) (S.member n (envExterns e)) n tp)
 
 -- expressions
 
