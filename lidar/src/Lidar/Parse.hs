@@ -895,8 +895,10 @@ dataP = do kw "data"
              , do kw "value"; sym ":"; sym "="; (t,labels) <- valueBodyP n; return (BodyValue t, labels)
              , (BodyOpen,[]) <$ kw "open"
              , return (BodyAbstract,[]) ]
+           names <- many (do kw "fields"; c <- labelP; fs <- parensP (commaSep labelP); return (conOf n c, map (Field . labelName) fs))
            decls <- many (do kw "decl"; c <- labelP; ds <- parensP (commaSep declP); return (conOf n c, ds))
-           let label (ConLabel c fs _) = ConLabel c fs (maybe (map (const Nothing) fs) id (lookup c decls))
+           let label (ConLabel c fs0 _) = let fs = maybe fs0 id (lookup c names)
+                                          in ConLabel c fs (maybe (map (const Nothing) fs) id (lookup c decls))
                d = TypeDef n tvs body (map label labels)
            modifyState (\st -> st{ psCons = M.unionWith (++) (consOf True d) (psCons st) })
            return (IType d)
@@ -911,7 +913,7 @@ valueBodyP tname
     <|> (do lookAhead (sym "<")
             t <- vP
             case viewMixedSum t of
-              Just alts -> return (t,[ConLabel (conOf tname (show c)) (fields s ++ fields r) [] | (c,s,r) <- alts])
+              Just alts -> return (t,[ConLabel (conOf tname (show c)) (prodLabels s ++ prodLabels r) [] | (c,s,r) <- alts])
               Nothing -> fail "expected a pair of sums with the same constructors")
     <|> (do alts <- (sym "(" *> sepBy1 altP (sym "+") <* sym ")") <|> ((:[]) <$> altP)
             let labels = [ConLabel (conOf tname c) fs [] | (c,fs,_) <- alts]
@@ -921,7 +923,7 @@ valueBodyP tname
                    _   -> maybe (fail "a value sum of mixed sorts") return (sortedSum (zip (map (Con . lblCon) labels) ts))
             return (t,labels))
   where
-    altP = do c <- labelP; sym ":"; (fs,v) <- try oneField <|> ((\v -> (fields v,unlabel v)) <$> vP); return (c,fs,v)
+    altP = do c <- labelP; sym ":"; (fs,v) <- try oneField <|> ((\v -> (prodLabels v,unlabel v)) <$> vP); return (c,fs,v)
     -- a single field, which may have a pair type (see `Pretty.prettyTypeDef`)
     oneField = do sym "("; f <- labelP; sym ":"; v <- vP; sym "("; kw "x"; sym ")"; sym ")"
                   return ([Field (labelName f)],v)
@@ -944,14 +946,8 @@ bodyP = (sym "(" >> (lazy <|> sumP)) <|> (BOne <$> altP')
     shapeP = (do f <- try (kw "Box" >> sym "(" >> labelP <* sym ":"); v <- vP; sym ")"; return (ABox v, [Field (labelName f)]))
              <|> (do t <- aP
                      return (t, case t of
-                                  ABox v -> fields v
+                                  ABox v -> prodLabels v
                                   _ -> []))
-
--- the fields of a constructor's product, also under an existential
-fields :: VType -> [Field]
-fields v
-  | Just (_,b) <- viewExists v = fields b
-  | otherwise = maybe [] (map fst) (viewProd v)
 
 -- a constructor of a datatype: it is in the module of the datatype, and may have a local qualifier
 conOf :: Name -> String -> Name

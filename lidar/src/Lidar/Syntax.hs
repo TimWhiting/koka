@@ -360,6 +360,12 @@ viewExists :: VType -> Maybe ([TVar],VType)
 viewExists (VType (SExists vs s) (RProd [])) = Just (vs,scanV s)
 viewExists _ = Nothing
 
+-- the labels of the fields of a product of one sort, also under an existential
+prodLabels :: VType -> [Field]
+prodLabels v
+  | Just (_,b) <- viewExists v = prodLabels b
+  | otherwise = maybe [] (map fst) (viewProd v)
+
 -- raw types: unboxed primitive values, named by their C type (Koka's `TypeInfo.rawType`; the
 -- unsigned integer types wider than `uint8` are only Lean's)
 data Raw = RInt IntType | RChar | RFloat64 | RFloat32

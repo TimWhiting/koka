@@ -426,14 +426,38 @@ prettyDef pp fip def
 -- of their tags: the tags are those of the labels, in order (and in a lazy sum `L ~> S`, those of
 -- S come first), with their local qualifiers. The only field of a constructor is labelled in its
 -- box, as it is no product. The body of a value datatype (`value :=`) labels the fields of each
--- constructor as a product, even a single one. The declared types of the fields of a constructor
--- follow (`decl C(T, _)`), if any.
+-- constructor as a product, even a single one. The names of the fields of a constructor follow
+-- (`fields C(f, g)`) if the body does not show them, as for fields of different sorts, whose
+-- parts are separated in a pair. The declared types of the fields of a constructor follow
+-- (`decl C(T, _)`), if any.
 prettyTypeDef :: TypeDef -> Doc ann
 prettyTypeDef (TypeDef n vs body labels)
   = "data" <+> nm n <> tyParams vs <> bodyDoc
+    <> hcat [" fields" <+> nm (unqualify c) <> parens (commaSep [pretty (escape (show f)) | f <- fs])
+             | (ConLabel c fs _, shown) <- zip labels shownFields, names fs /= names shown]
     <> hcat [" decl" <+> nm (unqualify c) <> parens (commaSep (map (maybe "_" nm) ds))
              | ConLabel c _ ds <- labels, any (/= Nothing) ds]
   where
+    -- the names of the fields of each constructor as the parser reads them from the body
+    shownFields
+      = case body of
+          BodyRef b -> [refShown fs (lookup i (altsOf b)) | (i,ConLabel _ fs _) <- zip [0..] labels]
+          BodyValue v
+            | [ConLabel _ fs _] <- labels -> [valShown fs v]
+            | Just ts <- viewSum v -> [valShown fs t | (ConLabel _ fs _,(_,t)) <- zip labels ts]
+            | VType (SSum ss) (RSum rs) <- v -> [prodLabels (scanV s) ++ prodLabels (rawV r) | ((_,s),(_,r)) <- zip ss rs]
+          _ -> map lblFields labels
+    altsOf b = case b of
+                 ASum ts -> ts
+                 ALazy l s -> altsOf l ++ altsOf s
+                 _ -> [(0,b)]
+    refShown [f] (Just ABox{}) = [f]
+    refShown _ (Just (ABox v)) = prodLabels v
+    refShown _ _ = []
+    valShown [f] _ = [f]
+    valShown _ t = prodLabels t
+    -- `Field` compares by position
+    names fs = [f | Field f <- fs]
     bodyDoc
       = case body of
           BodyRef b    -> " :=" <+> labelledBody b
