@@ -190,11 +190,11 @@ fromAny t a
            x <- fresh "x"
            let d = child s SDeref
            return (k . Deref (SVar s) d . Unscalar d x, rawVar x)
-      VType (SProd []) (RSum ts) | isEnum t ->
+      VType (SProd []) sumTy@(RSum ts) | isEnum t ->
         do (k,s) <- castTo (boxA t) a
            r <- fresh "e"
            let d = child s SDeref
-           body <- caseSum (map fst ts) (shapeLeaves t) d (\i _ -> return (Ret (Inj i t UnitV)))
+           body <- caseSum (map fst ts) (shapeLeaves t) d (\i _ -> return (Ret (rawVal (RInj i sumTy RUnit))))
            return (k . Deref (SVar s) d . Let (bindAt t r) t body, valAt t r)
       _ -> fail ("cannot convert any* to " ++ ppr t)
 
