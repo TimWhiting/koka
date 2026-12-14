@@ -43,7 +43,7 @@ openTagName c = makeHiddenName "tag" c
 -- The declarations of the datatypes and open constructors of a module. Value types are declared in dependency order, after the reference types.
 typeDecls :: (Name -> Int -> Maybe VType) -> Name -> Program -> [String]
 typeDecls source modName prog
-  = concatMap baseDecls refs ++ concatMap valueDecls (dependencyOrder values)
+  = concatMap baseDecls refs ++ concatMap (valueDecls source) (dependencyOrder values)
     ++ concatMap (refConDecls source) refs ++ concatMap openConDecls opens
   where
     owned n = isQualified n && qualifier n == modName
@@ -121,19 +121,22 @@ refCon source tn single allHeap (tag,shape) lbl
 
 -- value types
 
-valueDecls :: (TypeDef,VType) -> [String]
-valueDecls (d,v)
+valueDecls :: (Name -> Int -> Maybe VType) -> (TypeDef,VType) -> [String]
+valueDecls source (d,v)
   = case v of
       -- (a single constructor whose only field is a sum is that sum, see `conFields`)
       VSum ts | length ts == length labels, isEnum v -> enumDecls ts ++ dupDrop ++ [enumBox]
       VSum ts | length ts == length labels, CSum BoxedTag _ <- ct, Just alts <- mapM altFields (zip ts labels) -> sumDecls ts alts ++ dupDrop
       _ | length labels > 1 -> structural ++ dupDrop
-      _ | [lbl] <- labels, not (null (leaves v)), Just fields <- namedFields lbl v
-        -> singleDecls lbl fields ++ dupDrop ++ box
+      _ | [lbl] <- labels, not (null (leaves v)), Just u <- payload, Just fields <- namedFields lbl u
+        -> singleDecls lbl u fields ++ dupDrop ++ box
       _ -> structural ++ dupDrop ++ box
   where
     tn = kokaTypeName (tdefName d)
     ct = layout v
+    payload = case v of
+                VPair{} -> source (tdefName d) 0
+                _ -> Just v
     labels = tdefLabels d
     structural = structDefsOf ct ++ ["typedef " ++ ctName ct ++ " " ++ tn ++ ";"]
     pun e = "kt_pun(" ++ ctName ct ++ "," ++ e ++ ")"
@@ -174,14 +177,14 @@ valueDecls (d,v)
                        ++ [assertEq ("offsetof(struct " ++ kokaName c ++ "," ++ f ++ ")") (leafOffset (layout s) j) | Just fs <- [alt], (_,f,j) <- fs]
                      | (i,((Con c,s),lbl),alt) <- cons ]
 
-    singleDecls lbl fields
+    singleDecls lbl u fields
       = let c = lblCon lbl
         in structDefsOf ct
            ++ [ conStruct c fields
               , "typedef struct " ++ kokaName c ++ " " ++ tn ++ ";"
               , assertEq ("sizeof(" ++ tn ++ ")") ("sizeof(" ++ ctName ct ++ ")") ]
-           ++ [assertEq ("offsetof(" ++ tn ++ "," ++ f ++ ")") (leafOffset ct j) | (_,f,j) <- fields]
-           ++ [ fun tn (conNew c) (params lbl v) ([tn ++ " _con;"] ++ ["_con." ++ f ++ " = " ++ f ++ ";" | (_,f,_) <- fields] ++ ["return _con;"])
+           ++ [assertEq ("offsetof(" ++ tn ++ "," ++ f ++ ")") (leafOffset ct j) | ((_,f,_),j) <- zip fields (memoryOrder ct)]
+           ++ [ fun tn (conNew c) (params lbl u) ([tn ++ " _con;"] ++ ["_con." ++ f ++ " = " ++ f ++ ";" | (_,f,_) <- fields] ++ ["return _con;"])
               , fun "bool" (conIs c) [tn ++ " x"] ["return true;"] ]
 
     -- as `Elab.Representation.boxA`: a raw value as a scalar, other values in a block with tag 1

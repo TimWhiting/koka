@@ -33,6 +33,7 @@ import Data.List( intercalate, isSuffixOf, stripPrefix )
 import Text.Parsec hiding ( label, labels )
 import Text.Parsec.Pos( newPos )
 import Lidar.Name
+import Lidar.Elab.Representation( viewMixedSum )
 import Lidar.Syntax
 import Lidar.Pretty( ppr, reserved )
 import Lidar.Traversal( child, restStep )
@@ -838,11 +839,16 @@ dataP = do kw "data"
   where
     declP = (Nothing <$ kw "_") <|> (Just . globalName <$> nameP)
 
--- The body of a value datatype: a raw type, or its constructors, whose fields are labelled as
--- a product (even a single one, which the type does not wrap)
+-- A mixed sum prints both sums with the same constructor labels. Other
+-- value constructors label their product of fields, even a single field.
 valueBodyP :: Name -> P (VType,[ConLabel])
 valueBodyP tname
   = (do r <- rawP; return (VRaw r, []))
+    <|> (do lookAhead (sym "<")
+            t <- vP
+            case viewMixedSum t of
+              Just alts -> return (t,[ConLabel (conOf tname (show c)) (fields s ++ fields r) [] | (c,s,r) <- alts])
+              Nothing -> fail "expected a pair of sums with the same constructors")
     <|> (do alts <- (sym "(" *> sepBy1 altP (sym "+") <* sym ")") <|> ((:[]) <$> altP)
             let labels = [ConLabel (conOf tname c) (fields v) [] | (c,v) <- alts]
                 ts = [unlabel v | (_,v) <- alts]

@@ -99,13 +99,16 @@
     values are garbage. Otherwise V is *full*: every bit pattern is a valid V, and `[is-null]`
     takes the value branch. `?` is an unboxed type former only: a type variable never stands
     for a `V?`, a heap block never contains one (`Types.wellNull`), and `V??` is `V?`. V
-    contains no credits, cells or tokens. There is no subtyping: W becomes `W?` by `[some]`
+    contains no credits, cells or tokens. For a mixed pair, `?` marks the scan part.
+    [some] and [null] introduce the pair, and [is-null] tests its scan field.
+    There is no subtyping: W becomes `W?` by `[some]`
     or eta-expansion, and `[is-null]` extracts a W from a `W?`.
 
   The world token
 
-    A function may take the token `World` as its last parameter and return it as the last field
-    of its result: `(V̄, World) -> W ⊗ World`. The token stands for the state of the world. It
+    A function may take the token `World` as its last parameter and return it in the scan part
+    of its result. Write W ⊗ World for ⟨S ⊗ World | R⟩ when W = ⟨S | R⟩, using World alone
+    on the scan side for a raw result. The token stands for the state of the world. It
     is linear (never duplicated or dropped, never in a heap block, under `?` or in a closure
     capture), so passes can neither drop nor reorder calls that take it. It has no runtime
     representation: its layout is that of 𝟙, and code generation leaves out token parameters
@@ -127,8 +130,8 @@
     at the top of its type (beside the token, `Types.yields`). Passes know nothing about the
     flag. Elaboration tests a result that may be the dummy where it binds it, as
 
-      let r = e₁ in let r₀ = r.0 in let k = r.1 in
-      let p : bool ⊗ World = yielding(k) in let b = p.0 in let k' = p.1 in
+      let (r₀, k) = e₁ in
+      let p : ⟨World | bool⟩ = yielding(k) in let b = p.raw in let k' = p.scan in
       case b of { True -> exceptional e₃; False -> is-null r₀ of { null -> unreachable; y -> e₂ } }
 
     or casts it; that is its own discipline, and no pass relies on it. The flag is clear in

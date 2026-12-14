@@ -151,6 +151,8 @@ selected known expr
   where
     -- with the known value of `x`, the field `i` of `v`
     field v i x vals = case (case v of { Var z -> valueAt vals z; _ -> Just v }) of
+                         Just (Pair s _) | i == 0 -> M.insert x s vals
+                         Just (Pair _ r) | i == 1 -> M.insert x r vals
                          Just (Tuple ws) | i < length ws -> M.insert x (ws !! i) vals
                          _ -> vals
 

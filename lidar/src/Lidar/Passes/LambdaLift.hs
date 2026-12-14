@@ -42,7 +42,7 @@ import Data.List( mapAccumL, nub )
 import Data.Maybe( fromMaybe )
 import Lidar.Name( Name, makeHiddenName )
 import Lidar.Syntax
-import Lidar.Build( castTo )
+import Lidar.Build( retToken, castTo )
 import Lidar.Types( alphaEq, forallA, inst, tokenParam, unToken )
 import Lidar.Traversal( descendA, descendAll, descendE, descendV, fvA, fvE, usedIn )
 import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, tvarsA )
@@ -175,7 +175,7 @@ callAt (Known h tys cast) vs res
         -> let call = Call h tys (if tokU then vs else take (length ps') vs)
            in case drop (length ps') vs of
                 [k] | not tokU -> do w0 <- unToken w
-                                     Let res r call <$> castTo r w0 res (\v -> Just (Ret (Tuple [v,k])))
+                                     Let res r call <$> castTo r w0 res (\v -> retToken (const Nothing) w0 v k)
                 _ | alphaEq r w -> Just call
                   | otherwise -> Let res r call <$> castTo r w res (Just . Ret)
       Just _ -> Nothing

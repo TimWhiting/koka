@@ -20,7 +20,7 @@ import Data.Maybe( listToMaybe, fromMaybe )
 import Control.Monad( foldM )
 import Control.Monad.State( runState, state )
 import Lidar.Syntax
-import Lidar.Types( Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents, withToken )
+import Lidar.Types( Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents, withToken, unToken )
 import Lidar.Traversal
 import Lidar.Env( Env(..), M, dataBody, ask, local )
 import Lidar.Query( Gamma, bindAll, inferVar, inferV, globType, altTypes, lamGamma, tokenTy, uniqueGamma, destructGamma, copyCreditGamma, reuseBoxGamma, allocCreditGamma, lockGamma )
@@ -269,7 +269,7 @@ valueAt vals (Path x ss)
 
 -- `let x : V? = e₁ in is-null x of { null -> e₃; x.some -> e₂ }`, where the results of e₁ are
 -- all `some`, as `let x : V = e₁' in e₂[x.some := x]`, and likewise for `x : V? ⊗ World` and
--- the null test of `x.0`
+-- the null test of its value field
 nonNull :: VExpr -> VExpr
 nonNull expr
   = case expr of
@@ -279,17 +279,18 @@ nonNull expr
         -> Let x t' e1' body'
       _ -> expr
 
--- For a body that starts with the null test of `x : V?` (or of `x.0`, under the projections of
+-- For a body that starts with the null test of `x : V?` (or of its value field, under the projections of
 -- `x : V? ⊗ World`): the type of `x` without the `?`, and the body with the value branch in
--- place of the test, where `x` (or `x.0`) is the value. The value branch must not use the
+-- place of the test, where `x` (or its value field) is the value. The value branch must not use the
 -- tested variable other than through its binder.
 withoutNull :: Path -> VType -> VExpr -> Maybe (VType,VExpr)
 withoutNull x t body
   = do t' <- nonNullType t
        (fields,x0,(y,e)) <- case body of
                               IsNull (Var x') _ alt | x' == x, VOrNull{} <- t -> Just (id,x,alt)
-                              Proj (Var x1) 0 x0 (Proj (Var x2) 1 k (IsNull (Var x0') _ alt))
-                                | x1 == x, x2 == x, x0' == x0, VProd{} <- t -> Just (Proj (Var x) 0 x0 . Proj (Var x) 1 k, x0, alt)
+                              Proj (Var x1) i x0 (Proj (Var x2) j k (IsNull (Var x0') _ alt))
+                                | x1 == x, x2 == x, x0' == x0, Just _ <- unToken t
+                                -> Just (Proj (Var x) i x0 . Proj (Var x) j k, x0, alt)
                               _ -> Nothing
        if all (\z -> z `within` y || not (z `within` x0 || x0 `within` z)) (fvE e)
          then Just (t', fields (renamePath y x0 e))
@@ -300,7 +301,7 @@ nonNullType :: VType -> Maybe VType
 nonNullType t
   = case t of
       VOrNull u -> Just u
-      VProd [(f,VOrNull u),tok] -> Just (VProd [(f,u),tok])
+      _ | Just (VOrNull u) <- unToken t -> Just (withToken u)
       _ -> Nothing
 
 -- `v` for `some v`, and `(v, k)` for `(some v, k)`
@@ -308,6 +309,7 @@ someVal :: VVal -> Maybe VVal
 someVal v
   = case v of
       Some w -> Just w
+      Pair k (Some w) -> Just (Pair k w)
       Tuple [Some w, k] -> Just (Tuple [w,k])
       _ -> Nothing
 

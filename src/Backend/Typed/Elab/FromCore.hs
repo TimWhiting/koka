@@ -30,7 +30,7 @@ import qualified Type.TypeVar as TV
 import Lidar.Syntax
 import Backend.Typed.LidarName( toLidar )
 import qualified Lidar.Name as L
-import Lidar.Build( K, compose, prodVal, padFields, packPayload, splitProduct, fieldsOf )
+import Lidar.Build( K, compose, prodVal, padFields, packPayload, bindToken, retToken, fieldsOf )
 import Lidar.Traversal( child )
 import Backend.Typed.Elab.Types( typeDefs )
 import Backend.Typed.Elab.TypeInfo
@@ -318,7 +318,7 @@ retAt t v = do r <- result
                case unToken r of
                  Just r0 -> do (k,w) <- coerce t r0 v
                                (kt,tok) <- takeToken
-                               return (k (kt (Ret (Tuple [w,tok]))))
+                               k . kt <$> retToken fresh r0 w tok
                  Nothing -> do (k,w) <- coerce t r v
                                return (k (Ret w))
 
@@ -443,7 +443,7 @@ bindExpr x t0 expr
                  p <- fresh "p"
                  k <- fresh "k"
                  setToken (Just k)
-                 return (Let p tt e . Proj (Var p) 0 x . Proj (Var p) 1 k, t)
+                 return (Let p tt e . bindToken t p x k, t)
          else do e <- tokenIn Nothing (withResult t ((if usesToken en expr then region else id) (elabTail expr)))
                  return (Let x t e, t)
 
@@ -1040,11 +1040,7 @@ elabConWith info vargs con args
        e <- env
        let payload = prodVal (padFields fields vs)
            t = prodFields (zip (conFieldNames con) fields)
-       (k,w) <- if not (isValueInfo info) then packPayload fresh t payload
-                else if length (dataInfoConstrs info) > 1 && sortOf t == Mixed
-                then do (p,s,r) <- splitProduct fresh t payload
-                        return (p,Tuple [s,r])
-                else return (id,payload)
+       (k,w) <- packPayload fresh t payload
        v <- conValue (envTypes e) (toLidar (dataInfoName info)) vargs idx exSub w
        return (compose ks . k, v)
 
@@ -1299,10 +1295,7 @@ elabValueCase tl info vargs expect v brs
                   let order i = branchIndex (cons !! i) brs
                   caseValue res expect v order $ \i w -> do
                     let con = cons !! i
-                        payload = case w of
-                                    Tuple [s,r] -> MixedCon s r
-                                    _ -> ValueCon w
-                    conBranch tl vargs con payload (findBranch con brs)
+                    conBranch tl vargs con (ValueCon w) (findBranch con brs)
 
 elabOpenCase :: (C.Expr -> E VExpr) -> DataInfo -> [AType] -> VVal -> [C.Branch] -> E VExpr
 elabOpenCase tl info vargs v brs
@@ -1343,7 +1336,7 @@ findBranch con brs
                  [] | conInfoIsLazy con -> Just (C.Branch [C.PatWild] [C.Guard C.exprTrue (C.Var (TName nameUnreachable (typeOf (head brs))) C.InfoNone)])
                     | otherwise -> Nothing
 
-data Payload = BoxedCon Path | ValueCon VVal | MixedCon VVal VVal
+data Payload = BoxedCon Path | ValueCon VVal
 
 conBranch :: (C.Expr -> E VExpr) -> [AType] -> ConInfo -> Payload -> Maybe C.Branch -> E VExpr
 conBranch _ _ con _ Nothing = failE ("missing branch for " ++ show (conInfoName con))
@@ -1362,22 +1355,20 @@ conBranch tl vargs con y (Just br@(C.Branch [pat] _))
 conBranch _ _ _ _ (Just _) = failE "unexpected branch after matching"
 
 openCon :: Payload -> VType -> [TVar] -> E (K,VVal)
-openCon (BoxedCon a) t exIds
-  | VPair{} <- boxPayload t
-  = do (k,p) <- unboxK a
-       (q,[s,r]) <- fieldsOf fresh [scanField,rawField] p
-       (h,v) <- openCon (MixedCon s r) t exIds
-       return (k . q . h,v)
 openCon y t exIds
-  = do (k1,p) <- case y of
-                   BoxedCon a -> unboxK a
-                   ValueCon v -> return (id,v)
-                   MixedCon s _ -> return (id,s)
-       (k2,u) <- if null exIds then return (id,p) else unpackK p exIds
-       case y of
-         MixedCon _ r -> do (k3,v) <- joinProduct t u r
-                            return (k1 . k2 . k3,v)
-         _ -> return (k1 . k2,u)
+  = do (k,v) <- case y of
+                  BoxedCon a -> unboxK a
+                  ValueCon w -> return (id,w)
+       case boxPayload t of
+         VPair{} -> do (p,[s,r]) <- fieldsOf fresh [scanField,rawField] v
+                       (q,u) <- unpack s
+                       (h,w) <- joinProduct t u r
+                       return (k . p . q . h,w)
+         _ -> do (p,w) <- unpack v
+                 return (k . p,w)
+  where
+    unpack v | null exIds = return (id,v)
+             | otherwise = unpackK v exIds
 
 unboxK :: Path -> E (K,VVal)
 unboxK y = do p <- fresh "p"

@@ -88,7 +88,7 @@ elabHigher nt tp
 -- The result of a function whose calls may yield, as Koka's monadic translation decides
 -- (`Core.isMonType`), may be the dummy of a yield (`W?`). A function whose effect is more than
 -- `div` (`needsToken`, which every effect that may yield needs) takes the world token as its
--- last parameter and returns it as the last field of its result (`Types.withToken`).
+-- last parameter and returns it in the scan part of its result (`Types.withToken`).
 -- Inside a type argument, every function type takes the token and may return null (`Conv`).
 elabFunType :: Newtypes -> Type -> Tr AType
 elabFunType = elabFunTypeC Direct
@@ -198,7 +198,7 @@ valueBody :: Newtypes -> DataInfo -> [AType] -> Tr VType
 valueBody nt info vargs
   = case dataInfoConstrs info of
       []    -> VRaw <$> rawType (dataInfoName info)
-      [con] -> conValueFields nt vargs con
+      [con] -> boxPayload <$> conValueFields nt vargs con
       cons  -> do ts <- mapM (conValueFields nt vargs) cons
                   let units = if any ((`elem` [Scan,Mixed]) . sortOf) ts then Scan else Raw
                       alt (con,t) = do (s,r) <- partType units t

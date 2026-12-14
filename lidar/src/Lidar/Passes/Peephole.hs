@@ -73,6 +73,7 @@ depth v
 childrenV :: VVal -> [(VVal, VVal -> VVal)]
 childrenV v = case v of
   Inj i t w -> [(w,Inj i t)]
+  Pair s r -> [(s,(`Pair` r)),(r,Pair s)]
   Tuple ws -> [(w,\x -> Tuple (before ++ x : after)) | (before,w:after) <- [splitAt i ws | i <- [0 .. length ws - 1]]]
   Ptr a w -> [(u,Ptr a . rebuild) | (u,rebuild) <- childrenA w]
   Pack t ts w -> [(w,Pack t ts)]

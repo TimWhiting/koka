@@ -127,6 +127,7 @@ structural :: VVal -> Bool
 structural v
   = case v of
       Var _ -> True
+      Pair s r -> structural s && structural r
       Tuple ws -> all structural ws
       Inj _ _ w -> structural w
       UnitV -> True
@@ -185,6 +186,7 @@ inlineE :: Values -> VExpr -> VExpr
 inlineE vals expr
   = case expr of
       Let x _ _ e | M.member x vals -> inlineE vals e
+      Proj (Var z) _ _ e | Just Pair{} <- known vals z -> inlineE vals e
       Proj (Var z) _ _ e | Just Tuple{} <- known vals z -> inlineE vals e
       CaseV (Var z) alts | Just (Inj i _ _) <- known vals z, (e:_) <- [e | (j,_,e) <- alts, j == i] -> inlineE vals e
       _ -> mapAll (\_ -> inlineE vals) expr

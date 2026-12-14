@@ -237,6 +237,7 @@ mutual ds
         restore x t
           | Just v <- M.lookup x env = v
           | t == VUnit = UnitV
+          | VPair{} <- t, [(a,_,u),(b,_,v)] <- fieldsAt x t = Pair (restore a u) (restore b v)
           | otherwise = Tuple [restore y u | (y,_,u) <- fieldsAt x t]
     wrapper i d
       = let inverse = M.fromList [(b,a) | (a,b) <- M.toList (sigmas !! i)]

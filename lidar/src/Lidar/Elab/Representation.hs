@@ -198,7 +198,7 @@ viewMixedSum t
 valueAlts :: VType -> Maybe [(Con,VType)]
 valueAlts (VSum ts) = Just ts
 valueAlts t = do alts <- viewMixedSum t
-                 return [(c,prodV (filter (/= VUnit) [s,r])) | (c,s,r) <- alts]
+                 return [(c,boxPayload (prodV (filter (/= VUnit) [s,r]))) | (c,s,r) <- alts]
 
 isMultiSum :: VType -> Bool
 isMultiSum = maybe False ((> 1) . length) . valueAlts
@@ -245,8 +245,9 @@ conValue tdefs tname args i exSub v
                                 -> case (s,r,v) of
                                      (VUnit,_,_) -> return (mixedInj ts i UnitV (pack r))
                                      (_,VUnit,_) -> return (mixedInj ts i (pack s) UnitV)
-                                     (_,_,Tuple [x,y]) -> return (mixedInj ts i (packWith s x) y)
+                                     (_,_,Pair x y) -> return (mixedInj ts i (packWith s x) y)
                                      _ -> fail "expected a scan and a raw payload"
+                              VPair s _ | Pair x y <- v -> return (Pair (packWith (VScan s) x) y)
                               t -> return (pack t)
              BodyRef b -> do let t = ACon tname args
                              w <- inj (inst tvs args b)

@@ -7,10 +7,11 @@
 -----------------------------------------------------------------------------
 
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
 module Lidar.Types( Sub, Types(..), inst, allTVars, mapReuseContents, traverseReuseContents, collapse
                           , isPtr, forallA, prodV, prodFields, pairType, rebuildProd, Sort(..), sortOf
                           , partType, partFields, boxPayload
-                          , checkDupType, isShape, containsLinear, wellNull, yields, eraseEv, castEvTypes, orNull, unNull, underNull
+                          , checkDupType, isShape, containsLinear, wellNull, yields, eraseEv, castEvTypes, pattern Nullable, orNull, unNull, underNull
                           , withToken, unToken, isToken, holdsToken, tokenParam
                           , applyA, atAny, vtInt, vtString, vtChar, vtFloat
                           ) where
@@ -518,19 +519,31 @@ wellNull ty
       VExists _ b -> noNull b
       _ -> True
 
+-- A nullable pair uses the niche of its scan part. Every non-unit scan
+-- value admissible under ? has a pointer or sum tag (linear types are excluded).
+-- Some and Null introduce the whole value. IsNull tests just the marked part.
+pattern Nullable :: VType -> VType
+pattern Nullable t <- (nullable -> Just t)
+
+nullable :: VType -> Maybe VType
+nullable (VPair (SOrNull s) r) = Just (VPair s r)
+nullable (VOrNull t) = Just t
+nullable _ = Nothing
+
 -- `V?`, where `V??` is `V?`
 orNull :: VType -> VType
-orNull t@(VOrNull _) = t
+orNull t@(Nullable _) = t
+orNull (VPair s r) = VPair (SOrNull s) r
 orNull t = VOrNull t
 
 -- the type `V` of `V?`, or the type itself
 unNull :: VType -> VType
-unNull (VOrNull t) = unNull t
+unNull (Nullable t) = unNull t
 unNull t = t
 
 -- a function applied to `V` in `V?`, or to the type itself
 underNull :: (VType -> VType) -> VType -> VType
-underNull f (VOrNull t) = orNull (f t)
+underNull f (Nullable t) = orNull (f t)
 underNull f t = f t
 
 -- Whether a result may be the dummy of a yield: `V?`, or `V? ⊗ World` (see "Effect yields" in
@@ -538,7 +551,7 @@ underNull f t = f t
 yields :: VType -> Bool
 yields t
   = case maybe t id (unToken t) of
-      VOrNull _ -> True
+      Nullable _ -> True
       _ -> False
 
 -- the types `A*?` and `A*` of a `[cast-ev]`, also as the results `A*? ⊗ World` and `A* ⊗ World`
@@ -603,12 +616,16 @@ holdsToken t
 
 -- the result `V` of a token-threaded function as `V ⊗ World`
 withToken :: VType -> VType
+withToken (VRaw' r) = VPair SWorld r
+withToken (VPair s r) = VPair (SProd [(posField 0,s),(posField 1,SWorld)]) r
 withToken v = prodV [v,VWorld]
 
 -- the result `V` of `V ⊗ World`, if it is one
 unToken :: VType -> Maybe VType
 unToken t
   = case t of
+      VPair SWorld r -> Just (rawV r)
+      VPair (SProd [(_,s),(_,SWorld)]) r -> Just (VPair s r)
       VProd [(_,v),(_,VWorld)] -> Just v
       _ -> Nothing
 

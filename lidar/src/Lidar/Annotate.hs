@@ -19,6 +19,7 @@
   is left as it is, with a message: for example, without the definition of an imported datatype
   its body is unknown, and so are the types of the binders of an `[unfold]` of its values.
 -}
+{-# LANGUAGE PatternSynonyms #-}
 module Lidar.Annotate( annotateProgram ) where
 
 import qualified Data.Map as M
@@ -28,7 +29,7 @@ import Data.Functor.Const( Const(..) )
 import Data.Monoid( Any(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Types( pairType, inst, forallA, orNull, withToken, atAny, traverseReuseContents )
+import Lidar.Types( pattern Nullable, pairType, inst, forallA, orNull, withToken, atAny, traverseReuseContents )
 import Lidar.Traversal( Destructuring(..), descendV, destructAOf, destructVOf )
 import Lidar.Env( Env(..), envOf, funSig, dataBody, lazySides )
 import Lidar.Query( Gamma, litType, bindAll, globType, altTypes, lamGamma, destructGamma, copyCreditGamma, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma )
@@ -189,8 +190,8 @@ checkV c val t
       (Ptr _ a, VPtr b) -> Ptr b <$> checkA c a b
       (Pack _ ts v, VExists bs b) | length ts == length bs -> Pack t ts <$> checkV c v (inst bs ts b)
       (Context _ k, VCtx _ a b) -> Context b <$> checkV (bindVars [(nameHole,V (VPtr b))] c) k (VPtr a)
-      (Some v, VOrNull s) -> Some <$> checkV c v s
-      (Null _, VOrNull s) -> return (Null s)
+      (Some v, Nullable s) -> Some <$> checkV c v s
+      (Null _, Nullable s) -> return (Null s)
       (NoReuse n p, _) -> NoReuse n <$> traverse (annContents c) p
       _ | not (annotated val) -> return val
         | Just (_,mv) <- synthV c val -> mv

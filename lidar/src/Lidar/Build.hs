@@ -20,13 +20,45 @@ type K = VExpr -> VExpr
 compose :: [K] -> K
 compose = foldr (.) id
 
--- The dummy of a yield with the token `k` at the type `W`, the result of a token-threaded
--- function: `ret (null, k) : V? ⊗ World`. Where `W` is `V ⊗ World`, the function cannot yield
--- by its type, so a yield there is `unreachable`.
-yieldedWith :: VType -> VVal -> VExpr
-yieldedWith w k
-  | yields w = Ret (Tuple [Null (unNull (maybe w id (unToken w))), k])
-  | otherwise = Unreachable Nothing w
+-- Introduce and eliminate the result type Types.withToken. The token is
+-- the last scan field, or the entire scan part for a raw-only result.
+retToken :: Monad m => (String -> m Path) -> VType -> VVal -> VVal -> m VExpr
+retToken fresh t v k
+  = case t of
+      VRaw' _ -> return (Ret (Pair k v))
+      VPair{} -> do (p,s,r) <- pairParts fresh t v
+                    return (p (Ret (Pair (Tuple [s,k]) r)))
+      _ -> return (Ret (Tuple [v,k]))
+
+-- Evaluate a pair once, even if its parts need separate projections.
+pairParts :: Monad m => (String -> m Path) -> VType -> VVal -> m (K,VVal,VVal)
+pairParts _ _ (Pair s r) = return (id,s,r)
+pairParts fresh t v
+  = do (p,x) <- case v of
+                  Var z -> return (id,z)
+                  _ -> do z <- fresh "pair"
+                          return (Let z t (Ret v),z)
+       let s = child x (SField 0 scanField)
+           r = child x (SField 1 rawField)
+       return (p . Proj (Var x) 0 s . Proj (Var x) 1 r, Var s, Var r)
+
+-- Given x : t ⊗ World, bind y : t and k : World.
+bindToken :: VType -> Path -> Path -> Path -> K
+bindToken t x y k
+  = case t of
+      VRaw' _ -> Proj (Var x) 1 y . Proj (Var x) 0 k
+      VPair{} -> let a = child x (SField 0 scanField)
+                     b = child x (SField 1 rawField)
+                     s = child a (SField 0 (posField 0))
+                 in Proj (Var x) 0 a . Proj (Var x) 1 b . Proj (Var a) 0 s . Proj (Var a) 1 k
+                    . Let y t (Ret (Pair (Var s) (Var b)))
+      _ -> Proj (Var x) 0 y . Proj (Var x) 1 k
+
+-- A token-threaded function whose result cannot yield has no dummy.
+yieldedWith :: Monad m => (String -> m Path) -> VType -> VVal -> m VExpr
+yieldedWith fresh w k
+  | Just u <- unToken w, yields u = retToken fresh u (Null (unNull u)) k
+  | otherwise = return (Unreachable Nothing w)
 
 -- `z : U` at a type `W` that differs from U only in the types of pointers, which are cast by an
 -- unchecked `[let-cast]`, and in `?`s that it adds (`[some]`) or keeps (`[is-null]`, which maps
@@ -43,7 +75,9 @@ castTo u w z k
       (_, VOrNull t) -> castTo u t z (k . Some)
       (VProd fs, VProd gs) | length fs == length gs
         -> let xs = [child z (SField i f) | (i,(f,_)) <- zip [0..] fs]
-               go acc [] = k (Tuple (reverse acc))
+               go acc [] = case (w,reverse acc) of
+                             (VPair{},[s,r]) -> k (Pair s r)
+                             (_,vs) -> k (Tuple vs)
                go acc ((x,s,t):rest) = castTo s t x (\v -> go (v:acc) rest)
            in compose [Proj (Var z) i x | (i,x) <- zip [0..] xs] <$> go [] (zip3 xs (map snd fs) (map snd gs))
       _ -> Nothing
@@ -59,11 +93,15 @@ prodVal vs  = Tuple vs
 -- the parts of one sort are all units, it is only the sum of the other sort; a sum of units is
 -- an enumeration, so a raw sum. `Representation.viewMixedSum` recognises it.
 mixedSum :: [(Con,VType,VType)] -> VType
-mixedSum alts = prodV [t | (t,_) <- sumParts alts UnitV UnitV]
+mixedSum alts = case sumParts alts UnitV UnitV of
+                  [(s,_),(r,_)] -> boxPayload (prodV [s,r])
+                  xs -> prodV (map fst xs)
 
 -- the alternative i of a `mixedSum`, given its scan part and its raw part
 mixedInj :: [(Con,VType,VType)] -> Int -> VVal -> VVal -> VVal
-mixedInj alts i s r = prodVal [Inj i t v | (t,v) <- sumParts alts s r]
+mixedInj alts i s r = case [Inj i t v | (t,v) <- sumParts alts s r] of
+                        [x,y] -> Pair x y
+                        vs -> prodVal vs
 
 -- the sums of a `mixedSum`, each with the value of its part
 sumParts :: [(Con,VType,VType)] -> VVal -> VVal -> [(VType,VVal)]
@@ -85,6 +123,7 @@ packPayload fresh t v
 -- Separate the fields of a mixed constructor, also splitting nested products.
 splitProduct :: MonadFail m => (String -> m Path) -> VType -> VVal -> m (K,VVal,VVal)
 splitProduct fresh t v
+  | VPair{} <- t = pairParts fresh t v
   | sortOf t == Raw = return (id,UnitV,v)
   | sortOf t /= Mixed = return (id,v,UnitV)
   | VExists tvs b <- t
