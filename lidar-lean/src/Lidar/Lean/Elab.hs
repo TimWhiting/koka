@@ -39,9 +39,9 @@ import Control.Monad( zipWithM, mfilter )
 import Data.Char( isAlphaNum, isDigit )
 import Data.List( sortOn )
 import Lidar
-import Lidar.Build( K, compose, prodVal )
+import Lidar.Build( K, compose, prodVal, packPayload )
 import Lidar.Env( M, evalM, asks, local, get, put )
-import Lidar.Types( Types(alphaEq), vtInt, vtString, withToken, unToken, tokenParam )
+import Lidar.Types( Types(alphaEq), prodV, Sort(..), partFields, vtInt, vtString, withToken, unToken, tokenParam )
 import Lidar.Layout( isEnum )
 import Lidar.Traversal( child, restStep, within, fvV )
 import Lidar.Elab.Representation( boxA, shapeLeaves, leafCons, injA, caseSum, conValue )
@@ -532,8 +532,9 @@ elabConValue ci as
        (k,vs) <- args (map fst stored) (map snd stored)
        tdefs <- asks (dTypes . cDecls)
        t <- irT (D.TConst (ciType ci))
-       w <- conValue tdefs (leanName (ciType ci)) [] (ciIndex ci) M.empty (prodVal vs)
-       return (k, Ret w, t)
+       (p,payload) <- packPayload fresh (prodV (map snd stored)) (prodVal vs)
+       w <- conValue tdefs (leanName (ciType ci)) [] (ciIndex ci) M.empty payload
+       return (k . p, Ret w, t)
 
 ------------------------------------------------------------------------------
 -- Destructuring
@@ -564,38 +565,52 @@ unfoldLocal x tname k
        body <- k r
        return (kx (bind (Deref (Var s) d (Unfold d r body))))
 
+-- Paths to stored fields in source order. Lean stores each field in just
+-- one part. Project each part once, even if several fields use it.
+storedFields :: CtorInfo -> VType -> Path -> (Int -> Bool) -> (K,[Path])
+storedFields ci contents c wanted
+  = case contents of
+      VPair{} ->
+        let (ks,ss) = part 0 scanField Scan
+            (kr,rs) = part 1 rawField Raw
+        in (ks . kr, map snd (sortOn fst (ss ++ rs)))
+      _ -> (k,map snd xs)
+  where
+    fields = zip [0::Int ..] [t | Just t <- ciFields ci]
+    (k,xs) = project c fields
+    part i f side = let x = child c (SField i f)
+                        (p,ys) = project x (partFields side fields)
+                    in if null ys then (id,[]) else (Proj (Var c) i x . p,ys)
+    project x [(i,_)] = (id,[(i,x) | wanted i])
+    project x fs =
+      let ys = [(j,i,child x (SField j (posField j))) | (j,(i,_)) <- zip [0..] fs, wanted i]
+      in (compose [Proj (Var x) j y | (j,_,y) <- ys],[(i,y) | (_,i,y) <- ys])
+
 -- The fields of an alternative `y` of a constructor, bound to the parameters `ps` of a
 -- `cases` alternative (one for each field of the constructor) around the code of `k`.
 bindFields :: CtorInfo -> AType -> Path -> [D.Param] -> E VExpr -> E VExpr
 bindFields ci shape y ps k
   = case shape of
-      ABox contents -> do let c = child y SContents
-                          Unbox y c <$> fields (Just (c,contents))
-      _ -> fields Nothing
+      ABox contents -> let c = child y SContents
+                           (p,xs) = storedFields ci contents c (const True)
+                       in Unbox y c . p <$> fields xs
+      _ -> fields []
   where
-    stored = length [() | Just _ <- ciFields ci]
-    fields cv = go cv 0 (zip ps (ciFields ci))
-    go _ _ [] = k
-    go cv i ((p,f):rest)
+    fields xs = go xs (zip ps (ciFields ci))
+    go _ [] = k
+    go xs ((p,f):rest)
       = do tp <- irT (D.paramType p)
-           case (f, cv) of
-             (Just ft, Just (c,contents)) ->
-               do (kf,fp) <- if stored == 1 then return (id,c)
-                               else do let fp = child c (SField i (fieldOf contents i))
-                                       return (Proj (Var c) i fp, fp)
-                  body <- if alphaEq ft tp then withLocals [(D.paramVar p,(fp,tp))] (go cv (i+1) rest)
-                          else do (kc,w) <- coerce ft tp (Var fp)
-                                  bindLocal (D.paramVar p) (D.paramName p) tp $ \v ->
-                                    kc . Let v tp (Ret w) <$> go cv (i+1) rest
-                  return (kf body)
-             (Just _, Nothing) -> fail ("a field of the constructor without fields of " ++ ciType ci)
-             (Nothing, _) ->
+           case (f,xs) of
+             (Just ft,fp:ys)
+               | alphaEq ft tp -> withLocals [(D.paramVar p,(fp,tp))] (go ys rest)
+               | otherwise -> do (kc,w) <- coerce ft tp (Var fp)
+                                 bindLocal (D.paramVar p) (D.paramName p) tp $ \v ->
+                                   kc . Let v tp (Ret w) <$> go ys rest
+             (Just _,[]) -> fail ("missing field of " ++ ciType ci)
+             (Nothing,_) ->
                do (kc,w) <- erased tp
                   bindLocal (D.paramVar p) (D.paramName p) tp $ \v ->
-                    kc . Let v tp (Ret w) <$> go cv i rest
-    fieldOf contents i = case contents of
-                           VProd fs | (f,_):_ <- drop i fs -> f
-                           _ -> posField i
+                    kc . Let v tp (Ret w) <$> go xs rest
 
 -- the only constructor of a structure type
 structCtor :: D.Name -> E CtorInfo
@@ -626,10 +641,8 @@ elabStructProj tname i x
            do let s = length [() | Just _ <- take i (ciFields ci)]
               e <- unfoldLocal x tname $ \y ->
                      do let c = child y SContents
-                            fp = child c (SField s (posField s))
-                        return (Unbox y c (case contents of
-                                             VProd _ -> Proj (Var c) s fp (Ret (Var fp))
-                                             _ -> Ret (Var c)))
+                        (p,[fp]) <- return (storedFields ci contents c (== s))
+                        return (Unbox y c (p (Ret (Var fp))))
               return (id, e, ft)
          (Nothing : _, _) -> do (k,w) <- erased anyT
                                 return (k, Ret w, anyT)

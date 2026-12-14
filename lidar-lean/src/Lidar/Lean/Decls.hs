@@ -42,7 +42,7 @@ import qualified Data.Set as S
 import Data.List( sortOn )
 import Data.Maybe( mapMaybe )
 import Lidar
-import Lidar.Types( prodFields, vtInt, vtString, withToken, unToken )
+import Lidar.Types( prodFields, boxPayload, vtInt, vtString, withToken, unToken )
 import Lidar.Elab.Representation( sumOf )
 import qualified Lidar.Lean.Dump as D
 
@@ -266,7 +266,7 @@ typeDef ctors ind
     cs = [(D.ctorName c, stored (ctors M.! D.ctorName c)) | c <- sortOn D.ctorIndex (D.indCtors ind)]
     stored ci = zip (map posField [0..]) (mapMaybe id (ciFields ci))
     shape (_,[]) = AUnit
-    shape (_,fs) = ABox (prodFields fs)
+    shape (_,fs) = ABox (boxPayload (prodFields fs))
     label (c,fs) = ConLabel (leanName c) (map fst fs) (map (const Nothing) fs)
 
 enumType :: [D.Name] -> VType
