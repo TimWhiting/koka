@@ -5,7 +5,6 @@
 -- terms of the Apache License, Version 2.0. A copy of the License can be
 -- found in the LICENSE file at the root of this distribution.
 -----------------------------------------------------------------------------
-{-# LANGUAGE RankNTypes #-}
 
 {- Mutation of generated programs (see `Plan/FUZZ-PLAN.md`), to test the contract of
   `checkTypes` rather than only programs that are well-typed by construction.
@@ -24,11 +23,9 @@
 module Mutate( mutate ) where
 
 import qualified Data.Map as M
-import Control.Monad.State( evalState, state )
-import Data.Functor.Const( Const(..) )
 import Test.QuickCheck hiding ( Fun )
 import Lidar
-import Lidar.Traversal( descendE, descendV, descendA, bindersE )
+import Lidar.Traversal( Visit(..), descendE, descendA, bindersE, descendS, descendR )
 import Shrink( contexts, splits )
 
 -- Apply 1–3 mutations, and name their kinds.
@@ -89,15 +86,17 @@ joinModes e
 -- replace an operand or a variable in a value of the expression (not of its subexpressions)
 variables :: [Path] -> VExpr -> [VExpr]
 variables xs e
-  =  [plug y | (x, plug) <- holesOf (\f -> descendE f pure (\_ -> pure)) e, y <- xs, y /= x]
-  ++ [plug v' | (v, plug) <- holesOf (\f -> descendE pure f (\_ -> pure)) e
-              , (w@(Var x), plugV) <- valueSites v, y <- xs, y /= x, let v' = plugV (renameVar w y)]
+  = mutations (\x -> Changes x [y | y <- xs, y /= x]) (changes varS varR) e
+  where
+    varS (SVar x) = [SVar y | y <- xs, y /= x]
+    varS _ = []
+    varR (RVar x) = [RVar y | y <- xs, y /= x]
+    varR _ = []
 
 -- change an index in the expression or its values
 indices :: VExpr -> [VExpr]
 indices e
-  = here ++ [plug v' | (v, plug) <- holesOf (\f -> descendE pure f (\_ -> pure)) e
-                     , (w, plugV) <- valueSites v, w' <- indexV w, let v' = plugV w']
+  = here ++ mutations pure (changes indexS indexR) e
   where
     here = case e of
              CaseV v alts -> [CaseV v (b ++ (j,x,a) : c) | (b, (i,x,a) : c) <- splits alts, j <- others i (map fst3 alts)]
@@ -108,17 +107,19 @@ indices e
     others i is = [j | j <- is, j /= i] ++ [maximum is + 1]
 
 -- change the index of an injection
-indexV :: VVal -> [VVal]
-indexV v
-  = case v of
-      Inj i t w -> [Inj j t w | j <- [i-1, i+1], j >= 0]
-      VPtr a w -> map (VPtr a) (indexA w)
-      _ -> []
+indexR :: RVal -> [RVal]
+indexR (RInj i t w) = [RInj j t w | j <- [i-1, i+1], j >= 0]
+indexR _ = []
+
+indexS :: SVal -> [SVal]
+indexS (SInj i t w) = [SInj j t w | j <- [i-1, i+1], j >= 0]
+indexS (Ptr a w) = map (Ptr a) (indexA w)
   where
     indexA a = case a of
-                 InjA i t w -> [InjA j t w | j <- [i-1, i+1], j >= 0]
-                 Fold t w -> map (Fold t) (indexA w)
+                 InjA i t v -> [InjA j t v | j <- [i-1, i+1], j >= 0]
+                 Fold t v -> map (Fold t) (indexA v)
                  _ -> []
+indexS _ = []
 
 -- replace a type argument by another one of the same list or a fixed one
 typeArgs :: VExpr -> [VExpr]
@@ -131,17 +132,24 @@ typeArgs e
   where
     replaceOne tys = [b ++ t' : c | (b, t : c) <- splits tys, t' <- tys ++ [APrim PInt, AUnit, AAny], t' /= t]
 
--- each value inside a value (through boxed values, but not into the bodies of lambdas), the
--- value itself first, with a function that replaces it
-valueSites :: VVal -> [(VVal, VVal -> VVal)]
-valueSites v = (v, id) : [(w, plug . k) | (c, plug) <- holesOf belowV v, (w, k) <- valueSites c]
-  where
-    belowV :: Applicative f => (VVal -> f VVal) -> VVal -> f VVal
-    belowV fv = descendV goA fv
-      where goA = descendA pure goA fv
+-- Keep the original and all variants with exactly one changed site.
+data Changes a = Changes a [a]
 
--- the elements of a traversal, each with a function that replaces it
-holesOf :: (forall f. Applicative f => (a -> f a) -> s -> f s) -> s -> [(a, a -> s)]
-holesOf trav s = [(a, replace i) | (i, a) <- zip [0 :: Int ..] (getConst (trav (\x -> Const [x]) s))]
+instance Functor Changes where
+  fmap f (Changes x xs) = Changes (f x) (map f xs)
+
+instance Applicative Changes where
+  pure x = Changes x []
+  Changes f fs <*> Changes x xs = Changes (f x) ([g x | g <- fs] ++ map f xs)
+
+mutations :: (Path -> Changes Path) -> Visit Changes -> VExpr -> [VExpr]
+mutations path visit e = case descendE path visit (\_ -> pure) e of
+  Changes _ es -> es
+
+changes :: (SVal -> [SVal]) -> (RVal -> [RVal]) -> Visit Changes
+changes fs fr = go
   where
-    replace i a' = evalState (trav (\x -> state (\n -> (if n == i then a' else x, n + 1))) s) 0
+    go = Visit (atSite fs (descendS goA go)) (atSite fr (descendR go))
+    goA = descendA pure goA go
+    atSite f below v = case below v of
+      Changes _ vs -> Changes v (f v ++ vs)

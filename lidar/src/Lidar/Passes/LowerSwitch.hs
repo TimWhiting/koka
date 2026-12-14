@@ -107,7 +107,7 @@ splitAtIndex ts
 reuseEstablished :: Scope -> VExpr -> VExpr
 reuseEstablished scope e
   | Just _ <- knownAlt scope e = reuseEstablished scope (reuseChildren scope e)
-  | otherwise = runIdentity (descendE Identity (Identity . value) branch e)
+  | otherwise = runIdentity (descendE Identity value branch e)
   where
     branch xs b = Identity (reuseEstablished (bindAlt e xs scope) b)
     -- only the captures of a closure are in scope in its body

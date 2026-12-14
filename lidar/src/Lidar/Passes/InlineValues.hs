@@ -35,12 +35,11 @@ module Lidar.Passes.InlineValues( inlineValuesProgram ) where
 
 import qualified Data.Map as M
 import qualified Data.Set as S
-import Data.Maybe( fromMaybe )
 import Data.Monoid( Any(..) )
 import Data.Functor.Const( Const(..) )
 import Lidar.Syntax
-import Lidar.Traversal( bindersE, descendA, descendAll, descendE, descendV, fvV, lamsV, mapV, scrutVar, subexprs )
-import Lidar.Passes.Common( mapAll, belowAny, borrowedOf, letGlobs, defGamma, descendTyped, defScope, perBody, project, substEIn, substVType, trivialTy, valueAt )
+import Lidar.Traversal( Visit(..), bindersE, descendA, descendAll, descendE, fvV, lamsV, mapV, scrutVar, subexprs, visitV, descendS, descendR )
+import Lidar.Passes.Common( mapAll, belowAny, borrowedOf, letGlobs, defGamma, descendTyped, defScope, perBody, project, substEIn, substVars, substVType, trivialTy, valueAt )
 import Lidar.Env( Env, envOf, M, ask, evalM, liftE, local )
 import Lidar.Query( Gamma, inferVar, lamGamma )
 
@@ -113,11 +112,9 @@ borrowedIn expr = here <> getConst (descendE pure (lamsV lam) (\_ e -> Const (bo
 
 -- the value of a variable, in terms of variables that are not inlined
 known :: Values -> Path -> Maybe VVal
-known vals x = resolve <$> valueAt vals x
+known vals x = mapV resolve <$> valueAt vals x
   where
-    resolve v = case v of
-                  Var y -> fromMaybe v (known vals y)
-                  _ -> mapV id resolve v
+    resolve = substVars (known vals) (Visit (descendS pure resolve) (descendR resolve))
 
 -- The path a variable will have if it stays a variable after substitution.
 resolved :: Values -> Path -> Path
@@ -206,7 +203,7 @@ inlineE vals expr
       _ -> mapAll (\_ -> inlineE vals) expr
 
 -- The enum facts are local to a branch, unlike the structural lets above.
-type Reuse a = M (Env,Gamma,Values) () a
+type Reuse = M (Env,Gamma,Values) ()
 
 -- In an alternative of a case on an enum, the enum is known.
 reuseE :: VExpr -> Reuse VExpr
@@ -223,14 +220,14 @@ enumType :: RType -> Bool
 enumType (RSum ts) = not (null ts) && all ((== RProd []) . snd) ts
 enumType _ = False
 
-reuseV :: VVal -> Reuse VVal
-reuseV = descendV reuseA reuseV
+reuseV :: Visit Reuse
+reuseV = Visit (descendS reuseA reuseV) pure
 
 reuseA :: AVal -> Reuse AVal
 reuseA val
   = case val of
       BoxAt r v -> do (_,g,facts) <- ask
-                      v' <- reuseV v
+                      v' <- visitV reuseV v
                       t <- liftE (inferVar g r)
                       return (BoxAt r (case t of
                         S (SReuse _ _ (Just (Contents _ (Just old) _))) -> restore g facts old v'

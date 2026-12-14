@@ -16,7 +16,7 @@ import qualified Data.Set as S
 import Data.Functor.Const( Const(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( descendA, descendB, descendE, descendV, fvA, pathOf, scrutVar )
+import Lidar.Traversal( Visit(..), descendA, descendB, descendE, descendV, fvA, pathOf, scrutVar )
 import Lidar.Types( Types(..), Sort(..), sortOf )
 import Lidar.Pretty( ppr )
 import Lidar.Env( Env, envOf )
@@ -98,7 +98,7 @@ programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (pr
       ACon _ ts -> concatMap at ts
       AApp _ ts -> concatMap at ts
       _ -> []
-    et e = here ++ getConst (descendE (const (Const [])) (Const . vt) (\_ b -> Const (et b)) e)
+    et e = here ++ getConst (descendE (const (Const [])) (Inspect vt) (\_ b -> Const (et b)) e)
       where here = case e of
                      Let _ t _ _ -> [t]
                      LetGlob _ _ ts _ -> concatMap at ts
@@ -112,7 +112,7 @@ programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (pr
                      Gen vs _ -> map (scanV . SPtr . AVar) vs
                      Unpack _ vs _ _ -> map (scanV . SPtr . AVar) vs
                      _ -> []
-    vt v = here ++ getConst (descendV (Const . avTypes) (Const . vt) v)
+    vt v = here ++ getConst (descendV (Const . avTypes) (Inspect vt) v)
       where here = case v of
                      VTyApp _ ts -> concatMap at ts
                      VContext a _ -> at a
@@ -128,7 +128,7 @@ programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (pr
       InjA _ t w -> at t ++ avTypes w
       InjLazy _ t w -> at t ++ avTypes w
       OpenCon _ ts ws -> concatMap at ts ++ concatMap vt ws
-      _ -> getConst (descendA (const (Const [])) (Const . avTypes) (Const . vt) a)
+      _ -> getConst (descendA (const (Const [])) (Const . avTypes) (Inspect vt) a)
 
 -- The typing rules and the scoping of type variables hold before the variables are named by
 -- their paths, so the elaborated program is checked for these only, not by `checkPaths`.
@@ -157,13 +157,13 @@ checkPaths def
 -- the binders of paths that are already in scope: a path denotes one value, so it is bound
 -- at most once in a scope
 scopeE :: S.Set Path -> VExpr -> [Path]
-scopeE bound expr = getConst (descendB (const (Const [])) (Const . scopeV bound) alt expr)
+scopeE bound expr = getConst (descendB (const (Const [])) (Inspect (scopeV bound)) alt expr)
   where
     alt bs e = let xs = map fst bs
                in Const (filter (`S.member` bound) xs ++ scopeE (S.union bound (S.fromList xs)) e)
 
 scopeV :: S.Set Path -> VVal -> [Path]
-scopeV bound = getConst . descendV (Const . scopeA bound) (Const . scopeV bound)
+scopeV bound = getConst . descendV (Const . scopeA bound) (Inspect (scopeV bound))
 
 scopeA :: S.Set Path -> AVal -> [Path]
 scopeA bound val
@@ -172,11 +172,11 @@ scopeA bound val
       Lam ps _ e -> let xs = paramPaths ps
                         caps = S.intersection bound (fvA val)
                     in filter (`S.member` bound) xs ++ scopeE (S.union caps (S.fromList xs)) e
-      _ -> getConst (descendA (const (Const [])) (Const . scopeA bound) (Const . scopeV bound) val)
+      _ -> getConst (descendA (const (Const [])) (Const . scopeA bound) (Inspect (scopeV bound)) val)
 
 -- each binder: its root name, or an error if it is not named by its path
 pathsE :: VExpr -> [Either String Name]
-pathsE expr = getConst (descendB (const (Const [])) (Const . pathsV) (\bs e -> Const (concatMap binder bs ++ pathsE e)) expr)
+pathsE expr = getConst (descendB (const (Const [])) (Inspect pathsV) (\bs e -> Const (concatMap binder bs ++ pathsE e)) expr)
   where
     binder (x,s) = case pathOf (scrutVar expr) s of
                      Just p | x == p    -> []
@@ -184,13 +184,13 @@ pathsE expr = getConst (descendB (const (Const [])) (Const . pathsV) (\bs e -> C
                      Nothing -> rootBinder x
 
 pathsV :: VVal -> [Either String Name]
-pathsV = getConst . descendV (Const . pathsA) (Const . pathsV)
+pathsV = getConst . descendV (Const . pathsA) (Inspect pathsV)
 
 pathsA :: AVal -> [Either String Name]
 pathsA val
   = case val of
       Lam ps _ e -> concatMap rootBinder (paramPaths ps) ++ pathsE e
-      _ -> getConst (descendA (const (Const [])) (Const . pathsA) (Const . pathsV) val)
+      _ -> getConst (descendA (const (Const [])) (Const . pathsA) (Inspect pathsV) val)
 
 rootBinder :: Path -> [Either String Name]
 rootBinder (Path x []) = [Right x]

@@ -30,7 +30,7 @@ import Data.Monoid( Any(..) )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Types( vtInt, pattern Nullable, pairType, inst, forallA, orNull, withToken, atAny, traverseReuseContents )
-import Lidar.Traversal( Destructuring(..), descendV, destructAOf, destructVOf )
+import Lidar.Traversal( Visit(..), Destructuring(..), descendV, destructAOf, destructVWith )
 import Lidar.Env( Env(..), envOf, funSig, dataBody, lazySides )
 import Lidar.Query( Gamma, litType, bindAll, bindParams, sortedTy, globType, altTypes, lamGamma, destructGamma, copyCreditGamma, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma )
 import Lidar.Pretty( ppr )
@@ -88,10 +88,8 @@ annE :: Ctx -> VExpr -> VType -> An VExpr
 annE c expr w
   | Just ds <- destructAOf expr
   = dsBuild ds (dsScrut ds) <$> annAlts c expr (M.lookup (dsScrut ds) gamma) (dsAlts ds) w
-  | Just ds <- destructVOf expr
-  = case synthV c (dsScrut ds) of
-      Just (t,mv) -> dsBuild ds <$> mv <*> annAlts c expr (either (const Nothing) Just (sortedTy t)) (dsAlts ds) w
-      Nothing -> dsBuild ds (dsScrut ds) <$> annAlts c expr Nothing (dsAlts ds) w
+  | Just result <- destructVWith (annotate whole singleVal) (annotate scanVal scanValue) expr
+  = result
   | otherwise
   = case expr of
       Ret v -> Ret <$> checkV c v w
@@ -159,6 +157,9 @@ annE c expr w
   where
     env = ctxEnv c
     gamma = ctxGamma c
+    annotate wrap part ds = case synthV c (wrap (dsScrut ds)) of
+      Just (t,mv) -> dsBuild ds . part <$> mv <*> annAlts c expr (either (const Nothing) Just (sortedTy t)) (dsAlts ds) w
+      Nothing -> dsBuild ds (dsScrut ds) <$> annAlts c expr Nothing (dsAlts ds) w
     -- a cell, or a pointer (`[memoize-ptr]`)
     target t = case t of
                  VType (SCell _ a) (RProd []) -> Just a
@@ -254,7 +255,7 @@ annotated val
       VPack{} -> True
       VContext{} -> True
       VNull{} -> True
-      _ -> getAny (getConst (descendV (const (Const (Any True))) (Const . Any . annotated) val))
+      _ -> getAny (getConst (descendV (const (Const (Any True))) (Inspect (Any . annotated)) val))
 
 checkA :: Ctx -> AVal -> AType -> An AVal
 checkA c val t

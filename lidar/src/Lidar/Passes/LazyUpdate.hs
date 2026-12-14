@@ -49,7 +49,7 @@ import Lidar.Name
 import Lidar.Syntax
 import Lidar.Build( padFields, packFields )
 import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, perDef, substE, substJump )
-import Lidar.Traversal( child, descendE, fvE, fvV, lamsV )
+import Lidar.Traversal( Visit(..), child, descendE, fvE, fvV, lamsV, visitV )
 import Lidar.Pretty( ppr )
 import Lidar.Env( Env(..), LazyInfo(..), envOf, dataBody, reuseSize, lazySides, M, asks, evalM, gets, liftE, local, modify, state )
 
@@ -57,7 +57,7 @@ import Lidar.Env( Env(..), LazyInfo(..), envOf, dataBody, reuseSize, lazySides, 
 data LEnv = LEnv{ leEnv :: Env, leInfo :: LazyInfo, leLocked :: Maybe (Path,AType) }
 
 -- fresh names, and the smallest cell passed to each parameter of a join point
-type L a = M LEnv (NameSupply, M.Map Name (M.Map Int Int)) a
+type L = M LEnv (NameSupply, M.Map Name (M.Map Int Int))
 
 -- the cells that an expression consumes, with their size and type
 type Cells = M.Map Path (Int,AType)
@@ -119,11 +119,11 @@ cellE cs expr
          Memoize (SVar c) Delay i v
            | Just (n,a) <- M.lookup c cs, M.size cs == 1, S.notMember c (fvV v)
            -> do ind <- indirectOf a
-                 if i == ind then cellV v >>= memoize c n a
+                 if i == ind then visitV cellV v >>= memoize c n a
                    else fail ("memoizing alternative " ++ show i ++ " of a value under evaluation, which is not the indirection")
          Call f ts (Var c : vs)
            | Just (k,m,fs) <- M.lookup f cons, Just (n,a) <- M.lookup c cs, M.size cs == 1, S.notMember c (S.unions (map fvV vs))
-           -> do vs' <- mapM cellV vs
+           -> do vs' <- mapM (visitV cellV) vs
                  if m <= n then return (Call f ts (scanVar c : vs'))
                    else do let fields = padFields fs (drop 1 vs')   -- without `recurse`
                            let w = packFields (zip (map posField [0..]) fs) fields
@@ -134,7 +134,7 @@ cellE cs expr
                  if length passed /= M.size cs || not (S.disjoint (M.keysSet cs) (S.unions [fvV v | (i,v) <- zip [0..] vs, i `notElem` map fst passed]))
                    then fail ("jump to " ++ show j ++ " with a cell that is not a parameter")
                    else do modify (\(ns,js) -> (ns, M.insertWith (M.unionWith min) j (M.fromList [(i,fst (cs M.! c)) | (i,c) <- passed]) js))
-                           Jump j ts <$> mapM cellV vs
+                           Jump j ts <$> mapM (visitV cellV) vs
          Let x t e1 e2
            -> let (cs1,cs2) = M.partitionWithKey (\c _ -> S.member c (fvE e1)) cs
               in Let x t <$> cellE cs1 e1 <*> cellE cs2 e2
@@ -161,7 +161,7 @@ cellE cs expr
          _ | not (S.disjoint (M.keysSet cs) (operands expr)) -> fail ("unexpected use of a cell in " ++ ppr expr)
            | otherwise -> descendE pure cellV (\_ e -> cellE cs e) expr
   where
-    operands e = getConst (descendE (Const . S.singleton) (Const . fvV) (\_ _ -> Const S.empty) e)
+    operands e = getConst (descendE (Const . S.singleton) (Inspect fvV) (\_ _ -> Const S.empty) e)
 
 -- Lock the box `b` of a lazy alternative of the lazy value `x` in `e`, whose uses of `x` become
 -- uses of the cell `b.credit`. The box is a descendant of `x`, so only `x` itself is renamed.
@@ -175,7 +175,7 @@ lock (x,n,a) b e
        return (Unbox b (contentsOf b) (Lock b body'))
 
 -- the lambdas in a value have no cells
-cellV :: VVal -> L VVal
+cellV :: Visit L
 cellV = lamsV (\_ _ -> cellE M.empty)
 
 -- the indirection to `v` in the cell `c`: write the constructor of `v` over the cell if it fits

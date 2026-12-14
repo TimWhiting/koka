@@ -59,7 +59,7 @@ import Data.Monoid( All(..), Any(..) )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Types( Types(ftv), inst, isPtr )
-import Lidar.Traversal( descendA, descendV, descendAll, descendE, fvA, fvE, fvV, globalsE, globalsV, sameBlock, stepsFrom, within )
+import Lidar.Traversal( Visit(..), descendA, descendV, descendAll, descendE, fvA, fvE, fvV, globalsE, globalsV, sameBlock, stepsFrom, within, visitV, descendS, descendR )
 import Lidar.Ground( GroundBind(..), bindVals )
 import Lidar.Env( Env(..), envOf, M, ask, evalM, liftE )
 import Lidar.Query( Gamma, reuseDef, sortedTy )
@@ -196,13 +196,13 @@ closedV bound v = cv v && null (tvarsV S.empty v)
                VContext _ _ -> False
                VNoReuse _ _ -> False
                VNull _ -> False
-               _ -> getAll (getConst (descendV (Const . All . ca) (Const . All . cv) val))
+               _ -> getAll (getConst (descendV (Const . All . ca) (Inspect (All . cv)) val))
     ca a = case a of
              Lam{} -> fvA a `S.isSubsetOf` bound
              Scalar _ -> False
              OpenCon{} -> False
              BoxAt{} -> False
-             _ -> getAll (getConst (descendA (const (Const (All False))) (Const . All . ca) (Const . All . cv) a))
+             _ -> getAll (getConst (descendA (const (Const (All False))) (Const . All . ca) (Inspect (All . cv)) a))
 
 -- the closed variables of a closed let's value
 depsOf :: Grounds -> Path -> [Path]
@@ -235,13 +235,13 @@ allocates gs val
                  Just (_,GGlob{},_) -> False
                  Nothing -> False
       VPtr _ a -> allocatesA a
-      _ -> getAny (getConst (descendV (Const . Any . allocatesA) (Const . Any . allocates gs) val))
+      _ -> getAny (getConst (descendV (Const . Any . allocatesA) (Inspect (Any . allocates gs)) val))
   where
     allocatesA a = case a of
                      Box _ -> True
                      Constant _ -> True
                      Lam{} -> not (S.null (fvA a))
-                     _ -> getAny (getConst (descendA (const (Const (Any False))) (Const . Any . allocatesA) (Const . Any . allocates gs) a))
+                     _ -> getAny (getConst (descendA (const (Const (Any False))) (Const . Any . allocatesA) (Inspect (Any . allocates gs)) a))
 
 -- The value of a closed value in the body of a global: the lets it is built from that stand
 -- for globals as variables named after those globals (`readGlobals` reads them), the other
@@ -249,13 +249,19 @@ allocates gs val
 -- owns them (a persistent one needs no `drop`, see `persist`), and reads the globals there.
 -- Nothing if it needs a constant-evaluated call that is not extracted.
 expand :: Grounds -> M.Map Path Name -> VVal -> Maybe VVal
-expand gs names = go
+expand gs names = visitV go
   where
-    go val = case val of
-               Var x | Just g <- M.lookup x names -> Just (renameVar val (root g))
-                     | Just (_,GValue v,_) <- M.lookup x gs -> go v
-                     | otherwise -> Nothing
-               _ -> descendV goA go val
+    go = Visit goS goR
+    goS (SVar x)
+      | Just g <- M.lookup x names = Just (SVar (root g))
+      | Just (_,GValue (VVal v RUnit),_) <- M.lookup x gs = goS v
+      | otherwise = Nothing
+    goS v = descendS goA go v
+    goR (RVar x)
+      | Just g <- M.lookup x names = Just (RVar (root g))
+      | Just (_,GValue (VVal SUnit v),_) <- M.lookup x gs = goR v
+      | otherwise = Nothing
+    goR v = descendR go v
     goA a = case a of
               Lam ps r e -> do e' <- foldM capture e (S.toList (fvA a))
                                Just (Lam ps r (readGlobals "c" (globalTypes gs names) e'))
@@ -263,7 +269,7 @@ expand gs names = go
     capture e x = let t = fst3 (gs M.! x)
                   in case M.lookup x names of
                        Just g -> Just (LetGlob (bindAt t x) g [] (persist x e))
-                       Nothing -> do v <- go (valAt t x)
+                       Nothing -> do v <- visitV go (valAt t x)
                                      Just (Let (bindAt t x) t (Ret v) e)
 
 -- the types of the globals that closed lets stand for
@@ -293,7 +299,7 @@ noPtr :: VVal -> Bool
 noPtr val
   = case val of
       VPtr _ _ -> False
-      _ -> getAll (getConst (descendV (const (Const (All True))) (Const . All . noPtr) val))
+      _ -> getAll (getConst (descendV (const (Const (All True))) (Inspect (All . noPtr)) val))
 
 -- The global of an extracted value with a body (from `expand`) and a type: an existing one with
 -- the same body, or a new one, initialised on demand if its body calls a function that is not
@@ -340,13 +346,15 @@ extractOperands gs names body = (body',reverse ops)
     goE e = case e of
               Let x t e1 e2 | Just y <- bindVar x t, M.member y gs -> Let x t e1 <$> goE e2
               _ -> descendE pure goV (\_ e' -> goE e') e
-    goV :: VVal -> State [(VVal,VVal,VType)] VVal
-    goV v = case operandType v of
+    goV :: Visit (State [(VVal,VVal,VType)])
+    goV = Visit goS pure
+    goS s = case operandType v of
               Just t | closedV (M.keysSet gs) v
                        && allocates gs v && closed v t
                      , Just v' <- expand gs names v
-                -> state (\os -> (scanVar (root (placeholder (length os))), (v,v',t) : os))
-              _ -> descendV goA goV v
+                -> state (\os -> (SVar (root (placeholder (length os))), (v,v',t) : os))
+              _ -> descendS goA goV s
+      where v = scanVal s
     goA :: AVal -> State [(VVal,VVal,VType)] AVal
     goA a = case a of
               Lam ps r e -> Lam ps r <$> goE e
@@ -408,11 +416,11 @@ consumed :: VVal -> [Path]
 consumed val
   = case val of
       Var x -> [x]
-      _ -> getConst (descendV (Const . consumedA) (Const . consumed) val)
+      _ -> getConst (descendV (Const . consumedA) (Inspect consumed) val)
   where
     consumedA a = case a of
                     Lam{} -> S.toList (fvA a)
-                    _ -> getConst (descendA (const (Const [])) (Const . consumedA) (Const . consumed) a)
+                    _ -> getConst (descendA (const (Const [])) (Const . consumedA) (Inspect consumed) a)
 
 -- the placeholders in a value, outside lambdas
 placeholdersIn :: M.Map Name a -> VVal -> [Name]
@@ -420,8 +428,8 @@ placeholdersIn ops = go
   where
     go val = case val of
                Var (Path p []) | M.member p ops -> [p]
-               _ -> getConst (descendV (Const . inA) (Const . go) val)
-    inA a = getConst (descendA (const (Const [])) (Const . inA) (Const . go) a)
+               _ -> getConst (descendV (Const . inA) (Inspect go) val)
+    inA a = getConst (descendA (const (Const [])) (Const . inA) (Inspect go) a)
 
 type R = M (Env,Gamma) NameSupply
 
@@ -437,12 +445,12 @@ rewrite env gs dropped kept letNames ops = go
                  _ | not (S.member y kept) -> lose (consumedBy y b) =<< go e2
                  Just g -> lose (consumedBy y b) =<< typedChildren go (LetGlob x g [] (persist y e2))
                  Nothing -> typedChildren go e
-             _ -> do let vals = getConst (descendE (const (Const [])) (\v -> Const [v]) (\_ _ -> Const []) e)
+             _ -> do let vals = getConst (descendE (const (Const [])) (Inspect (:[])) (\_ _ -> Const []) e)
                          ps = concatMap (placeholdersIn ops) vals
                          lost = [v | p <- ps, Just (_,v) <- [M.lookup p ops]]
                      ys <- mapM (const (state (freshPathFrom "cg"))) ps
                      let ren = M.fromList (zip (map root ps) ys)
-                         e' = runIdentity (descendE pure (Identity . renameV ren) (\_ e1 -> Identity e1) e)
+                         e' = runIdentity (descendE pure (renameV ren) (\_ e1 -> Identity e1) e)
                          reads = [(y,fst (ops M.! p)) | (y,p) <- zip ys ps]
                      lose lost =<< typedChildren go (foldr (\(y,g) -> LetGlob (scanBind y) g []) e' reads)
     -- the values that a closed let consumes: a constant-evaluated call's arguments at owned parameters and

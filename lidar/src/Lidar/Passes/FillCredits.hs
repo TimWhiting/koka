@@ -56,7 +56,7 @@ import Data.Monoid( Any(..), All(..) )
 import Control.Monad.State
 import Lidar.Syntax
 import Lidar.Types( collapse )
-import Lidar.Traversal( child, descendA, descendAll, descendE, descendV, fvE, fvV )
+import Lidar.Traversal( Visit(..), child, descendA, descendAll, descendE, descendV, fvE, fvV )
 import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, substJump )
 
 type C a = State NameSupply a
@@ -116,11 +116,11 @@ keepsField z r = any keeps . allocsE
     isField zc i (Var (Path x ss)) | (SField j _ : rs) <- reverse ss = j == i && Path x (reverse rs) == zc
     isField _ _ (Inj _ _ UnitV) = True
     isField _ _ _ = False
-    allocsE = getConst . descendE (const (Const [])) (Const . allocsV) (\_ e -> Const (allocsE e))
-    allocsV = getConst . descendV (Const . allocsA) (Const . allocsV)
+    allocsE = getConst . descendE (const (Const [])) (Inspect allocsV) (\_ e -> Const (allocsE e))
+    allocsV = getConst . descendV (Const . allocsA) (Inspect allocsV)
     allocsA a = case a of
                   BoxAt r' v | r' == r -> v : allocsV v
-                  _ -> getConst (descendA (const (Const [])) (Const . allocsA) (Const . allocsV) a)
+                  _ -> getConst (descendA (const (Const [])) (Const . allocsA) (Inspect allocsV) a)
 
 -- Lean's `consumed`: every path consumes the credit directly, by an allocation in it, and not by
 -- a `free` or by passing it on to a join point, function or result. Unlike in Lean, a jump to a
@@ -142,7 +142,7 @@ consumed = go S.empty
           IfFull r' _ _ | r' == r -> False
           Jump k _ vs | S.member k js -> not (any (varIn r) vs)
           _ | isStatement expr -> direct expr
-          _ -> getAll (getConst (descendE (const (Const (All True))) (\v -> Const (All (not (S.member r (fvV v)))))
+          _ -> getAll (getConst (descendE (const (Const (All True))) (Inspect (All . S.notMember r . fvV))
                                          (\_ e -> Const (All (go js r e))) expr))
       where
         mentions e = S.member r (fvE e)
@@ -163,20 +163,20 @@ isStatement e
       _ -> False
 
 statementValues :: VExpr -> [VVal]
-statementValues = getConst . descendE (const (Const [])) (Const . pure) (\_ _ -> Const [])
+statementValues = getConst . descendE (const (Const [])) (Inspect pure) (\_ _ -> Const [])
 
 -- whether a value allocates in the credit
 boxesIn :: Path -> VVal -> Bool
-boxesIn r = getAny . getConst . descendV (Const . Any . boxesInA) (Const . Any . boxesIn r)
+boxesIn r = getAny . getConst . descendV (Const . Any . boxesInA) (Inspect (Any . boxesIn r))
   where
     boxesInA a = case a of
                    BoxAt r' v -> r' == r || boxesIn r v
-                   _ -> getAny (getConst (descendA (const (Const (Any False))) (Const . Any . boxesInA) (Const . Any . boxesIn r) a))
+                   _ -> getAny (getConst (descendA (const (Const (Any False))) (Const . Any . boxesInA) (Inspect (Any . boxesIn r)) a))
 
 -- whether a value uses the credit as a value (and not by allocating in it)
 varIn :: Path -> VVal -> Bool
 varIn r v = case v of
               Var x -> x == r
-              _ -> getAny (getConst (descendV (Const . Any . varInA) (Const . Any . varIn r) v))
+              _ -> getAny (getConst (descendV (Const . Any . varInA) (Inspect (Any . varIn r)) v))
   where
-    varInA a = getAny (getConst (descendA (const (Const (Any False))) (Const . Any . varInA) (Const . Any . varIn r) a))
+    varInA a = getAny (getConst (descendA (const (Const (Any False))) (Const . Any . varInA) (Inspect (Any . varIn r)) a))

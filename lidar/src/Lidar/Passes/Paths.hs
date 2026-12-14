@@ -41,11 +41,11 @@ import Control.Monad( guard )
 import Control.Monad.State
 import Data.Maybe( listToMaybe )
 import Data.Functor.Const( Const(..) )
-import Lidar.Types( Sub, Types(subst) )
+import Lidar.Types( scanPart, Sub, Types(subst) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( toBinds, child, descendA, descendB, descendV, lastCast, pathOf, scrutVar )
-import Lidar.Passes.Common( replaceAType, replaceContents, replaceVType, substTypesV )
+import Lidar.Traversal( Visit(..), toBinds, child, descendA, descendB, lastCast, pathOf, scrutVar, visitV, visitS, descendS, descendR, keep )
+import Lidar.Passes.Common( mapAnnotations, replaceAType, replaceContents, replaceVType, substTypesV )
 
 -- the new names of the variables in scope, and the new names in scope (also of variables whose
 -- name an inner binder shadows)
@@ -89,7 +89,7 @@ data RS = RS{ rsUniq :: Int, rsUsed :: S.Set Name, rsBound :: [(Path,Path)], rsT
 -- the new names of the first binders of the variables of the definition (for descriptions)
 type Global = M.Map Path Path
 
-type R a = State RS a
+type R = State RS
 
 pathsProgram :: Program -> Program
 pathsProgram prog = prog{ progDefs = map pathsDef (progDefs prog) }
@@ -143,7 +143,7 @@ renE :: Global -> Ren -> VExpr -> R VExpr
 renE global ren expr
   = case (expr, known) of
       (Unpack v tvs x e, _) ->
-        do v' <- scanValue <$> renV global ren (scanVal v)
+        do v' <- visitS (renV global ren) v
            x' <- bind (x,[SPack])
            let inner = bindRen [(x,x')] ren
            case M.lookup x' (renPacks ren) of
@@ -176,7 +176,7 @@ renE global ren expr
     -- an alternative whose binders are in scope
     known
           = do z <- scrut
-               let alts = getConst (descendB (const (Const [])) (const (Const [])) (\bs e -> Const [(bs,e)]) expr)
+               let alts = getConst (descendB (const (Const [])) keep (\bs e -> Const [(bs,e)]) expr)
                listToMaybe [(b, e) | (bs@(_:_),e) <- alts, Just b <- [boundAlt z bs]]
     -- each binder of an alternative with the binder in scope that it names
     boundAlt z bs = case bs of
@@ -215,22 +215,17 @@ renE global ren expr
       LetCast v b x e -> LetCast v (tyA b) x e   -- of a value that is not a variable
       _ -> expr
 
-renV :: Global -> Ren -> VVal -> R VVal
-renV global ren val
-  = case val of
-      Var x -> pure (renameVar val (look ren x))
-      Inj i t v -> Inj i (tyV t) <$> renV global ren v
-      VPtr a v -> VPtr (tyA a) <$> renA global ren v
-      VPack t ts v -> VPack (tyV t) (map tyA ts) <$> renV global ren v
-      VTyApp v ts -> (`VTyApp` map tyA ts) <$> renV global ren v
-      VContext b v -> VContext (tyA b) <$> renV global ren v
-      VNull t -> pure (VNull (tyV t))
-      VNoReuse n p -> pure (VNoReuse n (fmap contents p))
-      _ -> descendV (renA global ren) (renV global ren) val
+renV :: Global -> Ren -> Visit R
+renV global ren = go
   where
+    go = Visit goS goR
+    goR (RVar x) = pure (RVar (look ren x))
+    goR v = descendR go v
+    goS (SVar x) = pure (SVar (look ren x))
+    goS v = descendS (renA global ren) go (mapAnnotations tyS tyA contents v)
     sub = described global ren
     contents (Contents k p t) = replaceContents sub (Contents k (fmap (substTypesV (renTypes ren)) p) (renameType ren t))
-    tyV = replaceVType sub . renameType ren
+    tyS = scanPart . replaceVType sub . scanV . renameType ren
     tyA = replaceAType sub . renameType ren
 
 renA :: Global -> Ren -> AVal -> R AVal
@@ -243,7 +238,7 @@ renA global ren val
       InjA i a v -> InjA i (tyA a) <$> renA global ren v
       InjLazy d a v -> InjLazy d (tyA a) <$> renA global ren v
       Fold a v -> Fold (tyA a) <$> renA global ren v
-      OpenCon c ts vs -> OpenCon c (map tyA ts) <$> mapM (renV global ren) vs
+      OpenCon c ts vs -> OpenCon c (map tyA ts) <$> mapM (visitV (renV global ren)) vs
       _ -> descendA (pure . look ren) (renA global ren) (renV global ren) val
   where
     tyA = replaceAType (described global ren) . renameType ren

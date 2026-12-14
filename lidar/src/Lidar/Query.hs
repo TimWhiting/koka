@@ -133,9 +133,9 @@ inferExpr env g js expr
   | Just ds <- destructAOf expr
   = do t <- inferVar g (dsScrut ds)
        inferDestruct env g js expr t (dsAlts ds)
-  | Just ds <- destructVOf expr
-  = do t <- inferV env g (dsScrut ds) >>= sortedTy
-       inferDestruct env g js expr t (dsAlts ds)
+  | Just (v,alts) <- destructVOf expr
+  = do t <- inferV env g v >>= sortedTy
+       inferDestruct env g js expr t alts
 inferExpr env g js expr
   = case expr of
       Ret v -> inferV env g v

@@ -36,7 +36,7 @@ import Data.Maybe( fromMaybe )
 import Data.Monoid( Sum(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( bindersE, descendAll, descendE, fvE, subexprs )
+import Lidar.Traversal( bindersE, descendAll, descendE, fvE, subexprs, keep )
 import Lidar.Passes.Common( NameSupply, freshFor, freshNameFrom, perBody )
 import Lidar.Env( M, evalM, state )
 
@@ -90,7 +90,7 @@ descendTails go expr
       Total{} -> Nothing
       JoinRec{} -> Nothing
       _ | null (subexprs expr) -> Nothing
-        | otherwise -> Just (descendE pure pure (\_ e -> go e) expr)
+        | otherwise -> Just (descendE pure keep (\_ e -> go e) expr)
 
 tailCount :: VExpr -> Int
 tailCount e = maybe 1 (getSum . getConst) (descendTails (Const . Sum . tailCount) e)

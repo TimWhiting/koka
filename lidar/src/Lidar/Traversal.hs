@@ -5,6 +5,7 @@
 -- terms of the Apache License, Version 2.0. A copy of the License can be
 -- found in the LICENSE file at the root of this distribution.
 -----------------------------------------------------------------------------
+{-# LANGUAGE GADTs #-}
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 
 -- Traversals, structural queries and path operations for the typed IR.
@@ -36,77 +37,95 @@ toBinds [_] = error "Lidar.Traversal.toBinds: odd number of binders"
 
 -- Names are operands, not values: a traversal must preserve their variable form.
 -- Lambda bodies are handled separately from the values directly inside a value.
-descendA :: Applicative f => (Path -> f Path) -> (AVal -> f AVal) -> (VVal -> f VVal) -> AVal -> f AVal
+descendA :: Applicative f => (Path -> f Path) -> (AVal -> f AVal) -> Visit f -> AVal -> f AVal
 descendA fn fa fv val
   = case val of
       InjA i a v     -> InjA i a <$> fa v
       Fold a v       -> Fold a <$> fa v
       InjLazy d a v  -> InjLazy d a <$> fa v
-      Box v          -> Box <$> fv v
-      Scalar v       -> Scalar <$> visitRaw fv v
-      OpenCon c ts vs -> OpenCon c ts <$> traverse fv vs
-      BoxAt r v      -> BoxAt <$> fn r <*> fv v
+      Box v          -> Box <$> visitV fv v
+      Scalar v       -> Scalar <$> visitR fv v
+      OpenCon c ts vs -> OpenCon c ts <$> traverse (visitV fv) vs
+      BoxAt r v      -> BoxAt <$> fn r <*> visitV fv v
       Fun _          -> pure val
       UnitA          -> pure val
       Constant _     -> pure val
       Lam _ _ _      -> pure val
 
-visitScan :: Functor f => (VVal -> f VVal) -> SVal -> f SVal
-visitScan f s = scanValue <$> f (scanVal s)
+-- A rewrite preserves each sort. Read-only queries may also need to see a
+-- mixed operand as one value (for example, to count arguments).
+data Visit f where
+  Visit :: (SVal -> f SVal) -> (RVal -> f RVal) -> Visit f
+  Inspect :: (VVal -> m) -> Visit (Const m)
 
-visitRaw :: Functor f => (VVal -> f VVal) -> RVal -> f RVal
-visitRaw f r = rawValue <$> f (rawVal r)
+keep :: Applicative f => Visit f
+keep = Visit pure pure
 
-visitVal :: Functor f => (VVal -> f VVal) -> Val -> f Val
-visitVal f (SV s) = SV <$> visitScan f s
-visitVal f (RV r) = RV <$> visitRaw f r
+visitS :: Visit f -> SVal -> f SVal
+visitS (Visit fs _) = fs
+visitS (Inspect f) = Const . f . scanVal
 
-descendV :: Applicative f => (AVal -> f AVal) -> (VVal -> f VVal) -> VVal -> f VVal
-descendV fa fv (VVal s r) =
-  case (s,r) of
-    (SUnit,_) -> rawVal <$> descendR r
-    (_,RUnit) -> scanVal <$> descendS s
-    _ -> VVal <$> visitScan fv s <*> visitRaw fv r
-  where
-    descendR v = case v of
-      RInj i t w -> RInj i t <$> visitRaw fv w
-      RTuple vs -> RTuple <$> traverse (visitRaw fv) vs
-      RVar _ -> pure v
-      RUnit -> pure v
-      RLit _ -> pure v
-    descendS v = case v of
-      SInj i t w -> SInj i t <$> visitScan fv w
-      STuple vs -> STuple <$> traverse (visitScan fv) vs
-      Ptr a w -> Ptr a <$> fa w
-      Pack t ts w -> Pack t ts <$> visitScan fv w
-      TyApp w ts -> flip TyApp ts <$> visitScan fv w
-      Up w -> Up <$> visitScan fv w
-      Context b w -> Context b <$> visitScan fv w
-      Some w -> Some <$> visitScan fv w
-      Null _ -> pure v
-      Hole -> pure v
-      SVar _ -> pure v
-      SUnit -> pure v
-      SLit _ -> pure v
-      NoReuse _ _ -> pure v   -- a description is not an operand
+visitR :: Visit f -> RVal -> f RVal
+visitR (Visit _ fr) = fr
+visitR (Inspect f) = Const . f . rawVal
 
-mapA :: (Path -> Path) -> (AVal -> AVal) -> (VVal -> VVal) -> AVal -> AVal
-mapA fn fa fv = runIdentity . descendA (Identity . fn) (Identity . fa) (Identity . fv)
+visitV :: Applicative f => Visit f -> VVal -> f VVal
+visitV (Visit fs fr) (VVal s r) = VVal <$> fs s <*> fr r
+visitV (Inspect f) v = Const (f v)
 
-mapV :: (AVal -> AVal) -> (VVal -> VVal) -> VVal -> VVal
-mapV fa fv = runIdentity . descendV (Identity . fa) (Identity . fv)
+visitVal :: Functor f => Visit f -> Val -> f Val
+visitVal f (SV s) = SV <$> visitS f s
+visitVal f (RV r) = RV <$> visitR f r
+
+descendR :: Applicative f => Visit f -> RVal -> f RVal
+descendR fv v = case v of
+  RInj i t w -> RInj i t <$> visitR fv w
+  RTuple vs -> RTuple <$> traverse (visitR fv) vs
+  RVar _ -> pure v
+  RUnit -> pure v
+  RLit _ -> pure v
+
+descendS :: Applicative f => (AVal -> f AVal) -> Visit f -> SVal -> f SVal
+descendS fa fv v = case v of
+  SInj i t w -> SInj i t <$> visitS fv w
+  STuple vs -> STuple <$> traverse (visitS fv) vs
+  Ptr a w -> Ptr a <$> fa w
+  Pack t ts w -> Pack t ts <$> visitS fv w
+  TyApp w ts -> flip TyApp ts <$> visitS fv w
+  Up w -> Up <$> visitS fv w
+  Context b w -> Context b <$> visitS fv w
+  Some w -> Some <$> visitS fv w
+  Null _ -> pure v
+  Hole -> pure v
+  SVar _ -> pure v
+  SUnit -> pure v
+  SLit _ -> pure v
+  NoReuse _ _ -> pure v   -- a description is not an operand
+
+-- A mixed value has two immediate children. A single part exposes its own children.
+descendV :: Applicative f => (AVal -> f AVal) -> Visit f -> VVal -> f VVal
+descendV fa fv (VVal s r) = case (s,r) of
+  (SUnit,_) -> rawVal <$> descendR fv r
+  (_,RUnit) -> scanVal <$> descendS fa fv s
+  _ -> VVal <$> visitS fv s <*> visitR fv r
+
+mapA :: (Path -> Path) -> (AVal -> AVal) -> Visit Identity -> AVal -> AVal
+mapA fn fa fv = runIdentity . descendA (Identity . fn) (Identity . fa) fv
+
+mapV :: Visit Identity -> VVal -> VVal
+mapV fv = runIdentity . visitV fv
 
 -- the bodies of the lambdas in a value (but not in their bodies), with their parameters and
 -- result types
-lamsV :: Applicative f => ([(Bind,Mode,VType)] -> VType -> VExpr -> f VExpr) -> VVal -> f VVal
+lamsV :: Applicative f => ([(Bind,Mode,VType)] -> VType -> VExpr -> f VExpr) -> Visit f
 lamsV f = goV
   where
-    goV = descendV goA goV
+    goV = Visit (descendS goA goV) pure
     goA (Lam ps r e) = Lam ps r <$> f ps r e
     goA a = descendA pure goA goV a
 
 -- the operands and subexpressions of an expression, with the variables bound in each subexpression
-descendE :: Applicative f => (Path -> f Path) -> (VVal -> f VVal) -> ([Path] -> VExpr -> f VExpr) -> VExpr -> f VExpr
+descendE :: Applicative f => (Path -> f Path) -> Visit f -> ([Path] -> VExpr -> f VExpr) -> VExpr -> f VExpr
 descendE fn fv fe = descendB fn fv (\bs e -> let xs = map fst bs in (,) xs <$> fe xs e)
 
 -- `descendE` that also applies `fe` to the bodies of the lambdas in the operands, with their
@@ -116,7 +135,7 @@ descendAll fe = descendE pure (lamsV (\ps _ -> fe (paramPaths ps))) fe
 
 -- the subexpressions of an expression, in the order of `descendE`
 subexprs :: VExpr -> [VExpr]
-subexprs = getConst . descendE (const (Const [])) (const (Const [])) (\_ e -> Const [e])
+subexprs = getConst . descendE (const (Const [])) keep (\_ e -> Const [e])
 
 -- Whether an expression has a `[total]` region, outside of its lambdas. Such an expression
 -- cannot be inlined into token-threaded code.
@@ -131,29 +150,29 @@ hasRegion expr
 -- `[destruct]` and `[copy-credit]`, the cell of `[lock]` and the token of `[total]` have no
 -- steps, and neither has that of `[unscalar]`, which copies the contents of
 -- a scalar.
-descendB :: Applicative f => (Path -> f Path) -> (VVal -> f VVal) -> ([(Path,[Step])] -> VExpr -> f ([Path],VExpr)) -> VExpr -> f VExpr
+descendB :: Applicative f => (Path -> f Path) -> Visit f -> ([(Path,[Step])] -> VExpr -> f ([Path],VExpr)) -> VExpr -> f VExpr
 descendB fn fv fb expr
   = case expr of
-      Ret v                 -> Ret <$> fv v
+      Ret v                 -> Ret <$> visitV fv v
       Let x t e1 e2         -> (\e1' (x',e2') -> Let x' t e1' e2') <$> plain e1 <*> bind x [] [] e2
       LetGlob x g ts e      -> (\(x',e') -> LetGlob x' g ts e') <$> bind x [] [] e
       Unreachable _ _       -> pure expr
-      Call f ts vs          -> Call f ts <$> traverse fv vs
-      App f vs              -> App <$> fn f <*> traverse fv vs
+      Call f ts vs          -> Call f ts <$> traverse (visitV fv) vs
+      App f vs              -> App <$> fn f <*> traverse (visitV fv) vs
       Proj v i x e          -> (\v' (x',e') -> Proj v' i x' e') <$> visitVal fv v <*> one x [projStep i x] e
       CaseV v alts          -> CaseV <$> visitVal fv v <*> traverse (\(i,x,e) -> (\(x',e') -> (i,x',e')) <$> one x [injVStep i x] e) alts
       CaseA v alts def      -> CaseA <$> fn v <*> traverse (\(i,x,e) -> (\(x',e') -> (i,x',e')) <$> one x [injAStep i x] e) alts
                                        <*> traverse (\(x,e) -> one x [restStep [i | (i,_,_) <- alts]] e) def
       SplitA v k (x,e1) (y,e2) -> SplitA <$> fn v <*> pure k <*> one x [SLo k] e1 <*> one y [SHi k] e2
       IfWhnf v (x,e1) (y,e2) -> IfWhnf <$> fn v <*> one x [SWhnf] e1 <*> one y [SDelay] e2
-      Deref v x e           -> (\v' (x',e') -> Deref v' x' e') <$> visitScan fv v <*> one x [SDeref] e
-      LetCast v b x e       -> (\v' (x',e') -> LetCast v' b x' e') <$> visitScan fv v <*> one x [SCast] e
+      Deref v x e           -> (\v' (x',e') -> Deref v' x' e') <$> visitS fv v <*> one x [SDeref] e
+      LetCast v b x e       -> (\v' (x',e') -> LetCast v' b x' e') <$> visitS fv v <*> one x [SCast] e
       Unfold v x e          -> (\v' (x',e') -> Unfold v' x' e') <$> fn v <*> one x [SFold] e
       Unbox v x e           -> (\v' (x',e') -> Unbox v' x' e') <$> fn v <*> bind x [SScan] [SRaw] e
       Unscalar v x e        -> (\v' (x',e') -> Unscalar v' x' e') <$> fn v <*> one x [] e
-      Unpack v tvs x e      -> (\v' (x',e') -> Unpack v' tvs x' e') <$> visitScan fv v <*> one x [SPack] e
-      IsNull v n (x,e)      -> (\v' n' (x',e') -> IsNull v' n' (x',e')) <$> visitScan fv v <*> plain n <*> one x [SSome] e
-      CaseLit v alts def    -> CaseLit <$> visitRaw fv v <*> traverse (\(l,e) -> (,) l <$> plain e) alts <*> plain def
+      Unpack v tvs x e      -> (\v' (x',e') -> Unpack v' tvs x' e') <$> visitS fv v <*> one x [SPack] e
+      IsNull v n (x,e)      -> (\v' n' (x',e') -> IsNull v' n' (x',e')) <$> visitS fv v <*> plain n <*> one x [SSome] e
+      CaseLit v alts def    -> CaseLit <$> visitR fv v <*> traverse (\(l,e) -> (,) l <$> plain e) alts <*> plain def
       CaseOpen v alts def -> CaseOpen <$> fn v <*> traverse (\(c,xs,e) -> (\(xs',e') -> (c,toBinds xs',e')) <$> fb (openSteps c xs) e) alts
                                           <*> plain def
       Gen tvs e             -> Gen tvs <$> plain e
@@ -169,14 +188,14 @@ descendB fn fv fb expr
       Lock z e              -> (\z' (_,e') -> Lock z' e') <$> fn z <*> one (child z SCredit) [SCredit] e
       Join j tvs ps e1 e2   -> (\(ps',e1') e2' -> Join j tvs ps' e1' e2') <$> params ps e1 <*> plain e2
       JoinRec t ds e        -> JoinRec t <$> traverse (\(JoinDef j tvs ps e1) -> uncurry (JoinDef j tvs) <$> params ps e1) ds <*> plain e
-      Jump j ts vs          -> Jump j ts <$> traverse fv vs
-      Append c d            -> Append <$> visitScan fv c <*> visitScan fv d
-      Plug c v              -> Plug <$> visitScan fv c <*> visitScan fv v
-      CtxCopy c             -> CtxCopy <$> visitScan fv c
+      Jump j ts vs          -> Jump j ts <$> traverse (visitV fv) vs
+      Append c d            -> Append <$> visitS fv c <*> visitS fv d
+      Plug c v              -> Plug <$> visitS fv c <*> visitS fv v
+      CtxCopy c             -> CtxCopy <$> visitS fv c
       CastEv u t e          -> CastEv u t <$> plain e
       Total k e             -> uncurry Total <$> one k [] e
       Exceptional e         -> Exceptional <$> plain e
-      Memoize c d k v       -> Memoize <$> visitScan fv c <*> pure d <*> pure k <*> fv v
+      Memoize c d k v       -> Memoize <$> visitS fv c <*> pure d <*> pure k <*> visitV fv v
   where
     plain e = snd <$> fb [] e
     params ps e = (\(xs,e') -> ([(x',m,t) | (x',(_,m,t)) <- zip (toBinds xs) ps],e')) <$> fb [(x,[]) | x <- paramPaths ps] e
@@ -300,7 +319,7 @@ scrutVar expr
   = case expr of
       _ | Just (z,_) <- takesContents expr -> Just z
         | Just ds <- destructAOf expr -> Just (dsScrut ds)
-        | Just ds <- destructVOf expr, Var z <- dsScrut ds -> Just z
+        | Just (Var z,_) <- destructVOf expr -> Just z
         | otherwise -> Nothing
 
 -- the type arguments and arguments of each jump to a join point; jumps are never inside
@@ -311,7 +330,7 @@ jumps j expr
       Jump k ts vs | k == j -> [(ts,vs)]
       Join k _ _ e1 _ | k == j -> jumps j e1
       JoinRec _ ds _ | j `elem` map joinName ds -> []
-      _ -> getConst (descendE (const (Const [])) (const (Const [])) (\_ e -> Const (jumps j e)) expr)
+      _ -> getConst (descendE (const (Const [])) keep (\_ e -> Const (jumps j e)) expr)
 
 -- the arguments of each jump to a join point
 jumpArgs :: Name -> VExpr -> [[VVal]]
@@ -325,7 +344,7 @@ jumpTargets expr
       Jump k _ _ -> S.singleton k
       Join k _ _ e1 e2 -> S.union (jumpTargets e1) (S.delete k (jumpTargets e2))
       JoinRec _ ds e -> S.unions (jumpTargets e : map (jumpTargets . joinBody) ds) `S.difference` S.fromList (map joinName ds)
-      _ -> getConst (descendE (const (Const S.empty)) (const (Const S.empty)) (\_ e -> Const (jumpTargets e)) expr)
+      _ -> getConst (descendE (const (Const S.empty)) keep (\_ e -> Const (jumpTargets e)) expr)
 
 -- free variables
 
@@ -345,35 +364,35 @@ fvA :: AVal -> S.Set Path
 fvA val
   = case val of
       Lam ps _ e -> fvE e `S.difference` S.fromList (paramPaths ps)
-      _ -> getConst (descendA (Const . S.singleton) (Const . fvA) (Const . fvV) val)
+      _ -> getConst (descendA (Const . S.singleton) (Const . fvA) (Inspect fvV) val)
 
 fvV :: VVal -> S.Set Path
 fvV val
   = case val of
       Var x -> S.singleton x
-      _ -> getConst (descendV (Const . fvA) (Const . fvV) val)
+      _ -> getConst (descendV (Const . fvA) (Inspect fvV) val)
 
 fvE :: VExpr -> S.Set Path
-fvE expr = getConst (descendE (Const . S.singleton) (Const . fvV) (\xs e -> Const (fvE e `S.difference` S.fromList xs)) expr)
+fvE expr = getConst (descendE (Const . S.singleton) (Inspect fvV) (\xs e -> Const (fvE e `S.difference` S.fromList xs)) expr)
 
 -- the top-level functions and values that an expression refers to: those it calls, and its
 -- globals and functions as values
 globalsE :: VExpr -> S.Set Name
-globalsE expr = here <> getConst (descendE (const (Const S.empty)) (Const . globalsV) (\_ e -> Const (globalsE e)) expr)
+globalsE expr = here <> getConst (descendE (const (Const S.empty)) (Inspect globalsV) (\_ e -> Const (globalsE e)) expr)
   where here = case expr of
                  Call f _ _ -> S.singleton f
                  LetGlob _ x _ _ -> S.singleton x
                  _ -> S.empty
 
 globalsV :: VVal -> S.Set Name
-globalsV val = getConst (descendV (Const . globalsA) (Const . globalsV) val)
+globalsV val = getConst (descendV (Const . globalsA) (Inspect globalsV) val)
 
 globalsA :: AVal -> S.Set Name
 globalsA val
   = case val of
       Fun f -> S.singleton f
       Lam _ _ e -> globalsE e
-      _ -> getConst (descendA (const (Const S.empty)) (Const . globalsA) (Const . globalsV) val)
+      _ -> getConst (descendA (const (Const S.empty)) (Const . globalsA) (Inspect globalsV) val)
 
 -- The free variables of an expression, given those of its subexpressions in the order of
 -- `descendE`. A pass that rebuilds an expression bottom-up can keep them as it goes, rather
@@ -381,8 +400,8 @@ globalsA val
 fvFrom :: [S.Set Path] -> VExpr -> S.Set Path
 fvFrom fvs expr = S.unions (operands : zipWith (\xs fv -> fv `S.difference` S.fromList xs) binders fvs)
   where
-    operands = getConst (descendE (Const . S.singleton) (Const . fvV) (\_ _ -> Const S.empty) expr)
-    binders = getConst (descendE (const (Const [])) (const (Const [])) (\xs _ -> Const [xs]) expr)
+    operands = getConst (descendE (Const . S.singleton) (Inspect fvV) (\_ _ -> Const S.empty) expr)
+    binders = getConst (descendE (const (Const [])) keep (\xs _ -> Const [xs]) expr)
 
 -- Whether `x` or a path below it is in a set of free variables. The paths below `x` follow it
 -- in `Ord Path`.
@@ -396,23 +415,23 @@ holes = getSum . holesV
     holesV v = case v of
                  VHole -> Sum 1
                  VContext _ _ -> Sum 0
-                 _ -> getConst (descendV (Const . holesA) (Const . holesV) v)
+                 _ -> getConst (descendV (Const . holesA) (Inspect holesV) v)
     holesA a = case a of
                  Lam{} -> Sum 0
-                 _ -> getConst (descendA (const (Const (Sum 0))) (Const . holesA) (Const . holesV) a)
+                 _ -> getConst (descendA (const (Const (Sum 0))) (Const . holesA) (Inspect holesV) a)
 
 -- all bound variables (with repetitions)
 bindersE :: VExpr -> [Path]
-bindersE = getConst . descendE (const (Const [])) (Const . bindersV) (\xs e -> Const (xs ++ bindersE e))
+bindersE = getConst . descendE (const (Const [])) (Inspect bindersV) (\xs e -> Const (xs ++ bindersE e))
 
 bindersA :: AVal -> [Path]
 bindersA val
   = case val of
       Lam ps _ e -> paramPaths ps ++ bindersE e
-      _ -> getConst (descendA (const (Const [])) (Const . bindersA) (Const . bindersV) val)
+      _ -> getConst (descendA (const (Const [])) (Const . bindersA) (Inspect bindersV) val)
 
 bindersV :: VVal -> [Path]
-bindersV = getConst . descendV (Const . bindersA) (Const . bindersV)
+bindersV = getConst . descendV (Const . bindersA) (Inspect bindersV)
 
 -- destructuring forms: the scrutinee, the alternatives with their binders, and a rebuild function.
 -- Boxed scrutinees are names; unboxed scrutinees are values.
@@ -468,16 +487,21 @@ destructAOf expr
       Exceptional{} -> Nothing
       Memoize{} -> Nothing
 
-destructVOf :: VExpr -> Maybe (Destructuring VVal)
-destructVOf expr
+-- Queries can forget the sort. Rebuilders receive the original operand type.
+destructVOf :: VExpr -> Maybe (VVal,[([Path],VExpr)])
+destructVOf = destructVWith (view whole) (view scanVal)
+  where view wrap ds = (wrap (dsScrut ds),dsAlts ds)
+
+destructVWith :: (Destructuring Val -> a) -> (Destructuring SVal -> a) -> VExpr -> Maybe a
+destructVWith val scan expr
   = case expr of
       SplitA{} -> Nothing
-      Proj v i x e          -> Just (Destructuring (whole v) [([x],e)] (\v' es -> Proj (singleVal v') i x (head es)))
-      CaseV v alts          -> Just (Destructuring (whole v) [([x],e) | (_,x,e) <- alts] (\v' es -> CaseV (singleVal v') [(i,x,e) | ((i,x,_),e) <- zip alts es]))
-      Deref v x e           -> Just (Destructuring (scanVal v) [([x],e)] (\v' es -> Deref (scanValue v') x (head es)))
-      LetCast v b x e       -> Just (Destructuring (scanVal v) [([x],e)] (\v' es -> LetCast (scanValue v') b x (head es)))
-      Unpack v tvs x e      -> Just (Destructuring (scanVal v) [([x],e)] (\v' es -> Unpack (scanValue v') tvs x (head es)))
-      IsNull v n (x,e)      -> Just (Destructuring (scanVal v) [([],n),([x],e)] (\v' es -> IsNull (scanValue v') (head es) (x,last es)))
+      Proj v i x e          -> Just $ val (Destructuring v [([x],e)] (\v' es -> Proj v' i x (head es)))
+      CaseV v alts          -> Just $ val (Destructuring v [([x],e) | (_,x,e) <- alts] (\v' es -> CaseV v' [(i,x,e) | ((i,x,_),e) <- zip alts es]))
+      Deref v x e           -> Just $ scan (Destructuring v [([x],e)] (\v' es -> Deref v' x (head es)))
+      LetCast v b x e       -> Just $ scan (Destructuring v [([x],e)] (\v' es -> LetCast v' b x (head es)))
+      Unpack v tvs x e      -> Just $ scan (Destructuring v [([x],e)] (\v' es -> Unpack v' tvs x (head es)))
+      IsNull v n (x,e)      -> Just $ scan (Destructuring v [([],n),([x],e)] (\v' es -> IsNull v' (head es) (x,last es)))
       CaseA{} -> Nothing
       Unfold{} -> Nothing
       Unbox{} -> Nothing

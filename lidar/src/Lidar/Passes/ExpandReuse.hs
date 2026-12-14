@@ -57,14 +57,14 @@ import Control.Monad.State
 import Data.Functor.Identity( Identity(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( child, descendA, descendE, descendV, holes, lamsV, mapA, mapV )
+import Lidar.Traversal( Visit(..), child, descendA, descendE, descendV, holes, lamsV, mapA, mapV, descendS, keep )
 import Lidar.Passes.Common( NameSupply, cloneE, freshFor, freshNameFrom )
 
 -- the credits in scope that are full
 type Full = S.Set Path
 
 -- a counter for fresh names, and the credits whose descriptions forget their tags
-type X a = State (NameSupply,S.Set Path) a
+type X = State (NameSupply,S.Set Path)
 
 expandReuseProgram :: Program -> Program
 expandReuseProgram prog
@@ -139,7 +139,7 @@ isStatement e
       _ -> False
 
 -- closures get no credits
-exV :: VVal -> X VVal
+exV :: Visit X
 exV = lamsV (\ps _ -> exE (fullOf [(x,t) | (x,_,t) <- ps]))
 
 -- Bind each allocation of a statement in a credit that may be empty by a join point.
@@ -153,18 +153,18 @@ allocate full stmt
       Just (u,m,t)
         -> do j <- fresh "reusejp"
               x <- root <$> fresh "alloc"
-              e <- allocate full (replace u (scanVar x) stmt)
+              e <- allocate full (replace u (SVar x) stmt)
               (u',bs) <- hoist u
               body <- test full (Jump j [] [u'])
               return (lets bs (Join j [] [(scanBind x,m,t)] e body))
 
 -- Alternatives that are the same statement up to an allocation in the same credit `r` jump to
 -- one join point, after one test of `r` if it may be empty.
-merge :: Full -> VExpr -> (Path,Mode,VType,VVal -> VExpr,[VVal]) -> X VExpr
+merge :: Full -> VExpr -> (Path,Mode,VType,SVal -> VExpr,[VVal]) -> X VExpr
 merge full expr (r,m,t,stmt,us)
   = do j <- fresh "reusejp"
        x <- root <$> fresh "alloc"
-       e <- allocate full (stmt (scanVar x))
+       e <- allocate full (stmt (SVar x))
        hs <- mapM hoist us
        let jumps f = withArms expr [lets bs (f (Jump j [] [u'])) | (u',bs) <- hs]
        when (length (nub (map tagOf us)) > 1) (modify (\(n,u) -> (n,S.insert r u)))
@@ -185,7 +185,7 @@ merge full expr (r,m,t,stmt,us)
 -- The statements of all alternatives, if they are the same up to an allocation in the same
 -- credit (the alternatives bind different paths, so the statement does not use them): one
 -- that may be empty, or else a full one.
-shared :: Full -> [VExpr] -> Maybe (Path,Mode,VType,VVal -> VExpr,[VVal])
+shared :: Full -> [VExpr] -> Maybe (Path,Mode,VType,SVal -> VExpr,[VVal])
 shared full alts
   | length alts > 1 && all isStatement alts = sharedIn (`S.notMember` full) <|> sharedIn (const True)
   | otherwise = Nothing
@@ -197,16 +197,16 @@ shared full alts
            r <- case nub [filter may (nub (credits u)) | u <- us] of
                   [[r]] -> Just r
                   _ -> Nothing
-           case (nub [(m,t) | (_,m,t) <- ps], nub [replace u (scanVar hole) e | (u,e) <- zip us alts]) of
+           case (nub [(m,t) | (_,m,t) <- ps], nub [replace u (SVar hole) e | (u,e) <- zip us alts]) of
              ([(m,t)],[stmt]) -> Just (r,m,t,\v -> replace (scanVar hole) v stmt,us)
              _ -> Nothing
 
 -- the alternatives of a case
 arms :: VExpr -> [VExpr]
-arms = getConst . descendE (const (Const [])) (const (Const [])) (\_ e -> Const [e])
+arms = getConst . descendE (const (Const [])) keep (\_ e -> Const [e])
 
 withArms :: VExpr -> [VExpr] -> VExpr
-withArms expr es = evalState (descendE pure pure (\_ _ -> state next) expr) es
+withArms expr es = evalState (descendE pure keep (\_ _ -> state next) expr) es
   where
     next (e:rest) = (e,rest)
     next [] = error "Lidar.Passes.ExpandReuse.withArms: too few alternatives"
@@ -216,12 +216,12 @@ withArms expr es = evalState (descendE pure pure (\_ _ -> state next) expr) es
 hoist :: VVal -> X (VVal,[(Path,VType,VVal)])
 hoist u = runStateT (descendV hoistA hoistV u) []
   where
-    hoistV v = case v of
-                 VPtr a c | holes v == 0 && allocates c
-                   -> do y <- lift (root <$> fresh "alloc")
-                         modify (++ [(y,scanV (SPtr a),v)])
-                         return (scanVar y)
-                 _ -> descendV hoistA hoistV v
+    hoistV = Visit hoistS pure
+    hoistS v@(Ptr a c) | holes (scanVal v) == 0 && allocates c
+      = do y <- lift (root <$> fresh "alloc")
+           modify (++ [(y,scanV (SPtr a),scanVal v)])
+           return (SVar y)
+    hoistS v = descendS hoistA hoistV v
     hoistA = descendA pure hoistA hoistV
 
 lets :: [(Path,VType,VVal)] -> VExpr -> VExpr
@@ -236,19 +236,20 @@ allocates val
       BoxAt _ _ -> True
       OpenCon{} -> True
       Lam{} -> True
-      _ -> getAny (getConst (descendA (const (Const (Any False))) (Const . Any . allocates) (Const . Any . allocatesV) val))
+      _ -> getAny (getConst (descendA (const (Const (Any False))) (Const . Any . allocates) (Inspect (Any . allocatesV)) val))
   where
-    allocatesV = getAny . getConst . descendV (Const . Any . allocates) (Const . Any . allocatesV)
+    allocatesV = getAny . getConst . descendV (Const . Any . allocates) (Inspect (Any . allocatesV))
 
 -- the values of a statement
 values :: VExpr -> [VVal]
-values = getConst . descendE (const (Const [])) (Const . pure) (\_ _ -> Const [])
+values = getConst . descendE (const (Const [])) (Inspect pure) (\_ _ -> Const [])
 
-replace :: VVal -> VVal -> VExpr -> VExpr
-replace u x = runIdentity . descendE pure (Identity . replaceV) (\_ e -> Identity e)
+replace :: VVal -> SVal -> VExpr -> VExpr
+replace u x = runIdentity . descendE pure replaceV (\_ e -> Identity e)
   where
-    replaceV v | v == u = x
-               | otherwise = mapV replaceA replaceV v
+    replaceV = Visit replaceS pure
+    replaceS v | scanVal v == u = pure x
+               | otherwise = descendS (Identity . replaceA) replaceV v
     replaceA = mapA id replaceA replaceV
 
 -- The first allocation to bind, with the mode and type of its join parameter: a pointer to a
@@ -264,8 +265,8 @@ pick may stmt = getFirst (foldMap (First . pickV) (values stmt))
                 _ -> inner
       where
         self m t = if any may (credits v) then Just (v,m,t) else Nothing
-        inner = getFirst (getConst (descendV (Const . First . pickA) (Const . First . pickV) v))
-    pickA a = getFirst (getConst (descendA (const (Const (First Nothing))) (Const . First . pickA) (Const . First . pickV) a))
+        inner = getFirst (getConst (descendV (Const . First . pickA) (Inspect (First . pickV)) v))
+    pickA a = getFirst (getConst (descendA (const (Const (First Nothing))) (Const . First . pickA) (Inspect (First . pickV)) a))
     boxCredit a = case a of
                     Fold _ b -> boxCredit b
                     InjA _ _ b -> boxCredit b
@@ -289,17 +290,17 @@ test full stmt
 
 -- the credits that a value allocates in
 credits :: VVal -> [Path]
-credits = getConst . descendV (Const . creditsA) (Const . credits)
+credits = getConst . descendV (Const . creditsA) (Inspect credits)
   where
     creditsA val = case val of
                      BoxAt r v -> r : credits v
-                     _ -> getConst (descendA (const (Const [])) (Const . creditsA) (Const . credits) val)
+                     _ -> getConst (descendA (const (Const [])) (Const . creditsA) (Inspect credits) val)
 
 -- allocate freshly instead of in an empty credit
 allocFresh :: Path -> VExpr -> VExpr
-allocFresh r = runIdentity . descendE pure (Identity . freshV) (\_ e -> Identity e)
+allocFresh r = runIdentity . descendE pure freshV (\_ e -> Identity e)
   where
-    freshV = mapV freshA freshV
+    freshV = Visit (descendS (Identity . freshA) freshV) pure
     freshA val = case val of
-                   BoxAt r' v | r' == r -> Box (freshV v)
+                   BoxAt r' v | r' == r -> Box (mapV freshV v)
                    _ -> mapA id freshA freshV val

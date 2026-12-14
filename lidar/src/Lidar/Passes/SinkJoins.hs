@@ -35,7 +35,7 @@ import Data.Functor.Identity( Identity(..) )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Passes.Common( mapAll )
-import Lidar.Traversal( bindersE, descendE, fvE, jumpArgs )
+import Lidar.Traversal( bindersE, descendE, fvE, jumpArgs, keep )
 
 sinkJoinsProgram :: Program -> Program
 sinkJoinsProgram prog = prog{ progDefs = [d{ defBody = sjE (defBody d) } | d <- progDefs prog] }
@@ -56,9 +56,9 @@ sjE expr
 -- subexpression of `e` that contains every jump to them and binds none of `fixed`
 sink :: [Name] -> S.Set Path -> [VExpr] -> (VExpr -> VExpr) -> VExpr -> VExpr
 sink js fixed bodies point e
-  = case getConst (descendE (const (Const [])) (const (Const [])) (\xs sub -> Const [xs | jumpsIn sub]) e) of
+  = case getConst (descendE (const (Const [])) keep (\xs sub -> Const [xs | jumpsIn sub]) e) of
       [xs] | movable, all (`S.notMember` fixed) xs
-        -> runIdentity (descendE Identity Identity (\_ sub -> Identity (if jumpsIn sub then sink js fixed bodies point sub else sub)) e)
+        -> runIdentity (descendE Identity keep (\_ sub -> Identity (if jumpsIn sub then sink js fixed bodies point sub else sub)) e)
       _ -> point e
   where
     jumpsIn sub = any (\j -> not (null (jumpArgs j sub))) js

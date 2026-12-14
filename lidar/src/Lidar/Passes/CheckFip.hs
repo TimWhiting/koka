@@ -54,7 +54,7 @@ import Data.Functor.Identity( Identity(..) )
 import Control.Monad( unless, when )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( descendA, descendAll, descendE, descendV, destructAOf, destructVOf, dsAlts, dsScrut, canonical, globalsE, within )
+import Lidar.Traversal( Visit(..), descendA, descendAll, descendE, descendV, destructAOf, destructVOf, dsAlts, dsScrut, canonical, globalsE, within, keep )
 import Lidar.Pretty( ppr )
 import Lidar.Passes.Common( recGroups, trivialTy )
 import Lidar.Env( Env(..), envOf, M, ask, asks, gets, liftE, local, modify, runM, state )
@@ -217,19 +217,19 @@ fipE :: VExpr -> F (Cost,Bool)
 fipE expr
   | Just ds <- destructAOf expr
   = do t <- typeOfVar (dsScrut ds)
-       destruct t ds
-  | Just ds <- destructVOf expr
+       destruct t (dsAlts ds)
+  | Just (v,alts) <- destructVOf expr
   = do fe <- ask
-       t <- liftE (inferV (fEnv fe) (fGamma fe) (dsScrut ds) >>= sortedTy)
-       c <- fipV (dsScrut ds)
-       (c',full) <- destruct t ds
+       t <- liftE (inferV (fEnv fe) (fGamma fe) v >>= sortedTy)
+       c <- fipV v
+       (c',full) <- destruct t alts
        return (c <> c',full)
   where
-    destruct t ds
+    destruct t alts
       = do env <- asks fEnv
            tss <- liftE (altTypes env t expr)
            alive <- alivePaths
-           branches [bind (zip xs ts) (fipE e) | ((xs,e),ts) <- zip (dsAlts ds) tss, alive e]
+           branches [bind (zip xs ts) (fipE e) | ((xs,e),ts) <- zip alts tss, alive e]
 fipE expr
   = case expr of
       Ret v -> (,) <$> fipV v <*> fullV v
@@ -364,7 +364,7 @@ fails failing expr
 
 -- the subexpressions of an expression
 subexprs :: VExpr -> [VExpr]
-subexprs = getConst . descendE (const (Const [])) (const (Const [])) (\_ e -> Const [e])
+subexprs = getConst . descendE (const (Const [])) keep (\_ e -> Const [e])
 
 branches :: [F (Cost,Bool)] -> F (Cost,Bool)
 branches fs
@@ -410,7 +410,7 @@ fipV v
   = case v of
       VPtr t a -> fipA (Just t) a
       VContext b k -> bind [(nameHole,S (SPtr b))] (fipV k)
-      _ -> mconcat <$> sequence (getConst (descendV (\a -> Const [fipA Nothing a]) (\w -> Const [fipV w]) v))
+      _ -> mconcat <$> sequence (getConst (descendV (\a -> Const [fipA Nothing a]) (Inspect (pure . fipV)) v))
 
 -- the cost of a boxed value, given the type of the pointer to it unless it is the payload of a
 -- constructor
@@ -430,7 +430,7 @@ fipA ptr val
       Lam ps _ e -> do require mayAlloc "allocating a lambda expression"
                        let enter fe = fe{ fGamma = bindParams ps (fGamma fe), fJoins = M.empty }
                        fst <$> local enter (fipE e)
-      _ -> mconcat <$> sequence (getConst (descendA (const (Const [])) (\a -> Const [fipA Nothing a]) (\w -> Const [fipV w]) val))
+      _ -> mconcat <$> sequence (getConst (descendA (const (Const [])) (\a -> Const [fipA Nothing a]) (Inspect (pure . fipV)) val))
   where
     boxing = maybe allocation (\a -> allocation{ cBoxed = S.singleton (ppr (A a)) }) ptr
 

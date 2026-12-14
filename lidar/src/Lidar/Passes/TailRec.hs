@@ -60,7 +60,7 @@ import Lidar.Name( Name, makeHiddenName )
 import Lidar.Syntax
 import Lidar.Types( Types(..), Sort(..), atAny, holdsToken, inst, prodV, rawPart, scanPart, sortOf )
 import Lidar.Build( compose, mixedSum, mixedInj, prodVal )
-import Lidar.Traversal( child, descendE, fieldsAt, jumps, toBinds )
+import Lidar.Traversal( child, descendE, fieldsAt, jumps, toBinds, keep )
 import Lidar.Passes.Common( NameSupply(..), freshFor, substJump, substTypesE, substTypesV, freshNameFrom, freshPathFrom, mentionedT, renameE, cloneE )
 
 -- the worker of a group of functions, named after its first one
@@ -267,4 +267,4 @@ tailCallsM f = go
           Exceptional{} -> pure expr
           Total{} -> pure expr
           JoinRec t ds e -> JoinRec t ds <$> go e
-          _ -> descendE pure pure (\_ e -> go e) expr
+          _ -> descendE pure keep (\_ e -> go e) expr

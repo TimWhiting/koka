@@ -82,5 +82,5 @@ alternatives :: VExpr -> Maybe [([Path],VExpr)]
 alternatives expr
   = case (destructAOf expr, destructVOf expr) of
       (Just d,_) -> Just (dsAlts d)
-      (_,Just d) -> Just (dsAlts d)
+      (_,Just (_,alts)) -> Just alts
       _ -> Nothing

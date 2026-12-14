@@ -33,7 +33,7 @@ import Data.Functor.Identity( Identity(..) )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Types( scanPart )
-import Lidar.Traversal( child, descendA, descendE, descendV, fvV, jumpArgs, mapA, mapV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut )
+import Lidar.Traversal( Visit(..), child, descendA, descendE, fvV, jumpArgs, mapA, mapV, destructAOf, dsAlts, dsBuild, dsScrut, visitV, visitS, visitVal, descendS, destructVWith )
 import Lidar.Passes.Common( defGamma, dropValue, trivialTy, NameSupply, freshFor, freshPathFrom, perBody, reuseChildren, scopeOf, substJump )
 import Lidar.Env( Env, envOf, boxContents, reuseSize, dataBody, M, ask, asks, evalM, get, gets, liftE, local, modify, put, state )
 import Lidar.Query( Gamma, bindAll, altTypesV, inferV, inferAVar, globType, lamGamma, inferVar, altTypes, destructGamma, copyCreditGamma, reuseCredit, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma, inferE, noJoins )
@@ -50,7 +50,7 @@ data REnv = REnv{ reEnv :: Env, reGamma :: Gamma, reJoins :: M.Map Name [Int] }
 -- that its jumps pass (not the empty ones)
 data RS = RS{ rsUniq :: NameSupply, rsCredits :: Credits, rsAsked :: Maybe Credits, rsPassed :: M.Map Name [[Maybe Contents]] }
 
-type R a = M REnv RS a
+type R = M REnv RS
 
 fresh :: R Path
 fresh = state (\s -> let (x,u) = freshPathFrom "ru" (rsUniq s) in (x,s{ rsUniq = u }))
@@ -116,13 +116,16 @@ typeOfName x = asks reGamma >>= liftE . (`inferVar` x)
 
 ruE :: VExpr -> R VExpr
 ruE expr
-  | Just ds <- destructVOf expr
-  = do t   <- typeOfV (dsScrut ds)
-       env <- asks reEnv
-       tss <- liftE (altTypesV env t expr)
-       v   <- ruV (dsScrut ds)
-       es  <- branches [(zip xs ts,e) | ((xs,e),ts) <- zip (dsAlts ds) tss]
-       return (dsBuild ds v es)
+  | Just result <- destructVWith (rewrite whole (visitVal ruV)) (rewrite scanVal (visitS ruV)) expr
+  = result
+  where
+    rewrite wrap visit ds = do
+      t <- typeOfV (wrap (dsScrut ds))
+      env <- asks reEnv
+      tss <- liftE (altTypesV env t expr)
+      v <- visit (dsScrut ds)
+      es <- branches [(zip xs ts,e) | ((xs,e),ts) <- zip (dsAlts ds) tss]
+      return (dsBuild ds v es)
 ruE expr
   | Just ds <- destructAOf expr
   = do t <- typeOfName (dsScrut ds)
@@ -152,7 +155,7 @@ ruE expr
               ds' <- mapM (\d -> (\(e1,_) -> d{ joinBody = e1 }) <$> scope Nothing (local (\re -> re{ reJoins = group }) (bind (paramTys (joinParams d)) (ruE (joinBody d))))) ds
               JoinRec t ds' <$> local (\re -> re{ reJoins = M.union group (reJoins re) }) (ruE e)
       Jump j ts vs
-        -> do vs' <- mapM ruV vs
+        -> do vs' <- mapM (visitV ruV) vs
               ns  <- asks (M.findWithDefault [] j . reJoins)
               rs  <- mapM takeCredit ns
               g   <- asks reGamma
@@ -331,30 +334,32 @@ emptyE es expr
            in Join j tvs (keep ps) (emptyE es' e1) (substJump j (\ts -> Jump j ts . keep) e0')
       Free r e | M.member r es -> emptyE es e
       IfFull r _ e2 | M.member r es -> emptyE es e2
-      _ -> runIdentity (descendE pure (Identity . emptyV es) (\_ e -> Identity (emptyE es e)) expr)
+      _ -> runIdentity (descendE pure (emptyV es) (\_ e -> Identity (emptyE es e)) expr)
   where
     isNoReuse v = case v of
                     VNoReuse _ _ -> True
                     _ -> False
 
-emptyV :: M.Map Path VType -> VVal -> VVal
-emptyV es val
-  = case val of
-      Var r | Just (VType (SReuse _ n p) (RProd [])) <- M.lookup r es -> VNoReuse n p
-      _ -> mapV (emptyA es) (emptyV es) val
+emptyV :: M.Map Path VType -> Visit Identity
+emptyV es = Visit go pure
+  where
+    go (SVar r) | Just (VType (SReuse _ n p) (RProd [])) <- M.lookup r es = pure (NoReuse n p)
+    go v = descendS (Identity . emptyA es) (emptyV es) v
 
 emptyA :: M.Map Path VType -> AVal -> AVal
 emptyA es val
   = case val of
-      BoxAt r v | M.member r es -> Box (emptyV es v)
+      BoxAt r v | M.member r es -> Box (mapV (emptyV es) v)
       Lam ps t e -> Lam ps t (emptyE es e)
       _ -> mapA id (emptyA es) (emptyV es) val
 
 -- values: inner boxes are allocated first
 
-ruV :: VVal -> R VVal
-ruV (VContext b k) = VContext b <$> bind [(nameHole,S (SPtr b))] (ruV k)
-ruV v = descendV ruA ruV v
+ruV :: Visit R
+ruV = Visit go pure
+  where
+    go (Context b k) = Context b <$> bind [(nameHole,S (SPtr b))] (go k)
+    go v = descendS ruA ruV v
 
 ruA :: AVal -> R AVal
 ruA val
@@ -362,7 +367,7 @@ ruA val
       Lam ps r e -> do g <- asks reGamma
                        Lam ps r . fst <$> scope Nothing (withGamma (lamGamma ps e g) (ruE e))
       Box w -> do tw <- typeOfV w
-                  w' <- ruV w
+                  w' <- visitV ruV w
                   case reuseSize tw of
                     Right n -> maybe (Box w') (`BoxAt` w') <$> takeCredit n
                     Left _ -> return (Box w')

@@ -69,7 +69,7 @@ import Data.Functor.Identity( Identity(..) )
 import Data.Maybe( fromMaybe, isJust )
 import Lidar.Name( Name )
 import Lidar.Syntax
-import Lidar.Traversal( child, descendAll, descendE, fvE, fvFrom, fvV, hasRegion, jumpArgs, lamsV, stepsFrom, subexprs, usedIn, within )
+import Lidar.Traversal( child, descendAll, descendE, fvE, fvFrom, fvV, hasRegion, jumpArgs, lamsV, stepsFrom, subexprs, usedIn, within, visitV )
 import Lidar.Passes.Common( mapAll, NameSupply, SubstExpr, bindSub, cloneE, defGamma, defResult, defScope, descendTyped, freshFor, freshNameFrom, lamsTyped, nonNull, perBody, project, scopeOf, someVal, substEIn, substJump, substJumpM, substName, substStep, subTypes, substTypesE, valueAt, withoutNull, withSubexprs )
 import Lidar.Types( Types(..) )
 import Lidar.Env( Env, M, envOf, evalM )
@@ -134,7 +134,7 @@ narrowJoin j ps body rest
 returns :: VExpr -> Bool
 returns expr
   = case expr of
-      Ret v -> null (getConst (lamsV (\_ _ _ -> Const [()]) v))
+      Ret v -> null (getConst (visitV (lamsV (\_ _ _ -> Const [()])) v))
       _ -> False
 
 -- The alternative of a destructuring (under dereferences, unfolds and projections) that the

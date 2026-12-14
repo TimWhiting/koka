@@ -106,7 +106,7 @@ import Control.Monad( unless, when, forM_, foldM )
 import Data.Functor.Const( Const(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( child, descendV, destructAOf, destructVOf, dsAlts, dsScrut, fieldsAt, fvA, joinCaptures, joinRecCaptures, sameBlock, sibling, stepsFrom, within )
+import Lidar.Traversal( Visit(..), child, descendV, destructAOf, destructVOf, dsAlts, dsScrut, fieldsAt, fvA, joinCaptures, joinRecCaptures, sameBlock, sibling, stepsFrom, within )
 import Lidar.Types( checkDupType, prodV, scanPart )
 import Lidar.Passes.Common( paramModes, prefixes, resultMode, trivialTy, trivialVarIn )
 import Lidar.Env( Env(..), envOf, M, ask, evalM, get, gets, liftE, local, modify )
@@ -553,7 +553,7 @@ ownedV env g val
       VSome v -> ownedV env g v
       VNull _ -> return noUse
   where
-    children = uses (getConst (descendV (\a -> Const [ownedA env g a]) (\v -> Const [ownedV env g v]) val))
+    children = uses (getConst (descendV (\a -> Const [ownedA env g a]) (Inspect (pure . ownedV env g)) val))
 
 ownedA :: Env -> Gamma -> AVal -> L Use
 ownedA env g val
@@ -618,7 +618,7 @@ checkE env g js q expr@(Unscalar z x e)
        before (readVar env g z) (checkE env (bindAll [(x,tx)] g) js q e)
 checkE env g js q expr
   | Just ds <- destructAOf expr = destructE (liftE (inferVar g (dsScrut ds))) (scanVar (dsScrut ds)) (dsAlts ds)
-  | Just ds <- destructVOf expr = destructE (liftE (inferV env g (dsScrut ds) >>= sortedTy)) (dsScrut ds) (dsAlts ds)
+  | Just (v,alts) <- destructVOf expr = destructE (liftE (inferV env g v >>= sortedTy)) v alts
   where
     destructE infer v alts
       = do t <- infer

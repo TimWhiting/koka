@@ -47,7 +47,7 @@ import Data.Functor.Const( Const(..) )
 import Lidar.Name( Name )
 import Lidar.Syntax
 import Lidar.Env( Env, envOf )
-import Lidar.Traversal( canonical, descendE, fvE, fvV, jumpArgs, lamsV, subexprs )
+import Lidar.Traversal( canonical, descendE, fvE, fvV, jumpArgs, lamsV, subexprs, keep )
 import Lidar.Types( inst )
 import Lidar.Build( K, compose )
 import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, paramModes, replaceE, resultMode, substJumpM )
@@ -100,7 +100,7 @@ tails expr
       CastEv{} -> [FOther]
       Exceptional{} -> [FOther]
       Total{} -> [FOther]
-      _ -> getConst (descendE (const (Const [])) (const (Const [])) (\_ e -> Const (tails e)) expr)
+      _ -> getConst (descendE (const (Const [])) keep (\_ e -> Const (tails e)) expr)
 
 -- the binders of a scope (with repetitions), the binders among them that are candidates, the
 -- variables that may be demoted, and what flows into binders
@@ -134,7 +134,7 @@ facts env js expr
       Jump j _ vs -> demote (borrowed (M.findWithDefault [] j js) vs)
       _ -> sub
   where
-    sub = getConst (descendE (const (Const mempty)) (const (Const mempty)) (\xs e -> Const (Facts xs [] S.empty [] <> facts env js e)) expr)
+    sub = getConst (descendE (const (Const mempty)) keep (\xs e -> Const (Facts xs [] S.empty [] <> facts env js e)) expr)
     -- a join point with the arguments of the jumps that flow into its parameters
     point ps profitable caps iters
       = let xs = [bindScan x | (x,_,_) <- ps]
@@ -209,6 +209,6 @@ rewrite u expr
       -- Rewrite with the facts about x before substituting v: a dup of x may
       -- have demoted it even though v was unique at the copy.
       Let x _ (CtxCopy v) e | uniq u (scanVal v) -> replaceE (M.singleton (bindScan x) (scanVal v)) <$> rewrite u e
-      _ -> descendE pure pure (\_ e -> rewrite u e) expr
+      _ -> descendE pure keep (\_ e -> rewrite u e) expr
   where
     params ps = [(x,if S.member (bindScan x) u then Unique else m,t) | (x,m,t) <- ps]

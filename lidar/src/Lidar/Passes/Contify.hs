@@ -19,7 +19,7 @@ import Data.Functor.Identity( Identity(..) )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Passes.Common( defGamma, descendTyped, lamsTyped, NameSupply, freshFor, freshNameFrom, perBody, renameE )
-import Lidar.Traversal( bindersE, descendE, fvA, fvE, fvV, hasRegion )
+import Lidar.Traversal( Visit(..), bindersE, descendE, fvA, fvE, fvV, hasRegion, keep )
 import Lidar.Env( Env, envOf, M, evalM, liftE, state )
 import Lidar.Query( Gamma, bindParams, inferVar, tokenTy )
 
@@ -76,11 +76,11 @@ tailOnly f e = occurs e && tails e
           Total{} -> not (occurs b)
           Join _ _ ps e1 e2 -> bodyOk ps e1 && tails e2
           JoinRec _ ds e2 -> all (\(JoinDef _ _ ps e1) -> bodyOk ps e1) ds && tails e2
-          _ -> getAll (getConst (descendE (Const . All . (/= f)) (Const . All . S.notMember f . fvV)
+          _ -> getAll (getConst (descendE (Const . All . (/= f)) (Inspect (All . S.notMember f . fvV))
                              (\xs body -> Const (All (f `elem` xs || tails body))) b))
 
 redirect :: Path -> Name -> [VVal] -> VExpr -> VExpr
 redirect f j captures expr
   | Just vs <- callOf f expr = Jump j [] (vs ++ captures)
-  | otherwise = runIdentity (descendE Identity Identity
+  | otherwise = runIdentity (descendE Identity keep
                    (\xs e -> Identity (if f `elem` xs then e else redirect f j captures e)) expr)

@@ -77,8 +77,8 @@ import Data.Functor.Identity( runIdentity )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Build( K, compose )
-import Lidar.Traversal( Destructuring(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpTargets, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within )
-import Lidar.Passes.Common( keepsPtr, letGlobs, paramModes, prefixes, trivialTy, trivialV, trivialVarIn, NameSupply, descendTyped, dropValue, freshFor, perDef, freshPathFrom, mapLams, nameChildren, projectAll, renamePath, scopeOf )
+import Lidar.Traversal( Visit(..), Destructuring(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpTargets, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within, visitV, descendS, descendR, destructVWith )
+import Lidar.Passes.Common( keepsPtr, letGlobs, paramModes, prefixes, trivialTy, trivialV, trivialVarIn, NameSupply, descendTyped, dropValue, freshFor, perDef, freshPathFrom, mapLams, nameChildren, projectAll, renamePath, withSubexprs, scopeOf )
 import Lidar.Env( Env(..), envOf, boxContents, reuseSize, M, evalM, evalStateT, modify, get, lift, liftE, put, state, StateT, runStateT )
 import Lidar.Query( Gamma, bindAll, bindParams, globType, inferV, altTypes, altTypesV, lamGamma, lockGamma, uniqueGamma )
 import Lidar.Types( inst, isPtr, scanPart )
@@ -137,7 +137,7 @@ prepare pe expr
   = case expr of
       _ | (x:_) <- nestedCaptures env g expr
         -> do t <- maybe (fail ("unknown variable " ++ show x)) return (M.lookup x g)
-              let inClosures f = runIdentity (descendE pure (pure . mapLams f) (const pure) expr)
+              let inClosures f = runIdentity (descendE pure (mapLams f) (const pure) expr)
                   rebind vt = do c <- lift (fresh "c")
                                  prepare pe (Let (bindAt vt c) vt (Ret (valAt vt x)) (inClosures (\_ _ -> renamePath x c)))
               case t of
@@ -181,11 +181,9 @@ prepare pe expr
       LetGlob x _ _ _ -> descend pe{ peBorrowed = S.union (S.fromList [r | Path r _ <- bindPaths x]) (peBorrowed pe) } expr
       Call f tys vs
         | ((i,v):_) <- [(i,v) | (i,(Borrowed,v)) <- zip [0..] (zip (paramModes env f (length vs)) vs), not (borrowable v)]
-        -> letVal "a" v (\w -> Call f tys (take i vs ++ [w] ++ drop (i+1) vs))
-      _ | Just ds <- destructVOf expr
-        -> case dsScrut ds of
-             Var _ -> next (nameChildren expr)
-             v -> letVal "s" v (\w -> dsBuild ds w (map snd (dsAlts ds)))
+        -> letVal "a" v (\s t -> Call f tys (take i vs ++ [bindVal s t] ++ drop (i+1) vs))
+      _ | Just result <- destructVWith (prepareScrut whole variable) (prepareScrut scanVal (\s _ -> SVar (bindScan s))) expr
+        -> result
       _ -> next expr
   where
     env = peEnv pe
@@ -196,9 +194,13 @@ prepare pe expr
     next = descend pe
     descend scope = descendTyped env g (lamsV lam) (\g' -> prepare scope{ peGamma = g' })
     lam ps _ e = lift (prepareClosed pe{ peGamma = lamGamma ps e g, peBorrowed = S.empty } e)
+    variable (Bind x y) t = if rawOnly t then RV (RVar y) else SV (SVar x)
+    prepareScrut wrap var ds = case wrap (dsScrut ds) of
+      Var _ -> next (nameChildren expr)
+      v -> letVal "s" v (\s t -> dsBuild ds (var s t) (map snd (dsAlts ds)))
     letVal prefix v k = do t <- lift (liftE (inferV env g v))
                            s <- bindAt t <$> lift (fresh prefix)
-                           prepare pe (Let s t (Ret v) (k (bindVal s t)))
+                           prepare pe (Let s t (Ret v) (k s t))
 
 -- the captures of the closures in the operands of an expression that are below another capture
 -- of the same closure (and not of a trivial type), and the captures below those. Only those with
@@ -533,13 +535,12 @@ percExpr pe live expr
                 (fail ("lock of a box that is not owned: " ++ show z))
               (,) uses . Lock z <$> enter pe' (S.union live u) (ownedOf pe' [(x,t) | x <- children, Just t <- [M.lookup x g']]) e'
       -- the binders of a destructuring of a value that is not a variable are roots that borrow it
-      _ | Just ds <- destructVOf expr
-        -> do let v = dsScrut ds
-              t <- typeOfV pe v
+      _ | Just (v,alts) <- destructVOf expr
+        -> do t <- typeOfV pe v
               tss <- liftE (altTypesV (peEnv pe) t expr)
               let branch (xs,e) ts = Branch (bind pe{ peBorrowed = S.union (S.fromList [r | Path r _ <- xs]) (peBorrowed pe) } (zip xs ts)) xs [] e
-              (u,es) <- branches pe live (usesOf pe (S.toList (fvV v))) (zipWith branch (dsAlts ds) tss) []
-              return (u,dsBuild ds v es)
+              (u,es) <- branches pe live (usesOf pe (S.toList (fvV v))) (zipWith branch alts tss) []
+              return (u,withSubexprs expr es)
       -- only Perceus inserts these
       Dup{} -> unexpected
       Drop{} -> unexpected
@@ -562,11 +563,11 @@ percRead pe live x expr
               tss <- liftE (altTypes (peEnv pe) t expr)
               (u,k) <- branchesB pe live (usesOf pe [x]) [Branch (bind pe (zip xs ts)) xs [] e | ((xs,e),ts) <- zip (dsAlts ds) tss]
               return (u,Read x (leadingRead expr) (fmap (dsBuild ds x) . k))
-        | Just ds <- destructVOf expr
-        -> do t <- typeOfV pe (dsScrut ds)
+        | Just (v,alts) <- destructVOf expr
+        -> do t <- typeOfV pe v
               tss <- liftE (altTypesV (peEnv pe) t expr)
-              (u,k) <- branchesB pe live (usesOf pe [x]) [Branch (bind pe (zip xs ts)) xs [] e | ((xs,e),ts) <- zip (dsAlts ds) tss]
-              return (u,Read x (leadingRead expr) (fmap (dsBuild ds (dsScrut ds)) . k))
+              (u,k) <- branchesB pe live (usesOf pe [x]) [Branch (bind pe (zip xs ts)) xs [] e | ((xs,e),ts) <- zip alts tss]
+              return (u,Read x (leadingRead expr) (fmap (withSubexprs expr) . k))
       _ -> fail ("not a read: " ++ show expr)
 
 -- the duplications at the start of an expression, before the rest of it
@@ -665,12 +666,12 @@ useVals pe moving mvs
 occurrences :: VVal -> [Path]
 occurrences val = case val of
   Var x -> [x]
-  _ -> getConst (descendV (Const . occurrencesA) (Const . occurrences) val)
+  _ -> getConst (descendV (Const . occurrencesA) (Inspect occurrences) val)
 
 occurrencesA :: AVal -> [Path]
 occurrencesA val = case val of
   Lam{} -> S.toList (fvA val)
-  _ -> getConst (descendA (Const . (:[])) (Const . occurrencesA) (Const . occurrences) val)
+  _ -> getConst (descendA (Const . (:[])) (Const . occurrencesA) (Inspect occurrences) val)
 
 useVal :: PEnv -> M.Map Path Int -> Mode -> Int -> VVal -> P (K,Int,VVal)
 useVal _ _ Borrowed i v = return (id,i,v)
@@ -679,16 +680,11 @@ useVal _ _ Borrowed i v = return (id,i,v)
 useVal pe moving Unique i v
   = do (k,j,w) <- useVal pe moving Owned i v
        case w of
-         Var x | Just (S t@SContext{}) <- M.lookup x (peGamma pe)
+         VVal s@(SVar x) RUnit | Just (S t@SContext{}) <- M.lookup x (peGamma pe)
            -> do c <- fresh "ctx"
-                 return (k . Let (scanBind c) (scanV t) (CtxCopy (scanValue w)),j,scanVar c)
+                 return (k . Let (scanBind c) (scanV t) (CtxCopy s),j,scanVar c)
          _ -> return (k,j,w)
-useVal pe moving Owned i val
-  = case val of
-      Var x | M.lookup x moving == Just i -> return (id,i+1,val)
-            | otherwise -> do ys <- dupsOf pe [x]
-                              return (compose (map (Dup 1) ys),i+1,val)
-      _ -> useChildren pe moving i (descendV (stepA pe moving) (stepV pe moving) val)
+useVal pe moving Owned i val = useChildren pe moving i (visitV (stepV pe moving) val)
 
 -- A closure captures its free variables, and its body holds references to them and to its
 -- parameters (no capture is below another one, see `prepare`). Only the captures are in scope
@@ -715,12 +711,18 @@ useChildren _ _ i action
   = do (v,(k,j)) <- runStateT action (id,i)
        return (k,j,v)
 
-stepV :: PEnv -> M.Map Path Int -> VVal -> StateT (K,Int) (M () NameSupply) VVal
-stepV pe occ v
-  = do (k,i) <- get
-       (k',j,w) <- lift (useVal pe occ Owned i v)
-       put (k . k',j)
-       return w
+stepV :: PEnv -> M.Map Path Int -> Visit (StateT (K,Int) (M () NameSupply))
+stepV pe moving = go
+  where
+    go = Visit goS goR
+    goS v@(SVar x) = step x >> pure v
+    goS v = descendS (stepA pe moving) go v
+    goR v@(RVar x) = step x >> pure v
+    goR v = descendR go v
+    step :: Path -> StateT (K,Int) (M () NameSupply) ()
+    step x = do (k,i) <- get
+                ys <- if M.lookup x moving == Just i then pure [] else lift (dupsOf pe [x])
+                put (k . compose (map (Dup 1) ys),i+1)
 
 stepA :: PEnv -> M.Map Path Int -> AVal -> StateT (K,Int) (M () NameSupply) AVal
 stepA pe occ v

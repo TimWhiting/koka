@@ -150,7 +150,7 @@ mentionedT :: VType -> [Path]
 mentionedT t = getConst (traverseReuseContents (\p -> Const (case p of Nothing -> []; Just (Contents _ v s) -> foldMap mentionedV v ++ mentionedT s)) t)
 
 mentionedE :: VExpr -> [Path]
-mentionedE e = annotations ++ getConst (descendE (Const . (:[])) (Const . mentionedV) (\xs body -> Const (xs ++ mentionedE body)) e)
+mentionedE e = annotations ++ getConst (descendE (Const . (:[])) (Inspect mentionedV) (\xs body -> Const (xs ++ mentionedE body)) e)
   where annotations = case e of
           Let _ t _ _ -> mentionedT t
           LetGlob _ _ ts _ -> concatMap (mentionedT . scanV . SPtr) ts
@@ -164,7 +164,7 @@ mentionedE e = annotations ++ getConst (descendE (Const . (:[])) (Const . mentio
           _ -> []
 
 mentionedV :: VVal -> [Path]
-mentionedV v = annotations ++ getConst (descendV (Const . mentionedA) (Const . mentionedV) v)
+mentionedV v = annotations ++ getConst (descendV (Const . mentionedA) (Inspect mentionedV) v)
   where annotations = case v of
           Var x -> [x]
           Inj _ t _ -> mentionedT t
@@ -179,7 +179,7 @@ mentionedV v = annotations ++ getConst (descendV (Const . mentionedA) (Const . m
 mentionedA :: AVal -> [Path]
 mentionedA a = case a of
   Lam ps t e -> paramPaths ps ++ concatMap (mentionedT . (\(_,_,s) -> s)) ps ++ mentionedT t ++ mentionedE e
-  _ -> annotations ++ getConst (descendA (Const . (:[])) (Const . mentionedA) (Const . mentionedV) a)
+  _ -> annotations ++ getConst (descendA (Const . (:[])) (Const . mentionedA) (Inspect mentionedV) a)
   where annotations = case a of
           InjA _ t _ -> mentionedT (scanV (SPtr t))
           Fold t _ -> mentionedT (scanV (SPtr t))
@@ -331,10 +331,11 @@ unwrap val ty expr
       LetGlob x g ts e -> LetGlob x g ts <$> go e
       Join j tvs ps e1 e2 -> Join j tvs ps <$> go e1 <*> go e2
       CaseLit v alts def -> CaseLit v <$> traverse (traverse go) alts <*> go def
-      _ | Just ds <- destructAOf expr -> dsBuild ds (dsScrut ds) <$> traverse (go . snd) (dsAlts ds)
-        | Just ds <- destructVOf expr -> dsBuild ds (dsScrut ds) <$> traverse (go . snd) (dsAlts ds)
+      _ | Just ds <- destructAOf expr -> rebuild ds
+        | Just result <- destructVWith rebuild rebuild expr -> result
         | otherwise -> Nothing
   where
+    rebuild ds = dsBuild ds (dsScrut ds) <$> traverse (go . snd) (dsAlts ds)
     go = unwrap val ty
 
 -- replace each jump to a join point
@@ -347,12 +348,12 @@ substJumpM j f expr
       Jump k ts vs | k == j -> f ts vs
       Join k tvs ps e1 e2 | k == j -> (\e1' -> Join k tvs ps e1' e2) <$> substJumpM j f e1
       JoinRec _ ds _ | j `elem` map joinName ds -> pure expr
-      _ -> descendE pure pure (\_ e -> substJumpM j f e) expr
+      _ -> descendE pure keep (\_ e -> substJumpM j f e) expr
 
 -- substitute types for type variables, which the expression does not bind again
 substTypesE :: Sub -> VExpr -> VExpr
 substTypesE sub expr
-  = runIdentity (descendE Identity (Identity . substTypesV sub) (\_ e -> Identity (substTypesE sub e)) annotated)
+  = runIdentity (descendE Identity (substTypesParts sub) (\_ e -> Identity (substTypesE sub e)) annotated)
   where
     annotated = case expr of
       Let x t e1 e2         -> Let x (subst sub t) e1 e2
@@ -367,18 +368,14 @@ substTypesE sub expr
       _                     -> expr
 
 substTypesV :: Sub -> VVal -> VVal
-substTypesV sub val
-  = mapV (substTypesA sub) (substTypesV sub) annotated
+substTypesV = mapV . substTypesParts
+
+substTypesParts :: Sub -> Visit Identity
+substTypesParts sub = Visit go pure
   where
-    annotated = case val of
-      Inj i t v   -> Inj i (subst sub t) v
-      VPtr a v     -> VPtr (subst sub a) v
-      VPack t ts v -> VPack (subst sub t) (map (subst sub) ts) v
-      VTyApp v ts  -> VTyApp v (map (subst sub) ts)
-      VContext b v -> VContext (subst sub b) v
-      VNull t      -> VNull (subst sub t)
-      VNoReuse n c -> VNoReuse n ((\(Contents k p t) -> Contents k (substTypesV sub <$> p) (subst sub t)) <$> c)
-      _           -> val
+    go v = descendS (Identity . substTypesA sub) (substTypesParts sub) (annotate v)
+    annotate = mapAnnotations (subst sub) (subst sub) contents
+    contents (Contents k p t) = Contents k (substTypesV sub <$> p) (subst sub t)
 
 substTypesA :: Sub -> AVal -> AVal
 substTypesA sub val
@@ -388,7 +385,7 @@ substTypesA sub val
       Fold a v        -> Fold (subst sub a) (substTypesA sub v)
       InjLazy d a v   -> InjLazy d (subst sub a) (substTypesA sub v)
       OpenCon c ts vs -> OpenCon c (map (subst sub) ts) (map (substTypesV sub) vs)
-      _               -> mapA id (substTypesA sub) (substTypesV sub) val
+      _               -> mapA id (substTypesA sub) (substTypesParts sub) val
 
 varOf :: VVal -> Path
 varOf (Var y) = y
@@ -443,33 +440,49 @@ substAWith renameRoot recur scope sub val
       InjA i a v -> InjA i (substAType sub a) (goA v)
       Fold a v -> Fold (substAType sub a) (goA v)
       InjLazy d a v -> InjLazy d (substAType sub a) (goA v)
-      OpenCon c ts vs -> OpenCon c (map (substAType sub) ts) (map goV vs)
+      OpenCon c ts vs -> OpenCon c (map (substAType sub) ts) (map (mapV goV) vs)
       _ -> mapA (substName sub) goA goV val
   where
     goA = substAWith renameRoot recur scope sub
     goV = substVWith renameRoot recur scope sub
 
 substV :: Subst -> VVal -> VVal
-substV sub val = substVWith id substEIn (scopeFor sub (fvV val)) sub val
+substV sub val = mapV (substVWith id substEIn (scopeFor sub (fvV val)) sub) val
 
-substVWith :: (Path -> Path) -> SubstExpr -> Scope -> Subst -> VVal -> VVal
-substVWith renameRoot recur scope sub val
-  = case val of
-      Var x -> case sub x of
-                 Just (Var y) -> renameVar val y
-                 Just w -> w
-                 Nothing -> val
-      Inj i t v -> Inj i (substVType sub t) (goV v)
-      VPtr a v -> VPtr (substAType sub a) (goA v)
-      VPack t ts v -> VPack (substVType sub t) (map (substAType sub) ts) (goV v)
-      VTyApp v ts -> VTyApp (goV v) (map (substAType sub) ts)
-      VContext b v -> VContext (substAType sub b) (goV v)
-      VNull t -> VNull (substVType sub t)
-      VNoReuse n p -> VNoReuse n (fmap (substContents sub) p)
-      _ -> mapV goA goV val
+-- Paths in a substitution carry no sort. A renaming keeps the occurrence's
+-- sort, while a replacement must have that sort already.
+substVars :: Subst -> Visit Identity -> Visit Identity
+substVars sub rest = Visit goS goR
   where
-    goA = substAWith renameRoot recur scope sub
-    goV = substVWith renameRoot recur scope sub
+    goS (SVar x) = pure (replace SVar scanValue x)
+    goS v = visitS rest v
+    goR (RVar x) = pure (replace RVar rawValue x)
+    goR v = visitR rest v
+    replace var part x = case sub x of
+      Just (Var y) -> var y
+      Just w -> part w
+      Nothing -> var x
+
+substVWith :: (Path -> Path) -> SubstExpr -> Scope -> Subst -> Visit Identity
+substVWith renameRoot recur scope sub = go
+  where
+    go = substVars sub (Visit goS (descendR go))
+    goA = Identity . substAWith renameRoot recur scope sub
+    ty = scanPart . substVType sub . scanV
+    goS v = descendS goA go (annotate v)
+    annotate = mapAnnotations ty (substAType sub) (substContents sub)
+
+-- Change only the annotations on this node. The traversal handles its children.
+mapAnnotations :: (SType -> SType) -> (AType -> AType) -> (Contents -> Contents) -> SVal -> SVal
+mapAnnotations ty boxed contents val = case val of
+  SInj i t v  -> SInj i (ty t) v
+  Ptr a v     -> Ptr (boxed a) v
+  Pack t ts v -> Pack (ty t) (map boxed ts) v
+  TyApp v ts  -> TyApp v (map boxed ts)
+  Context b v -> Context (boxed b) v
+  Null t      -> Null (ty t)
+  NoReuse n p -> NoReuse n (fmap contents p)
+  _           -> val
 
 substVType :: Subst -> VType -> VType
 substVType sub = mapReuseContents (fmap (substContents sub))
@@ -523,7 +536,7 @@ bindAlt expr xs scope = case (expr,xs) of
 knownAlt :: Scope -> VExpr -> Maybe (Int,Sub)
 knownAlt scope expr = do
   z <- scrutVar expr
-  let alts = getConst (descendB (const (Const [])) (const (Const [])) (\bs e -> Const [(bs,e)]) expr)
+  let alts = getConst (descendB (const (Const [])) keep (\bs e -> Const [(bs,e)]) expr)
   i <- listToMaybe [i | (i,(bs@(_:_),_)) <- zip [0..] alts, let ss = map snd bs, all (not . null) ss
                       , all (\s -> inScope (foldl child z s) scope) ss]
   return (i,witnesses (child z SPack))
@@ -539,13 +552,13 @@ withWitnesses tys e = if M.null tys then e else substTypesE tys e
 -- Reuse children already in scope while constructing a destructuring form.
 reuseChildren :: Scope -> VExpr -> VExpr
 reuseChildren scope expr = case knownAlt scope expr of
-  Just (i,tys) -> withWitnesses tys (snd (getConst (descendB (const (Const [])) (const (Const [])) (\bs e -> Const [(bs,e)]) expr) !! i))
+  Just (i,tys) -> withWitnesses tys (snd (getConst (descendB (const (Const [])) keep (\bs e -> Const [(bs,e)]) expr) !! i))
   Nothing -> expr
 
 -- Retarget a newly constructed destructuring and its continuation. Existing root
 -- binders (including those of non-variable scrutinees) keep their identity.
 nameChildren :: VExpr -> VExpr
-nameChildren expr = runIdentity (descendB Identity Identity branch expr)
+nameChildren expr = runIdentity (descendB Identity keep branch expr)
   where
     branch bs e = let xs = [fromMaybe x (pathOf (scrutVar expr) step) | (x,step) <- bs]
                       ren = M.fromList [(x,y) | ((x,_),y) <- zip bs xs, x /= y]
@@ -577,7 +590,7 @@ substStepWith :: (Path -> Path) -> SubstExpr -> SubstExpr
 substStepWith renameRoot recur scope sub expr
   = case chosen of
       Just (bs,e) -> recur scope (under bs) e
-      Nothing -> runIdentity (descendB Identity Identity branch operands)
+      Nothing -> runIdentity (descendB Identity keep branch operands)
   where
     annotated = case expr of
       Let x t e1 e2 -> Let x (substVType sub t) e1 e2
@@ -594,12 +607,12 @@ substStepWith renameRoot recur scope sub expr
     operands = case substituted of
                  LetCast (SVar z) b x e -> LetCast (SVar (lastCast (scopePaths scope) z)) b x e
                  _ -> substituted
-    substituted = runIdentity (descendB (Identity . substName sub) (Identity . substVWith renameRoot recur scope sub)
+    substituted = runIdentity (descendB (Identity . substName sub) (substVWith renameRoot recur scope sub)
                              (\bs e -> Identity (map fst bs,e)) annotated)
     named bs = [(x,fromMaybe (renameRoot x) (pathOf (scrutVar operands) step)) | (x,step) <- bs]
     under bs = bindSub bs sub
-    alts = getConst (descendB (const (Const [])) (const (Const [])) (\bs e -> Const [(bs,e)]) operands)
-    namedOperands = runIdentity (descendB Identity Identity (\bs e -> Identity (map snd (named bs),e)) operands)
+    alts = getConst (descendB (const (Const [])) keep (\bs e -> Const [(bs,e)]) operands)
+    namedOperands = runIdentity (descendB Identity keep (\bs e -> Identity (map snd (named bs),e)) operands)
     chosen = do (i,tys) <- knownAlt scope namedOperands
                 let (bs,e) = alts !! i
                 return (named bs,withWitnesses tys e)
@@ -630,8 +643,11 @@ cloneE fresh expr = do
 renameA :: M.Map Path Path -> AVal -> AVal
 renameA = replaceA . M.map scanVar
 
-renameV :: M.Map Path Path -> VVal -> VVal
-renameV = replaceV . M.map scanVar
+renameV :: M.Map Path Path -> Visit Identity
+renameV ren = Visit (\s -> visitS (go (scanVal s)) s) (\r -> visitR (go (rawVal r)) r)
+  where
+    sub = valueAt (M.map scanVar ren)
+    go v = substVWith id substEIn (scopeFor sub (fvV v)) sub
 
 renameE :: M.Map Path Path -> VExpr -> VExpr
 renameE = replaceE . M.map scanVar
@@ -640,15 +656,15 @@ renameE = replaceE . M.map scanVar
 renamePath :: Path -> Path -> VExpr -> VExpr
 renamePath x y = renameE (M.singleton x y)
 
-mapLams :: ([(Bind,Mode,VType)] -> VType -> VExpr -> VExpr) -> VVal -> VVal
-mapLams f = runIdentity . lamsV (\ps r e -> Identity (f ps r e))
+mapLams :: ([(Bind,Mode,VType)] -> VType -> VExpr -> VExpr) -> Visit Identity
+mapLams f = lamsV (\ps r e -> Identity (f ps r e))
 
 mapAll :: ([Path] -> VExpr -> VExpr) -> VExpr -> VExpr
 mapAll fe = runIdentity . descendAll (\xs -> Identity . fe xs)
 
 -- replace the subexpressions of an expression, in the order of `descendE`
 withSubexprs :: VExpr -> [VExpr] -> VExpr
-withSubexprs expr es = fst (runState (descendE pure pure (\_ _ -> state next) expr) es)
+withSubexprs expr es = fst (runState (descendE pure keep (\_ _ -> state next) expr) es)
   where
     next (e:rest) = (e,rest)
     next [] = error "Lidar.Passes.Common.withSubexprs: too few subexpressions"
@@ -658,7 +674,7 @@ withSubexprs expr es = fst (runState (descendE pure pure (\_ _ -> state next) ex
 subGammas :: Env -> Gamma -> VExpr -> Either String [Gamma]
 subGammas env g expr
   | Just ds <- destructAOf expr = inferVar g (dsScrut ds) >>= alts (dsAlts ds)
-  | Just ds <- destructVOf expr = inferV env g (dsScrut ds) >>= sortedTy >>= alts (dsAlts ds)
+  | Just (v,bs) <- destructVOf expr = inferV env g v >>= sortedTy >>= alts bs
   | otherwise
   = case expr of
       Let x t _ _ -> return [g, bindAll (bindTys x t) g]
@@ -711,14 +727,14 @@ defGamma d = case d of
 
 -- One layer of a traversal that keeps the context: the operands, then each subexpression
 -- under its context.
-descendTyped :: MonadFail m => Env -> Gamma -> (VVal -> m VVal) -> (Gamma -> VExpr -> m VExpr) -> VExpr -> m VExpr
+descendTyped :: MonadFail m => Env -> Gamma -> Visit m -> (Gamma -> VExpr -> m VExpr) -> VExpr -> m VExpr
 descendTyped env g fv fe expr
   = do gs <- either fail return (subGammas env g expr)
        expr' <- descendE pure fv (\_ e -> pure e) expr
        withSubexprs expr' <$> sequence (zipWith fe gs (subexprs expr'))
 
 -- the lambdas in a value, with their bodies under their contexts
-lamsTyped :: Applicative m => Gamma -> (Gamma -> VExpr -> m VExpr) -> VVal -> m VVal
+lamsTyped :: Applicative m => Gamma -> (Gamma -> VExpr -> m VExpr) -> Visit m
 lamsTyped g fe = lamsV (\ps _ e -> fe (lamGamma ps e g) e)
 
 -- `descendTyped` for a pass that keeps the context in its environment, also into lambdas
@@ -757,7 +773,7 @@ tvarsE bound expr
       Gen tvs e           -> tvarsE (with tvs) e
       Join _ tvs ps e1 e2 -> joinDef tvs ps e1 ++ tvarsE bound e2
       JoinRec t ds e -> outside bound (ftv t) ++ concat [joinDef tvs ps e1 | JoinDef _ tvs ps e1 <- ds] ++ tvarsE bound e
-      _ -> outside bound annotations ++ getConst (descendE (const (Const [])) (Const . tvarsV bound) (\_ e -> Const (tvarsE bound e)) expr)
+      _ -> outside bound annotations ++ getConst (descendE (const (Const [])) (Inspect (tvarsV bound)) (\_ e -> Const (tvarsE bound e)) expr)
   where
     with tvs = S.union bound (S.fromList tvs)
     joinDef tvs ps e1 = outside (with tvs) (concat [ftv t | (_,_,t) <- ps]) ++ tvarsE (with tvs) e1
@@ -773,7 +789,7 @@ tvarsE bound expr
 
 tvarsV :: S.Set TVar -> VVal -> [TVar]
 tvarsV bound val
-  = outside bound annotations ++ getConst (descendV (Const . tvarsA bound) (Const . tvarsV bound) val)
+  = outside bound annotations ++ getConst (descendV (Const . tvarsA bound) (Inspect (tvarsV bound)) val)
   where
     annotations = case val of
       Inj _ t _   -> ftv t
@@ -789,7 +805,7 @@ tvarsA :: S.Set TVar -> AVal -> [TVar]
 tvarsA bound val
   = case val of
       Lam ps r e -> outside bound (concat [ftv t | (_,_,t) <- ps] ++ ftv r) ++ tvarsE bound e
-      _ -> outside bound annotations ++ getConst (descendA (const (Const [])) (Const . tvarsA bound) (Const . tvarsV bound) val)
+      _ -> outside bound annotations ++ getConst (descendA (const (Const [])) (Const . tvarsA bound) (Inspect (tvarsV bound)) val)
   where
     annotations = case val of
       InjA _ a _      -> ftv a

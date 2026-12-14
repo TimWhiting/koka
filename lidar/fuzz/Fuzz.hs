@@ -45,7 +45,7 @@ import Lidar
 import Lidar.Types( alphaEq, forallA, inst )
 import Lidar.Passes.Paths( pathsProgram )
 import Lidar.Passes.CheckTypes( checkProgram )
-import Lidar.Traversal( bindersE, subexprs, lamsV, descendE, mapV, mapA )
+import Lidar.Traversal( Visit(..), bindersE, subexprs, lamsV, descendE, mapA, visitV, descendS, descendR )
 import Data.Functor.Identity( Identity(..) )
 import Data.Functor.Const( Const(..) )
 import Erase( eraseProgram )
@@ -276,17 +276,19 @@ normal prog = prog{ progDefs = map def (progDefs prog) }
               DefFun f tvs ps q r e inl pa -> DefFun f tvs ps q r (goE e) inl pa
               DefVal x tvs ini t e -> DefVal x tvs ini t (goE e)
     goE e = case e of
-              CaseLit v alts d -> CaseLit (rawValue (goV (rawVal v))) [(lit l, goE b) | (l,b) <- alts] (goE d)
-              _ -> runIdentity (descendE pure (Identity . goV) (\_ -> Identity . goE) e)
-    goV v = case v of
-              Lit l -> Lit (lit l)
-              VPtr t a@(Lidar.Fun f)
+              CaseLit v alts d -> CaseLit (runIdentity (goR v)) [(lit l, goE b) | (l,b) <- alts] (goE d)
+              _ -> runIdentity (descendE pure goV (\_ -> Identity . goE) e)
+    goV = Visit goS goR
+    goR (RLit l) = pure (RLit (lit l))
+    goR v = descendR goV v
+    goS v = case v of
+              Ptr t a@(Lidar.Fun f)
                 | Just (SigFun vs ps _ r _) <- M.lookup f (progSigs prog)
                 , let declared = forallA vs (AFun ps r)
-                , alphaEq declared t -> VPtr declared a
-              VPtr (AForall bs t) a -> VPtr (AForall bs' (inst bs (map AVar bs') t)) (goA a)
+                , alphaEq declared t -> pure (Ptr declared a)
+              Ptr (AForall bs t) a -> pure (Ptr (AForall bs' (inst bs (map AVar bs') t)) (goA a))
                 where bs' = [-1, -2 .. negate (length bs)]
-              _ -> mapV goA goV v
+              _ -> descendS (Identity . goA) goV v
     goA a = case a of
               Lam ps r e -> Lam ps r (goE e)
               _ -> mapA id goA goV a
@@ -311,7 +313,7 @@ forms :: Program -> [String]
 forms p = concatMap (go . defBody) (progDefs p)
   where
     go e = takeWhile (/= ' ') (show e) : concatMap go (subexprs e ++ lams e)
-    lams e = concat [getConst (lamsV (\_ _ b -> Const [b]) v) | v <- values e]
+    lams e = concat [getConst (visitV (lamsV (\_ _ b -> Const [b])) v) | v <- values e]
     values e = case e of
                  Ret v -> [v]
                  Call _ _ vs -> vs

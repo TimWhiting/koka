@@ -27,7 +27,7 @@ import Control.Monad.State( evalState, state )
 import Data.Functor.Const( Const(..) )
 import Data.Functor.Identity( Identity(..) )
 import Lidar
-import Lidar.Traversal( descendAll, descendE, subexprs, mapV, mapA )
+import Lidar.Traversal( Visit(..), descendAll, descendE, subexprs, mapA, descendS, descendR )
 
 shrinkProgram :: Program -> [Program]
 shrinkProgram p = removals p ++ concatMap annotated (exprShrinks p)
@@ -90,12 +90,13 @@ fewerAlts e
 
 -- the expression with the literals of its operands set to zero
 zeroLits :: VExpr -> VExpr
-zeroLits = runIdentity . descendE pure (Identity . goV) (\_ -> Identity)
+zeroLits = runIdentity . descendE pure goV (\_ -> Identity)
   where
-    goV v = case v of
-              Small _ -> intLit 0
-              Lit l -> Lit (zero l)
-              _ -> mapV goA goV v
+    goV = Visit goS goR
+    goS (SLit _) = pure (SLit (LitSmallInt 0))
+    goS v = descendS (Identity . goA) goV v
+    goR (RLit l) = pure (RLit (zero l))
+    goR v = descendR goV v
     goA = mapA id goA goV
     zero l = case l of
                LitInt t _ -> LitInt t 0

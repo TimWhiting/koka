@@ -44,7 +44,7 @@ import Lidar.Name( Name, makeHiddenName )
 import Lidar.Syntax
 import Lidar.Build( retToken, castTo )
 import Lidar.Types( alphaEq, forallA, inst, tokenParam, unToken )
-import Lidar.Traversal( descendA, descendAll, descendE, descendV, fvA, fvE, usedIn )
+import Lidar.Traversal( Visit(..), descendA, descendAll, descendE, fvA, fvE, usedIn, descendS )
 import Lidar.Passes.Common( NameSupply, freshFor, freshPathFrom, tvarsA )
 
 lambdaLiftProgram :: Program -> Program
@@ -84,22 +84,23 @@ liftDef sigs used def
                                  return (if usedIn (bindScan x) (fvE e2') then Let x t e1' e2' else e2')
                     Nothing -> Let x t e1' <$> liftE e2
           LetCast v b x e
-            -> do v' <- liftV (scanVal v)
-                  case funVal v' of
+            -> do v' <- liftS v
+                  case funVal (scanVal v') of
                     Just (h,tys,u) -> do e' <- liftE =<< directCalls x (Known h tys (Just (u,scanV (SPtr b)))) e
-                                         return (if usedIn x (fvE e') then LetCast (scanValue v') b x e' else e')
-                    Nothing -> LetCast (scanValue v') b x <$> liftE e
+                                         return (if usedIn x (fvE e') then LetCast v' b x e' else e')
+                    Nothing -> LetCast v' b x <$> liftE e
           _ -> descendE pure liftV (const liftE) expr
 
-    liftV val
-      = do val' <- descendV liftA liftV val
+    liftV = Visit liftS pure
+    liftS val
+      = do val' <- descendS liftA liftV val
            case val' of
-             VPtr _ (Lam ps _ e) | Just (h,ty,tys) <- eta ps e
-               -> return (VTyApp (VPtr ty (Fun h)) tys)
-             VPtr _ lam@(Lam ps r e) | closed lam
+             Ptr _ (Lam ps _ e) | Just (h,ty,tys) <- eta ps e
+               -> return (TyApp (Ptr ty (Fun h)) tys)
+             Ptr _ lam@(Lam ps r e) | closed lam
                -> do let tvs = nub (tvarsA S.empty lam)
                      g <- define tvs ps r e
-                     return (VTyApp (VPtr (forallA tvs (AFun [(m,t) | (_,m,t) <- ps] r)) (Fun g)) (map AVar tvs))
+                     return (TyApp (Ptr (forallA tvs (AFun [(m,t) | (_,m,t) <- ps] r)) (Fun g)) (map AVar tvs))
              _ -> return val'
 
     liftA val
