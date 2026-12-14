@@ -156,33 +156,34 @@ irT t = do is <- inds
 coerce :: VType -> VType -> VVal -> E (K,VVal)
 coerce from to v
   | alphaEq from to = return (id, v)
-  | VType (SPtr _) (RProd []) <- from, VType (SPtr b) (RProd []) <- to, b /= AAny = fmap scanVar <$> castTo b v
+  | VType (SPtr _) (RProd []) <- from, VType (SPtr b) (RProd []) <- to, b /= AAny
+  , VVal s RUnit <- v = fmap scanVar <$> castTo b s
   | otherwise = do (k1,a) <- toAny from v
                    (k2,w) <- fromAny to a
                    return (k1 . k2, w)
 
 -- the constant that erased values and the unit stand for at `any*` (Lean's `lean_box(0)`)
-erasedAny :: VVal
-erasedAny = VUp (Ptr AUnit UnitA)
+erasedAny :: SVal
+erasedAny = Up (Ptr AUnit UnitA)
 
-toAny :: VType -> VVal -> E (K,VVal)
+toAny :: VType -> VVal -> E (K,SVal)
 toAny t v
   = case t of
-      VType (SPtr AAny) (RProd []) -> return (id, v)
-      VType (SPtr _) (RProd []) | VVal w RUnit <- v -> return (id, VUp w)
-      VType (SProd []) (RRaw r) | VVal SUnit w <- v -> return (id, VUp (Ptr (AScalar r) (Scalar w)))
+      VType (SPtr AAny) (RProd []) | VVal w RUnit <- v -> return (id, w)
+      VType (SPtr _) (RProd []) | VVal w RUnit <- v -> return (id, Up w)
+      VType (SProd []) (RRaw r) | VVal SUnit w <- v -> return (id, Up (Ptr (AScalar r) (Scalar w)))
       VType (SProd []) (RProd []) -> return (id, erasedAny)
-      VType (SProd []) (RSum ts) | isEnum t ->
+      VType (SProd []) (RSum ts) | isEnum t, VVal SUnit w <- v ->
         do r <- fresh "box"
            alts <- mapM (\i -> do y <- fresh "e"
                                   return (i, y, Ret (VUp (Ptr (boxA t) (injA (shapeLeaves t) i UnitA))))) [0 .. length ts - 1]
-           return (Let (bindAt anyT r) anyT (CaseV (singleVal v) alts), scanVar r)
+           return (Let (bindAt anyT r) anyT (CaseV (RV w) alts), SVar r)
       _ -> fail ("cannot convert a value of type " ++ ppr t ++ " to any*")
 
-fromAny :: VType -> VVal -> E (K,VVal)
+fromAny :: VType -> SVal -> E (K,VVal)
 fromAny t a
   = case t of
-      VType (SPtr AAny) (RProd []) -> return (id, a)
+      VType (SPtr AAny) (RProd []) -> return (id, scanVal a)
       VType (SPtr b) (RProd []) -> fmap scanVar <$> castTo b a
       VType (SProd []) (RProd []) -> return (id, UnitV)
       VType (SProd []) (RRaw r) ->
@@ -200,12 +201,12 @@ fromAny t a
 
 -- `let cast[b] y = v`, which binds `y : b*`: the child `p.cast` of a variable `p`, so that it
 -- keeps the mode of `p`
-castTo :: AType -> VVal -> E (K,Path)
+castTo :: AType -> SVal -> E (K,Path)
 castTo b v
   = do y <- case v of
-              Var p -> return (child p SCast)
+              SVar p -> return (child p SCast)
               _ -> fresh "c"
-       return (LetCast (scanValue v) b y, y)
+       return (LetCast v b y, y)
 
 -- a local at type `t`
 localVal :: D.Var -> VType -> E (K,VVal)
@@ -230,7 +231,7 @@ argVal a t
       _ -> erased t
 
 erased :: VType -> E (K,VVal)
-erased t = coerce anyT t erasedAny
+erased t = fromAny t erasedAny
 
 args :: [D.Arg] -> [VType] -> E (K,[VVal])
 args as ts = do kvs <- zipWithM argVal as ts
@@ -290,10 +291,10 @@ elabCode res code
       D.Cases tname _ x alts -> elabCases res tname x alts
       D.Return x -> case unToken res of
                       Just r0 -> do (k,v) <- localVal x r0
-                                    tvs <- tokenArgs
-                                    case tvs of
-                                      [world] -> return (k (retToken r0 v world))
-                                      _ -> fail "a result of an action without a token"
+                                    token <- asks cToken
+                                    case token of
+                                      Just world -> return (k (retToken r0 v (SVar world)))
+                                      Nothing -> fail "a result of an action without a token"
                       Nothing -> do (k,v) <- localVal x res
                                     return (k (Ret v))
       D.Unreach _ -> return (Unreachable Nothing res)
@@ -379,7 +380,7 @@ elabValue action t v
 -- The closure of an action takes the token for its last argument, the state of the world,
 -- and returns it beside its result.
 apply :: Bool -> VVal -> [D.Arg] -> E (K,VExpr,VType)
-apply action fv as
+apply action (VVal fv RUnit) as
   = do let ts = [anyT | _ <- as]
            (ts',r) | action = (init ts ++ [scanV SWorld], withToken anyT)
                    | otherwise = (ts, anyT)
@@ -388,6 +389,7 @@ apply action fv as
        (kf,s) <- castTo ft fv
        let g = child s SDeref
        return (k, kf (Deref (SVar s) g (App g vs)), r)
+apply _ _ _ = fail "expected a pointer when applying a closure"
 
 -- a constant applied to arguments: a constructor value, a call, a closure for a partial
 -- application, or a call whose result is applied to the remaining arguments
@@ -503,7 +505,7 @@ resultAny r e
                     y <- fresh "value"
                     world <- fresh "k"
                     (kr,w) <- coerce r0 anyT (valAt r0 y)
-                    let ret = retToken anyT w (scanVar world)
+                    let ret = retToken anyT w (SVar world)
                     return (bindToken r0 p y world e (kr ret))
       Nothing | alphaEq r anyT -> return e
       Nothing -> do y <- fresh "r"
@@ -665,14 +667,17 @@ elabCases res tname x alts
                 foldr bind (elabCode res code) (zip [0..] ps)
            KEnum cs ->
              do t <- irT (D.TConst tname)
-                (k,v) <- localVal x t
+                (k,w) <- localVal x t
+                v <- case w of
+                       VVal SUnit r -> return r
+                       _ -> fail ("expected a raw enumeration at " ++ ppr t)
                 (wrap,other) <- defaultBranch res (length (filter (not . covered) [0 .. length cs - 1])) dflt
                 bs <- mapM (\i -> do y <- fresh "c"
                                      e <- case lookup i explicit of
                                             Just (_,_,_,code) -> elabCode res code
                                             Nothing -> other
                                      return (i,y,e)) [0 .. length cs - 1]
-                return (k (wrap (CaseV (singleVal v) bs)))
+                return (k (wrap (CaseV (RV v) bs)))
            KRef ->
              do (body,shapes) <- refAlts tname
                 p0 <- fmap fst . M.lookup x <$> asks cLocals
