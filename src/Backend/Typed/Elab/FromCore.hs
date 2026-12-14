@@ -588,14 +588,16 @@ elabApp f args resTp
                   VType (SContext _ a b) (RProd []) -> return (a,b)
                   _ -> failE ("plugging a non-context: " ++ ppr t)
        let shared = not (isLinearContextPrim f)
-       callWith coerceExpr (\[c,v] -> do (k,c') <- ctxCopy shared t c
-                                         return (k (Plug (scanValue c') (scanValue v)))) [t, scanV (SPtr b)] (scanV (SPtr a)) args
+           plug [c,VVal v RUnit] = do (k,c') <- ctxCopy shared t c
+                                      return (k (Plug c' v))
+           plug _ = failE "expected a context and a pointer for plugging"
+       callWith coerceExpr plug [t, scanV (SPtr b)] (scanV (SPtr a)) args
   | isPrim nameCCtxCompose f
   = do t <- vt resTp
        ts@[tc,td] <- mapM (vt . typeOf) args
        callWith coerceExpr (\[c,d] -> do (kc,c') <- ctxCopy True tc c
                                          (kd,d') <- ctxCopy True td d
-                                         return (kc (kd (Append (scanValue c') (scanValue d'))))) ts t args
+                                         return (kc (kd (Append c' d')))) ts t args
   | any (`isPrim` f) [nameCCtxHoleCreate, nameFieldAddrOf]
   = failE "a hole outside of a context"
   -- `memoize(x, v)` writes an indirection to `v` over the lazy value `x` under evaluation
@@ -604,9 +606,9 @@ elabApp f args resTp
   = do (info,_) <- dataArgs (typeOf x)
        ind <- maybe (failE ("memoizing a value that is not lazy: " ++ show (typeOf x))) return (lazyIndirectIndex info)
        t <- vt (typeOf x)
-       (kx,x') <- elabValAt t x
+       (kx,VVal x' RUnit) <- elabValAt t x
        (kv,v') <- elabValAt t v
-       atResult resTp (kx (kv (Memoize (scanValue x') Delay ind v')))
+       atResult resTp (kx (kv (Memoize x' Delay ind v')))
   -- extends with the hole of a context that may be shared, without copying its path
   | isPrim nameCCtxComposeExtend f
   = failE "unsupported context primitive: @cctx-compose-extend"
@@ -1125,23 +1127,28 @@ elabCtx mbAcc res addr resTp
                        return (k1 (Ret (VContext b v)))
          Just (linear,acc)
            -> do (k0,c) <- elabVal acc
-                 (k1,v) <- elabVal res
+                 (k1,VVal v RUnit) <- elabVal res
                  tacc <- vt (typeOf acc)
                  (kc,c') <- ctxCopy (not linear) tacc c
-                 return (k0 (k1 (kc (Append (scanValue c') (Context b (scanValue v))))))
+                 return (k0 (k1 (kc (Append c' (Context b v)))))
 
 -- A lifted continuation may forward an owned context to a unique parameter.
 -- UniqueJoins removes the copy when the argument is already unique.
 callGlobal :: Name -> [AType] -> [(Mode,VType)] -> [VVal] -> E VExpr
 callGlobal g tys params vs
-  = do (ks,args) <- unzip <$> sequence [ctxCopy (m == Unique) t v | ((m,t),v) <- zip params vs]
+  = do (ks,args) <- unzip <$> sequence [argument m t v | ((m,t),v) <- zip params vs]
        return (compose ks (Call (toLidar g) tys args))
+  where
+    argument Unique t v = fmap scanVal <$> ctxCopy True t v
+    argument _ _ v = return (id,v)
 
--- a copy of a context of type `t` that may be shared, bound by a `let` (if `True`)
-ctxCopy :: Bool -> VType -> VVal -> E (K,VVal)
-ctxCopy True t v = do (x,w) <- freshAt "c" t
-                      return (Let x t (CtxCopy (scanValue v)), w)
-ctxCopy False _ v = return (id,v)
+-- Copy a shared context before using it as a unique operand.
+ctxCopy :: Bool -> VType -> VVal -> E (K,SVal)
+ctxCopy True t (VVal v RUnit)
+  = do x <- fresh "c"
+       return (Let (scanBind x) t (CtxCopy v), SVar x)
+ctxCopy False _ (VVal v RUnit) = return (id,v)
+ctxCopy _ t _ = failE ("expected a scan context at " ++ ppr t)
 
 -- the type of the hole of a context
 holeType :: VType -> E AType
@@ -1202,8 +1209,10 @@ elabLitCase tl t v brs
        case pats of
          (C.LitInt _,_) : _ -> eqChain nameIntEq pats def
          (C.LitString _,_) : _ -> eqChain nameStringEq pats def
-         _ -> do alts <- mapM (\(l,b) -> (,) <$> rawPattern l <*> branchBody tl b) pats
-                 CaseLit (rawValue v) alts <$> def
+         _ | VVal SUnit r <- v -> do
+               alts <- mapM (\(l,b) -> (,) <$> rawPattern l <*> branchBody tl b) pats
+               CaseLit r alts <$> def
+           | otherwise -> failE ("expected a raw literal at " ++ ppr t)
   where
     eqChain eq pats def
       = do sig <- do e <- env
@@ -1231,11 +1240,13 @@ nameStringEq = newQualified "std/core/string" "=="
 elabConCase :: (C.Expr -> E VExpr) -> Type -> VType -> VVal -> [C.Branch] -> E VExpr
 elabConCase tl scrutTp expect v brs
   = do (info,vargs) <- dataArgs scrutTp
-       if dataInfoIsOpen info then elabOpenCase tl info vargs v brs
-       else if isValueInfo info then elabValueCase tl info vargs expect v brs
-       else elabBoxedCase tl info vargs v brs
+       case v of
+         VVal s RUnit | dataInfoIsOpen info -> elabOpenCase tl info vargs s brs
+         _ | isValueInfo info -> elabValueCase tl info vargs expect v brs
+         VVal s RUnit -> elabBoxedCase tl info vargs s brs
+         _ -> failE ("expected a pointer at " ++ ppr expect)
 
-elabBoxedCase :: (C.Expr -> E VExpr) -> DataInfo -> [AType] -> VVal -> [C.Branch] -> E VExpr
+elabBoxedCase :: (C.Expr -> E VExpr) -> DataInfo -> [AType] -> SVal -> [C.Branch] -> E VExpr
 elabBoxedCase tl info vargs v brs
   = do p <- fresh "d"
        z <- fresh "z"
@@ -1244,7 +1255,7 @@ elabBoxedCase tl info vargs v brs
                  [(_,con)] -> conBranch tl vargs con (BoxedCon z) (findBranch con brs)
                  _ | isLazyInfo info -> lazyCase tl vargs brs z cons
                    | otherwise -> sumCase tl vargs brs z cons (wildBody tl brs)
-       return (Deref (scanValue v) p (Unfold p z body))
+       return (Deref v p (Unfold p z body))
 
 -- A case on the alternatives `cons` of the boxed sum `z`. Those without a branch of their own
 -- take the default, if any; a case of the default alone is the default.
@@ -1304,14 +1315,14 @@ elabValueCase tl info vargs expect v brs
                     let con = cons !! i
                     conBranch tl vargs con (ValueCon w) (findBranch con brs)
 
-elabOpenCase :: (C.Expr -> E VExpr) -> DataInfo -> [AType] -> VVal -> [C.Branch] -> E VExpr
+elabOpenCase :: (C.Expr -> E VExpr) -> DataInfo -> [AType] -> SVal -> [C.Branch] -> E VExpr
 elabOpenCase tl info vargs v brs
   = do p <- fresh "d"
        alts <- mapM (openAlt tl info vargs p) [(c,b) | b@(C.Branch [C.PatCon{ C.patConInfo = c }] _) <- brs]
        def  <- case [b | b@(C.Branch [C.PatWild] _) <- brs] of
                  (b:_) -> branchBody tl b
                  []    -> failE "open match without default"
-       return (Deref (scanValue v) p (CaseOpen p alts def))
+       return (Deref v p (CaseOpen p alts def))
 
 -- one binder for each field of the scrutinee `d`: its path, which names the field
 -- (`Traversal.openSteps`)
@@ -1403,12 +1414,14 @@ destructure [(x,_,s)] (Left v) = bindField x s (id,v)
 destructure fields (Left (Tuple vs)) = destructure fields (Right vs)
 destructure fields (Right vs)
   = concat <$> sequence [bindField x s (id,v) | ((x,_,s),v) <- zip fields vs]
-destructure fields (Left p)
+destructure fields (Left v)
+  | Just p <- onePart v
   = concat <$> sequence [do y <- case p of
-                                   Var z -> return (child z (SField i f))
+                                   PartVar z -> return (child z (SField i f))
                                    _     -> fresh "field"
-                            bindField x s (Proj (singleVal p) i y,valAt s y)
+                            bindField x s (Proj p i y,valAt s y)
                         | (i,(x,f,s)) <- zip [0..] fields]
+  | otherwise = failE "cannot project a mixed constructor payload"
 
 -- A field `s` that is a function differing from its Koka type only in its representation
 -- (`funPair`) is bound at `s`: a call of it is a call at its own type (`elabCall`), whose result

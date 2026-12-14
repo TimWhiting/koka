@@ -913,18 +913,11 @@ whole :: Val -> VVal
 whole (SV s) = scanVal s
 whole (RV r) = rawVal r
 
-scanValue :: VVal -> SVal
-scanValue (VVal s RUnit) = s
-scanValue v = error ("expected a scan value: " ++ show v)
-
-rawValue :: VVal -> RVal
-rawValue (VVal SUnit r) = r
-rawValue v = error ("expected a raw value: " ++ show v)
-
-singleVal :: VVal -> Val
-singleVal (VVal s RUnit) = SV s
-singleVal (VVal SUnit r) = RV r
-singleVal v = error ("expected a single sort: " ++ show v)
+-- Inverse of whole for values of one sort. A bare unit defaults to scan.
+onePart :: VVal -> Maybe Val
+onePart (VVal s RUnit) = Just (SV s)
+onePart (VVal SUnit r) = Just (RV r)
+onePart _ = Nothing
 
 varPathOf :: VVal -> Maybe Path
 varPathOf (VVal (SVar x) RUnit) = Just x

@@ -6,6 +6,7 @@
 -- found in the LICENSE file at the root of this distribution.
 -----------------------------------------------------------------------------
 
+{-# LANGUAGE RankNTypes #-}
 {-# OPTIONS_GHC -Werror=incomplete-patterns #-}
 {- Perceus: insert dup and drop instructions.
 
@@ -77,7 +78,7 @@ import Data.Functor.Identity( runIdentity )
 import Lidar.Name
 import Lidar.Syntax
 import Lidar.Build( K, compose )
-import Lidar.Traversal( Visit(..), Destructuring(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpTargets, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within, visitV, descendS, descendR, destructVWith )
+import Lidar.Traversal( Visit(..), Destructuring(..), child, descendA, descendE, descendV, destructAOf, destructVOf, dsAlts, dsBuild, dsScrut, fieldsAt, fvA, fvE, fvV, jumpTargets, lamsV, sameBlock, scrutVar, stepsFrom, takesContents, usedIn, within, visitS, visitV, descendS, descendR, destructVWith )
 import Lidar.Passes.Common( keepsPtr, letGlobs, paramModes, prefixes, trivialTy, trivialV, trivialVarIn, NameSupply, descendTyped, dropValue, freshFor, perDef, freshPathFrom, mapLams, nameChildren, projectAll, renamePath, withSubexprs, scopeOf )
 import Lidar.Env( Env(..), envOf, boxContents, reuseSize, M, evalM, evalStateT, modify, get, lift, liftE, put, state, StateT, runStateT )
 import Lidar.Query( Gamma, bindAll, bindParams, globType, inferV, altTypes, altTypesV, lamGamma, lockGamma, uniqueGamma )
@@ -461,7 +462,7 @@ percExpr :: PEnv -> Live -> VExpr -> P (VarSet,VExpr)
 percExpr pe live expr
   = case expr of
       Unreachable _ _ -> return (S.empty,expr)
-      Ret v -> operation pe live [(Owned,v)] (\[v'] -> Ret v')
+      Ret v -> operation pe live $ \_ val -> Ret <$> val Owned v
       -- the duplications at the start of `e1` come before the `let`, so that it binds a value
       -- where it can (such as a unique one)
       Let x t e1 e2
@@ -478,7 +479,7 @@ percExpr pe live expr
               (u,e') <- percE pe' live e
               return (foldr removeWithin u (bindPaths x), LetGlob x g ts e')
       Call f tys vs
-        -> do (u,k,vs',ending) <- consume pe live (zip (paramModes (peEnv pe) f (length vs)) vs)
+        -> do (u,k,vs',ending) <- consume pe live $ \_ val -> traverse (uncurry val) (zip (paramModes (peEnv pe) f (length vs)) vs)
               let call = Call f tys vs'
               if null ending then return (u,k call)
                 else do t <- resultOfCall pe f tys
@@ -486,12 +487,13 @@ percExpr pe live expr
                         (,) u . k . Let r t call <$> enter pe live ending (Done (Ret (bindVal r t)))
       Jump j ts vs
         -> do (ms,cs) <- maybe (fail ("unknown join point " ++ show j)) return (M.lookup j (peJoins pe))
-              operation pe live (zip ms vs ++ [(captureMode pe c,scanVar c) | c <- cs]) (Jump j ts . take (length vs))
-      App f vs -> operation pe live ((Owned,scanVar f) : [(Owned,v) | v <- vs]) (App f . drop 1)
-      Append c d -> operation pe live [(Unique,scanVal c),(Unique,scanVal d)] (\[c',d'] -> Append (scanValue c') (scanValue d'))
-      Plug c v -> operation pe live [(Unique,scanVal c),(Owned,scanVal v)] (\[c',v'] -> Plug (scanValue c') (scanValue v'))
-      CtxCopy c -> operation pe live [(Owned,scanVal c)] (\[c'] -> CtxCopy (scanValue c'))
-      Memoize c d i v -> operation pe live [(Owned,scanVal c),(Owned,v)] (\[c',v'] -> Memoize (scanValue c') d i v')
+              operation pe live $ \scan val ->
+                Jump j ts <$> traverse (uncurry val) (zip ms vs) <* traverse (\c -> scan (captureMode pe c) (SVar c)) cs
+      App f vs -> operation pe live $ \scan val -> scan Owned (SVar f) *> (App f <$> traverse (val Owned) vs)
+      Append c d -> operation pe live $ \scan _ -> Append <$> scan Unique c <*> scan Unique d
+      Plug c v -> operation pe live $ \scan _ -> Plug <$> scan Unique c <*> scan Owned v
+      CtxCopy c -> operation pe live $ \scan _ -> CtxCopy <$> scan Owned c
+      Memoize c d i v -> operation pe live $ \scan val -> Memoize <$> scan Owned c <*> pure d <*> pure i <*> val Owned v
       -- a body that holds references to its captures, which every jump passes. A join point
       -- that no jump reaches (`Simplify` can leave one, or this pass, by removing another) is
       -- removed: its captures are dropped before it, by aliases in scope in its body.
@@ -621,11 +623,15 @@ dupsOf pe xs = concat <$> mapM one xs
 -- values
 
 -- A node that consumes its owned operands, after which `live` is used.
-operation :: PEnv -> Live -> [(Mode,VVal)] -> ([VVal] -> VExpr) -> P (VarSet,VExpr)
-operation pe live mvs build
-  = do (u,k,vs,ending') <- consume pe live mvs
+-- Traverse operands twice, first to count uses and then to rewrite them in
+-- the same order, preserving the sort each operation needs.
+type Operands a = forall f. Applicative f => (Mode -> SVal -> f SVal) -> (Mode -> VVal -> f VVal) -> f a
+
+operation :: PEnv -> Live -> Operands VExpr -> P (VarSet,VExpr)
+operation pe live operands
+  = do (u,k,e,ending') <- consume pe live operands
        unless (null ending') (fail ("borrowed operands that are not used later: " ++ show ending'))
-       return (u,k (build vs))
+       return (u,k e)
 
 -- The owned operands of a node, after which `live` is used, and its borrowed operands, which
 -- are used while it runs. Each variable that holds a reference before the node and is not used
@@ -633,15 +639,17 @@ operation pe live mvs build
 -- are duplicated. The live descendants of a variable that moves (those used during or after the
 -- node) are duplicated before. Returns the uses, the duplications, the operands, and the
 -- variables that hold references while the node runs but not after it.
-consume :: PEnv -> Live -> [(Mode,VVal)] -> P (VarSet,K,[VVal],[Path])
-consume pe live mvs
-  = do let owned = concat [occurrences v | (m,v) <- mvs, owning m]
+consume :: PEnv -> Live -> Operands a -> P (VarSet,K,a,[Path])
+consume pe live operands
+  = do let collect m v = Const [(m,v)]
+           mvs = getConst (operands (\m -> collect m . scanVal) collect)
+           owned = concat [occurrences v | (m,v) <- mvs, owning m]
            borrowed = usesOf pe (concat [occurrences v | (Borrowed,v) <- mvs])
            uses = S.union (usesOf pe owned) borrowed `S.difference` live
            during = S.union live borrowed
            moving = movers pe (S.union live uses) during owned
        ys <- dupsOf pe (concat [topBelow (aliased pe x) during | x <- M.keys moving])
-       (k,vs) <- useVals pe moving mvs
+       (vs,(k,_)) <- runStateT (operands (useScan pe moving) (useVal pe moving)) (id,0)
        return (uses, compose (map (Dup 1) ys) . k, vs, [x | x <- S.toList borrowed, S.notMember x live, held pe during x])
 
 -- The owned occurrence (by its index) that moves the reference of each variable that holds one
@@ -656,12 +664,6 @@ movers pe before during owned
     later new@(x,_) old@(y,_) = if depth y < depth x then old else new
     depth (Path _ ss) = length ss
 
-useVals :: PEnv -> M.Map Path Int -> [(Mode,VVal)] -> P (K,[VVal])
-useVals pe moving mvs
-  = do (k,_,vs) <- foldM (\(k,i,acc) (m,v) -> do (k',i',v') <- useVal pe moving m i v
-                                                 return (k . k', i', acc ++ [v'])) (id,0,[]) mvs
-       return (k,vs)
-
 -- Variable occurrences in owned positions; closures capture their free variables.
 occurrences :: VVal -> [Path]
 occurrences val = case val of
@@ -673,18 +675,26 @@ occurrencesA val = case val of
   Lam{} -> S.toList (fvA val)
   _ -> getConst (descendA (Const . (:[])) (Const . occurrencesA) (Inspect occurrences) val)
 
-useVal :: PEnv -> M.Map Path Int -> Mode -> Int -> VVal -> P (K,Int,VVal)
-useVal _ _ Borrowed i v = return (id,i,v)
+type Use a = StateT (K,Int) (M () NameSupply) a
+
+useVal :: PEnv -> M.Map Path Int -> Mode -> VVal -> Use VVal
+useVal _ _ Borrowed v = pure v
+useVal pe moving Unique (VVal s RUnit) = scanVal <$> useScan pe moving Unique s
+useVal pe moving _ v = visitV (stepV pe moving) v
+
 -- Even the occurrence that moves a context may follow a dup. Give each unique
 -- use its own path. UniqueJoins removes the copy if the variable stayed unique.
-useVal pe moving Unique i v
-  = do (k,j,w) <- useVal pe moving Owned i v
+useScan :: PEnv -> M.Map Path Int -> Mode -> SVal -> Use SVal
+useScan _ _ Borrowed s = pure s
+useScan pe moving m s
+  = do w <- visitS (stepV pe moving) s
        case w of
-         VVal s@(SVar x) RUnit | Just (S t@SContext{}) <- M.lookup x (peGamma pe)
-           -> do c <- fresh "ctx"
-                 return (k . Let (scanBind c) (scanV t) (CtxCopy s),j,scanVar c)
-         _ -> return (k,j,w)
-useVal pe moving Owned i val = useChildren pe moving i (visitV (stepV pe moving) val)
+         SVar x | m == Unique, Just (S t@SContext{}) <- M.lookup x (peGamma pe)
+           -> do c <- lift (fresh "ctx")
+                 (k,i) <- get
+                 put (k . Let (scanBind c) (scanV t) (CtxCopy w),i)
+                 return (SVar c)
+         _ -> return w
 
 -- A closure captures its free variables, and its body holds references to them and to its
 -- parameters (no capture is below another one, see `prepare`). Only the captures are in scope

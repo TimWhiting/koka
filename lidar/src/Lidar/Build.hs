@@ -22,10 +22,10 @@ compose = foldr (.) id
 
 -- Introduce and eliminate the result type Types.withToken. The token is
 -- the last scan field, or the entire scan part for a raw-only result.
-retToken :: VType -> VVal -> VVal -> VExpr
+retToken :: VType -> VVal -> SVal -> VExpr
 retToken t (VVal s r) k = Ret (VVal token r)
-  where token | rawOnly t = scanValue k
-              | otherwise = STuple [s,scanValue k]
+  where token | rawOnly t = k
+              | otherwise = STuple [s,k]
 
 -- Bind the result of `e : t ⊗ World` as y : t (`bindAt t y`) and k : World, with r for its
 -- scan part where that is a product.

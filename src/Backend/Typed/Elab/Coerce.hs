@@ -56,7 +56,7 @@ coerce from to v
   = mapNull f t v
   | addsNull from to = castV from to v
   | not (isPtr from) && alphaEq to (boxrep from) = boxV from v
-  | not (isPtr to) && alphaEq from (boxrep to) = unboxV to v
+  | not (isPtr to) && alphaEq from (boxrep to), VVal s RUnit <- v = unboxV to s
   | otherwise
   = case (from,to) of
       (VType (SPtr a) (RProd []), VType (SPtr b) (RProd [])) | VVal w RUnit <- v, Just (tvs,itvs,ps,r,qs,s) <- funPair a b -> wrapFun tvs itvs ps r qs s w
@@ -70,25 +70,33 @@ boxV t v
   | isMultiSum t = do (r,w) <- freshAt "b" (scanV (SPtr (boxA t)))
                       body <- leafAV (scanV (SPtr (boxA t))) t v (\i a -> return (Ret (VPtr (boxA t) (injA (shapeLeaves t) i a))))
                       return (Let r (scanV (SPtr (boxA t))) body, w)
-  | VType (SProd []) (RRaw r) <- t  = return (id, VPtr (AScalar r) (Scalar (rawValue v)))
-  | Just s <- scalarField t = do (k1,w) <- fieldOf t v
-                                 (k2,b) <- boxV s w
-                                 return (k1 . k2, b)
-  | otherwise    = return (id, VPtr (boxA t) (boxLeaf t v))
+  | VType (SProd []) (RRaw r) <- t
+  = case v of
+      VVal SUnit w -> return (id, VPtr (AScalar r) (Scalar w))
+      _ -> failE "expected a raw scalar for boxing"
+  | Just s <- scalarField t
+  = do p <- maybe (failE "expected a single-sort scalar product") return (onePart v)
+       (k1,w) <- fieldOf t p
+       (k2,b) <- boxV s w
+       return (k1 . k2, b)
+  | otherwise = return (id, VPtr (boxA t) (boxLeaf t v))
 
 -- the only field `w` of `v : t` (`scalarField`)
-fieldOf :: VType -> VVal -> E (K,VVal)
+fieldOf :: VType -> Val -> E (K,VVal)
 fieldOf t v
   | Just fs <- viewProd t
   = do x <- fresh "f"
        let i = leafField fs
-       (k,w) <- fieldOf (snd (fs !! i)) (valAt (snd (fs !! i)) x)
-       return (Proj (singleVal v) i x . k, w)
-  | VType (SExists tvs b) (RProd []) <- t
+           field = case v of
+                     SV _ -> SV (SVar x)
+                     RV _ -> RV (RVar x)
+       (k,w) <- fieldOf (snd (fs !! i)) field
+       return (Proj v i x . k, w)
+  | VType (SExists tvs b) (RProd []) <- t, SV s <- v
   = do x <- fresh "f"
-       (k,w) <- fieldOf (scanV b) (scanVar x)
-       return (Unpack (scanValue v) tvs x . k, w)
-  | otherwise = return (id,v)
+       (k,w) <- fieldOf (scanV b) (SV (SVar x))
+       return (Unpack s tvs x . k, w)
+  | otherwise = return (id,whole v)
 
 -- the boxed leaf of `v : t` and its position in `shapeLeaves(t)`, given to the continuation in
 -- every alternative
@@ -125,11 +133,11 @@ caseValue res t (VVal s r) order branch
                            b <- body i y
                            return (i,y,b)
 
-unboxV :: VType -> VVal -> E (K,VVal)
+unboxV :: VType -> SVal -> E (K,VVal)
 unboxV t v
   = do a <- fresh "u"
        (k,w) <- unboxAV t a
-       return (Deref (scanValue v) a . k, w)
+       return (Deref v a . k, w)
 
 unboxAV :: VType -> Path -> E (K,VVal)
 unboxAV t a
@@ -244,10 +252,12 @@ testNull t (VVal s r) n
 castV :: VType -> VType -> VVal -> E (K,VVal)
 castV from to v
   | VType (SPtr _) (RProd []) <- from, VType (SPtr b) (RProd []) <- to
-  = do y <- case v of
-              Var z -> return (child z SCast)
-              _ -> fresh "c"
-       return (LetCast (scanValue v) b y, scanVar y)
+  = case v of
+      VVal s RUnit -> do y <- case s of
+                                SVar z -> return (child z SCast)
+                                _ -> fresh "c"
+                         return (LetCast s b y, scanVar y)
+      _ -> failE ("expected a pointer for a cast to " ++ ppr to)
   | otherwise
   = do (x,xv) <- freshAt "c" to
        e <- castE from to (Ret v)
@@ -319,7 +329,7 @@ coerceYielded = coerceResult True
 coerceResult :: Bool -> VType -> VType -> VExpr -> E VExpr
 coerceResult always from to e
   | Just (from0,to0) <- testedAt from to
-  = if always && yields from0 then yielded from0 e (return . yieldedWith to . scanVar) else tested from0 to0 to e
+  = if always && yields from0 then yielded from0 e (return . yieldedWith to . SVar) else tested from0 to0 to e
   | alphaEq from to = return e
   | Just to0 <- unToken to, Nothing <- unToken from
   = do (kt,k) <- takeToken
@@ -373,7 +383,7 @@ testOn u e test value
   = do r <- fresh "r"
        r0 <- fresh "r"
        k <- fresh "k"
-       bindToken u r r0 k e <$> yieldingCase (scanVar k) (testYielding test) (value (valAt u r0))
+       bindToken u r r0 k e <$> yieldingCase (SVar k) (testYielding test) (value (valAt u r0))
 
 -- `e : u ⊗ World`, which always yields, continued by the yielding branch `m` of a test for a
 -- yield (`exceptional`, as in `yieldingCase`), given its token; its value, the dummy, is unused
@@ -395,7 +405,7 @@ yields t
 -- The dummy of a yield with the token `k` at the type `W`, the result of a token-threaded
 -- function: `ret (null, k) : V? ⊗ World`. Where `W` is `V ⊗ World`, the function cannot yield
 -- by its type, so a yield there is `unreachable`.
-yieldedWith :: VType -> VVal -> VExpr
+yieldedWith :: VType -> SVal -> VExpr
 yieldedWith w k
   | Just u <- unToken w, yields u = retToken u (nullValue (unNull u)) k
   | otherwise = Unreachable Nothing w
@@ -403,7 +413,7 @@ yieldedWith w k
 -- Koka's test for a yield on the token `k`: the external `yielding`, whose result selects the
 -- yielding branch `m3` (`exceptional`, as fip functions are only fip if no effect yields) or the
 -- other branch `m2`, each given the new token
-yieldingCase :: VVal -> (Path -> E VExpr) -> (Path -> E VExpr) -> E VExpr
+yieldingCase :: SVal -> (Path -> E VExpr) -> (Path -> E VExpr) -> E VExpr
 yieldingCase k m3 m2
   = do sig <- env >>= maybe (failE "no signature for yielding") return . M.lookup nameYielding . envSigs
        recordSig nameYielding sig
@@ -414,7 +424,7 @@ yieldingCase k m3 m2
        e3 <- m3 k'
        e2 <- m2 k'
        let alt i c e = (i, child b (SInjV i (Con (toLidar c))), e)
-       return (bindToken tbool p b k' (Call (toLidar nameYielding) [] [k])
+       return (bindToken tbool p b k' (Call (toLidar nameYielding) [] [scanVal k])
                  (CaseV (RV (RVar b)) [alt 0 nameFalse e2, alt 1 nameTrue (Exceptional e3)]))
 
 -- `e : U?` or `U? ⊗ World`, which Koka does not test, at `to`: its U is extracted by a test for
@@ -439,7 +449,7 @@ checkedNull from to e
                  Just u -> do r0 <- fresh "r"
                               k <- fresh "k"
                               (test,y) <- testNull (unNull u) (valAt u r0) (Unreachable Nothing from')
-                              return (bindToken u r r0 k e (test (retToken (unNull u) y (scanVar k))))
+                              return (bindToken u r r0 k e (test (retToken (unNull u) y (SVar k))))
                  Nothing -> do (test,y) <- testNull from' (valAt from r) (Unreachable Nothing from')
                                return (Let (bindAt from r) from e (test (Ret y)))
        coerceExpr from' to body
@@ -459,9 +469,9 @@ tested from0 to0 to e
        k <- fresh "k"
        (k1,w) <- extract from0 (valAt from0 r0) to
        (k2,v) <- coerce (unNull from0) to0 w
-       let value t = return (k1 . k2 $ retToken to0 v (scanVar t))
+       let value t = return (k1 . k2 $ retToken to0 v (SVar t))
        test <- if yields from0
-                 then yieldingCase (scanVar k) (return . yieldedWith to . scanVar) value
+                 then yieldingCase (SVar k) (return . yieldedWith to . SVar) value
                  else value k
        return (bindToken from0 r r0 k e test)
 

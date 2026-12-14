@@ -229,13 +229,13 @@ shadow xs sub = foldr M.delete sub xs
 freshE :: VExpr -> VExpr
 freshE expr
   = case expr of
-      Let x _ (Ret k@(VContext _ _)) e
+      Let x _ (Ret (VVal k@Context{} RUnit)) e
         | Just e' <- appendFresh (bindScan x) k e -> freshE e'
       _ -> mapAll (const freshE) expr
 
 -- Inline the fresh context `x = k` into an append that follows immediately and is its only
 -- use, as `let c = ctx-copy c₀ in let d = ctx-copy x in c ++ d`: the copy of `x` goes away.
-appendFresh :: Path -> VVal -> VExpr -> Maybe VExpr
+appendFresh :: Path -> SVal -> VExpr -> Maybe VExpr
 appendFresh x k expr
   = case expr of
       Let d _ (CtxCopy (SVar z)) e | z == x, S.notMember x (fvE e) -> appended (bindScan d) e
@@ -245,7 +245,7 @@ appendFresh x k expr
     appended d e = case e of
                      Let y t e1 e2 | Just e1' <- append d e1, S.notMember d (fvE e2) -> Just (Let y t e1' e2)
                      _ -> append d e
-    append d (Append c (SVar z)) | z == d, S.notMember d (fvV (scanVal c)) = Just (Append c (scanValue k))
+    append d (Append c (SVar z)) | z == d, S.notMember d (fvV (scanVal c)) = Just (Append c k)
     append _ _ = Nothing
 
 -- bindings whose results are all `some`, without their null test (`nonNull`)

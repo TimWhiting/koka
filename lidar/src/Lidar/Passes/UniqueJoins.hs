@@ -201,9 +201,9 @@ rewrite u expr
           -- the argument of an owned parameter that becomes unique is copied unless it is unique
           arg :: [TVar] -> [AType] -> (Bind,Mode,VType) -> VVal -> State NameSupply (K,VVal)
           arg tvs tys (x,m,t) v
-            | m == Owned, S.member (bindScan x) u, not (uniq u v)
+            | m == Owned, S.member (bindScan x) u, not (uniq u v), VVal s RUnit <- v
             = do c <- state (freshPathFrom "copy")
-                 return (Let (scanBind c) (inst tvs tys t) (CtxCopy (scanValue v)), scanVar c)
+                 return (Let (scanBind c) (inst tvs tys t) (CtxCopy s), scanVar c)
             | otherwise = return (id,v)
       CtxCopy v | uniq u (scanVal v) -> pure (Ret (scanVal v))
       -- Rewrite with the facts about x before substituting v: a dup of x may

@@ -276,7 +276,7 @@ genOperation :: Ctx -> VExpr -> G Doc
 genOperation cx expr
   = case expr of
       _ | Just (c,v) <- copyPlug expr -> genV cx v >>= plug "kk_cctx_apply" cx c
-      Append c d -> genAppend cx (scanVal c) (scanVal d)
+      Append c d -> genAppend cx c d
       Plug c v -> genV cx (scanVal v) >>= plug "kk_cctx_apply_linear" cx (scanVal c)
       CtxCopy c -> do ct <- tyOf cx (scanVal c) >>= ctype
                       ce <- genV cx (scanVal c)
@@ -294,9 +294,11 @@ copyPlug expr
 
 -- Appending a nonempty context plugs its `res` into the hole and keeps its hole
 -- (`kk_cctx_extend_linear`); `kk_cctx_compose_linear` handles a possibly empty second context.
-genAppend :: Ctx -> VVal -> VVal -> G Doc
-genAppend cx c d
-  = do ct <- liftC (inferE (cxEnv cx) (cxGamma cx) noJoins (Append (scanValue c) (scanValue d))) >>= ctype
+genAppend :: Ctx -> SVal -> SVal -> G Doc
+genAppend cx s t
+  = do let c = scanVal s
+           d = scanVal t
+       ct <- liftC (inferE (cxEnv cx) (cxGamma cx) noJoins (Append s t)) >>= ctype
        td <- tyOf cx d
        de <- genV cx d
        case td of

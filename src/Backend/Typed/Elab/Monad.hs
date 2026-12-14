@@ -134,19 +134,19 @@ setToken k = modify (\st -> st{ stToken = k })
 
 -- The current token, which the caller consumes. Code without a token takes one only inside a
 -- `[total]` region (`region`).
-takeToken :: E (K,VVal)
+takeToken :: E (K,SVal)
 takeToken
   = do mk <- currentToken
        case mk of
          Just k -> do setToken Nothing
-                      return (id, scanVar k)
+                      return (id, SVar k)
          Nothing -> failE "a token is needed in code without one"
 
 -- the token argument of a call, if the callee takes one (`takeToken`)
 takeTokenIf :: Bool -> E (K,[VVal])
 takeTokenIf False = return (id,[])
 takeTokenIf True = do (k,v) <- takeToken
-                      return (k,[v])
+                      return (k,[scanVal v])
 
 -- an elaboration with the current token `k`, after which the token is what it was before;
 -- without one, the current token stays in scope (`stOuter`)

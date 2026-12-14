@@ -175,8 +175,9 @@ callAt (Known h tys cast) vs res
         , and (zipWith (\(_,p) (_,q) -> alphaEq p q) ps' qs')
         -> let call = Call h tys (if tokU then vs else take (length ps') vs)
            in case drop (length ps') vs of
-                [k] | not tokU -> do w0 <- unToken w
-                                     Let (bindAt r res) r call <$> castTo r w0 (bindVal (bindAt r res) r) (\v -> Just (retToken w0 v k))
+                [VVal k RUnit] | not tokU -> do
+                  w0 <- unToken w
+                  Let (bindAt r res) r call <$> castTo r w0 (bindVal (bindAt r res) r) (\v -> Just (retToken w0 v k))
                 _ | alphaEq r w -> Just call
                   | otherwise -> Let (bindAt r res) r call <$> castTo r w (bindVal (bindAt r res) r) (Just . Ret)
       Just _ -> Nothing

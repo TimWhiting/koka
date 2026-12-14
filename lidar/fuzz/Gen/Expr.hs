@@ -311,12 +311,12 @@ genCtxOp ctx n t
     types = geTypes (cEnv ctx)
     plug = takeUnique ctx isCtx >>= \mx -> case mx of
              Just (x, VType (SContext _ a b) (RProd [])) -> do mv <- genVal ctx (argFuel n) (scanV (SPtr b))
-                                                               traverse (bindResult ctx n t False (scanV (SPtr a)) . Plug (SVar x) . scanValue) mv
+                                                               traverse (bindResult ctx n t False (scanV (SPtr a)) . Plug (SVar x)) (scanResult mv)
              _ -> return Nothing
     append = takeUnique ctx isCtx >>= \mx -> case mx of
                Just (x, VType (SContext _ a b) (RProd [])) -> do c <- g (elements (b : holeTypes types 3 b))
                                                                  md <- genValAt Unique ctx (argFuel n) (scanV (SContext MaybeEmpty b c))
-                                                                 traverse (bindResult ctx n t True (scanV (SContext MaybeEmpty a c)) . Append (SVar x) . scanValue) md
+                                                                 traverse (bindResult ctx n t True (scanV (SContext MaybeEmpty a c)) . Append (SVar x)) (scanResult md)
                _ -> return Nothing
     copy = case [(x,scanV u) | Bound x (S u@SContext{}) _ <- cVars ctx] of
              [] -> return Nothing
@@ -356,7 +356,7 @@ genDestructVal ctx n t
        mv <- genVal ctx 2 u
        untyped <- g (frequency [(3, return False), (1, return True)])
        case mv of
-         Just v | untyped || typed v -> destructV ctx n t Nothing v u
+         Just v | untyped || typed v, Just w <- onePart v -> destructV ctx n t Nothing w u
          _ -> return Nothing
 
 -- Whether the type of a value follows from it (`Annotate.synthV`): the printer omits the
@@ -391,13 +391,14 @@ destruct :: Ctx -> Int -> VType -> Bound -> G (Maybe VExpr)
 destruct ctx n t (Bound z ty ls)
   = case ty of
       A a -> destructA ctx n t z ls a
-      _ -> maybe (return Nothing) (\u -> destructV ctx n t (Just z) (valAt u z) u) (varType ty)
+      S s -> destructV ctx n t (Just z) (SV (SVar z)) (scanV s)
+      R r -> destructV ctx n t (Just z) (RV (RVar z)) (rawV r)
 
 -- binders: with the step of their form if the scrutinee is a variable
 binder :: Maybe Path -> Step -> G Path
 binder z s = maybe freshRoot (const (freshStep s)) z
 
-destructV :: Ctx -> Int -> VType -> Maybe Path -> VVal -> VType -> G (Maybe VExpr)
+destructV :: Ctx -> Int -> VType -> Maybe Path -> Val -> VType -> G (Maybe VExpr)
 destructV ctx n t z v u
   = case u of
       _ | Nothing <- sorted u -> return Nothing
@@ -405,38 +406,40 @@ destructV ctx n t z v u
         -> do i <- g (choose (0, length fs - 1))
               let (f,ti) = fs !! i
               x <- binder z (SField i f)
-              Just . Proj (singleVal v) i x <$> genE (bindV x ti ctx) n t
+              Just . Proj v i x <$> genE (bindV x ti ctx) n t
       _ | Just ts <- viewSum u, all (isJust . sorted . snd) ts
         -> do alts <- forM (zip [0..] ts) $ \(i,(c,ti)) ->
                         do x <- binder z (SInjV i c)
                            e <- genE (bindV x ti ctx) (share (length ts)) t
                            return (i,x,e)
-              Just . CaseV (singleVal v) <$> g (shuffle alts)
-      VType (SPtr a) (RProd []) -> do rare <- g (frequency [(1, return True), (5, return False)])
-                                      tryOptions [ (if usable a then 4 else 0, deref a)
-                                                 , (if a == AAny || rare then 1 else 0, cast) ]
-      VType (SProd []) (RRaw r) -> do k <- g (choose (0,3))
-                                      ls <- g (sortOn show . dedup <$> replicateM k (genLit r))
-                                      alts <- forM [l | Just l <- ls] $ \l -> (,) l <$> genE ctx (share (k+1)) t
-                                      Just . CaseLit (rawValue v) alts <$> genE ctx (share (k+1)) t
-      _ | Just (bs,b) <- viewExists u
+              Just . CaseV v <$> g (shuffle alts)
+      VType (SPtr a) (RProd []) | SV s <- v
+        -> do rare <- g (frequency [(1, return True), (5, return False)])
+              tryOptions [ (if usable a then 4 else 0, deref s a)
+                         , (if a == AAny || rare then 1 else 0, cast s) ]
+      VType (SProd []) (RRaw r) | RV w <- v
+        -> do k <- g (choose (0,3))
+              ls <- g (sortOn show . dedup <$> replicateM k (genLit r))
+              alts <- forM [l | Just l <- ls] $ \l -> (,) l <$> genE ctx (share (k+1)) t
+              Just . CaseLit w alts <$> genE ctx (share (k+1)) t
+      _ | SV s <- v, Just (bs,b) <- viewExists u
         -> do tvs <- mapM (const freshTVar) bs
               x <- freshRoot
               let b' = inst bs (map AVar tvs) b
-              Just . Unpack (scanValue v) tvs x <$> genE (bindV x b' ctx){ cTVars = tvs ++ cTVars ctx } n t
-      _ | Just b <- viewOrNull u
+              Just . Unpack s tvs x <$> genE (bindV x b' ctx){ cTVars = tvs ++ cTVars ctx } n t
+      _ | SV s <- v, Just b <- viewOrNull u
         -> do x <- freshRoot
               e1 <- genE ctx (share 2) t
               e2 <- genE (bindV x b ctx) (share 2) t
-              return (Just (IsNull (scanValue v) e1 (x,e2)))
+              return (Just (IsNull s e1 (x,e2)))
       _ -> return Nothing
   where
-    deref a = do x <- freshRoot
-                 Just . Deref (scanValue v) x <$> genE (bind x (A a) ctx) n t
+    deref s a = do x <- freshRoot
+                   Just . Deref s x <$> genE (bind x (A a) ctx) n t
     -- unchecked: any pointer type
-    cast = do b <- g (genAType (scope ctx) 1)
-              x <- freshRoot
-              Just . LetCast (scanValue v) b x <$> genE (bind x (S (SPtr b)) ctx) n t
+    cast s = do b <- g (genAType (scope ctx) 1)
+                x <- freshRoot
+                Just . LetCast s b x <$> genE (bind x (S (SPtr b)) ctx) n t
     -- a boxed operand that a destructuring or an application can use
     usable a = case a of
                  ABox _ -> True
@@ -524,6 +527,10 @@ scanResult :: Maybe VVal -> Maybe SVal
 scanResult (Just (VVal v RUnit)) = Just v
 scanResult _ = Nothing
 
+rawResult :: Maybe VVal -> Maybe RVal
+rawResult (Just (VVal SUnit v)) = Just v
+rawResult _ = Nothing
+
 -- A value at a mode: owned (or borrowed, as variables and generated values of other types are
 -- structural), or unique. A unique value is made of unique variables (`useUnique`), variables
 -- of trivial types, and structural values (`CheckLinear.uniqueV`).
@@ -561,11 +568,8 @@ genValAt m ctx n t
     -- A unit tree has a scan type at the top level. Inside a raw
     -- product or sum, construct its raw units instead of a scan variable.
     genRaw r
-      | rawOnly (rawV r) = raw <$> genValAt m ctx (n-1) (rawV r)
+      | rawOnly (rawV r) = rawResult <$> genValAt m ctx (n-1) (rawV r)
       | otherwise = return (Just (rawDummy r))
-      where
-        raw (Just (VVal SUnit v)) = Just v
-        raw _ = Nothing
     sums inj gen ts = [(1, tryOptions [(1, fmap (inj i) <$> gen ti) | (i,(_,ti)) <- zip [0..] ts]) | deeper]
     -- a function as its signature, an alpha-equivalent type (as `Annotate` gives it)
     annot a v = case v of
@@ -627,7 +631,7 @@ genAVal ctx n a
   = case a of
       AUnit -> return (Just UnitA)
       ABox u -> fmap Box <$> genVal ctx n u
-      AScalar r -> fmap (Scalar . rawValue) <$> genVal ctx n (rawV (RRaw r))
+      AScalar r -> (fmap Scalar . rawResult) <$> genVal ctx n (rawV (RRaw r))
       ASum ts -> tryOptions [(1, fmap (InjA i a) <$> genAVal ctx (n-1) ti) | (i,ti) <- ts]
       ACon _ _ | Right b <- dataBody (lidarEnv (cEnv ctx)) a -> fmap (Fold a) <$> genAVal ctx n b
       ACon tn tys | cs@(_:_) <- openCons (cEnv ctx) tn

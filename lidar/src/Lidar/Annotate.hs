@@ -29,7 +29,7 @@ import Data.Functor.Const( Const(..) )
 import Data.Monoid( Any(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Types( vtInt, pairType, inst, forallA, orNull, withToken, atAny, traverseReuseContents )
+import Lidar.Types( vtInt, scanPart, pairType, inst, forallA, orNull, withToken, atAny, traverseReuseContents )
 import Lidar.Traversal( Visit(..), Destructuring(..), descendV, destructAOf, destructVWith )
 import Lidar.Env( Env(..), envOf, funSig, dataBody, lazySides )
 import Lidar.Query( Gamma, litType, bindAll, bindParams, sortedTy, globType, altTypes, lamGamma, destructGamma, copyCreditGamma, reuseBoxGamma, allocCreditGamma, lockGamma, uniqueGamma )
@@ -89,7 +89,7 @@ annE :: Ctx -> VExpr -> VType -> An VExpr
 annE c expr w
   | Just ds <- destructAOf expr
   = dsBuild ds (dsScrut ds) <$> annAlts c expr (M.lookup (dsScrut ds) gamma) (dsAlts ds) w
-  | Just result <- destructVWith (annotate whole singleVal) (annotate scanVal scanValue) expr
+  | Just result <- destructVWith (annotate (synthVal c)) (annotate (synthS c)) expr
   = result
   | otherwise
   = case expr of
@@ -114,7 +114,7 @@ annE c expr w
                         Just (tvs,ps) | length tvs == length ts && length ps == length vs
                           -> Jump j ts <$> zipWithM (checkV c) vs (map (inst tvs ts) ps)
                         _ -> unknown ("jump to an unknown join point " ++ show j) () >> (Jump j ts <$> mapM (synthOrKeep c) vs)
-      CaseLit v alts def -> CaseLit . rawValue <$> synthOrKeep c (rawVal v) <*> mapM (\(l,e) -> (,) l <$> annE c e w) alts <*> annE c def w
+      CaseLit v alts def -> CaseLit <$> keep (rawVal v) v (synthRaw c v) <*> mapM (\(l,e) -> (,) l <$> annE c e w) alts <*> annE c def w
       Gen tvs e -> case w of
                      VType (SPtr (AForall bs a)) (RProd []) | length bs == length tvs -> Gen tvs <$> annE c e (scanV (SPtr (inst bs (map AVar tvs) a)))
                      _ -> unknown ("generalization at " ++ ppr w) expr
@@ -141,25 +141,25 @@ annE c expr w
                            ds' <- sequence [JoinDef j tvs ps <$> annE (bindParamVars ps c') e1 t'
                                            | (JoinDef j tvs _ e1,ps) <- zip ds pss]
                            JoinRec t' ds' <$> annE c' e w
-      Plug k v -> case synthV c (scanVal k) of
-                    Just (VType (SContext _ _ b) (RProd []), mk) -> Plug <$> (scanValue <$> mk) <*> (scanValue <$> checkV c (scanVal v) (scanV (SPtr b)))
-                    _ -> unknown ("plugging " ++ ppr (scanVal k) ++ " of an unknown type") () >> (Plug k . scanValue <$> synthOrKeep c (scanVal v))
-      Append k d -> case (synthV c (scanVal k), synthV c (scanVal d), w) of
-                      (Just (VType (SContext _ _ b) (RProd []), mk), _, VType (SContext f _ t) (RProd [])) -> Append <$> (scanValue <$> mk) <*> (scanValue <$> checkV c (scanVal d) (scanV (SContext f b t)))
-                      (_, Just (VType (SContext f b _) (RProd []), md), VType (SContext _ a _) (RProd [])) -> Append <$> (scanValue <$> checkV c (scanVal k) (scanV (SContext f a b))) <*> (scanValue <$> md)
+      Plug k v -> case synthS c k of
+                    Just (VType (SContext _ _ b) (RProd []), mk) -> Plug <$> mk <*> checkS c v (SPtr b)
+                    _ -> unknown ("plugging " ++ ppr (scanVal k) ++ " of an unknown type") () >> (Plug k <$> synthOrKeepS c v)
+      Append k d -> case (synthS c k, synthS c d, w) of
+                      (Just (VType (SContext _ _ b) (RProd []), mk), _, VType (SContext f _ t) (RProd [])) -> Append <$> mk <*> checkS c d (SContext f b t)
+                      (_, Just (VType (SContext f b _) (RProd []), md), VType (SContext _ a _) (RProd [])) -> Append <$> checkS c k (SContext f a b) <*> md
                       _ -> unknown ("appending contexts of unknown types at " ++ ppr w) expr
-      CtxCopy k -> CtxCopy . scanValue <$> maybe (checkV c (scanVal k) w) snd (synthV c (scanVal k))
-      Memoize k d i v -> case synthV c (scanVal k) of
+      CtxCopy k -> CtxCopy <$> maybe (checkS c k (scanPart w)) snd (synthS c k)
+      Memoize k d i v -> case synthS c k of
                            Just (tk, mk) | Just a <- target tk, Right (l,s) <- lazySides env a, Just (ABox t) <- lookup i (case d of { Whnf -> s; Delay -> l })
-                             -> Memoize . scanValue <$> mk <*> pure d <*> pure i <*> checkV c v t
+                             -> Memoize <$> mk <*> pure d <*> pure i <*> checkV c v t
                            _ -> unknown ("memoizing into " ++ ppr (scanVal k) ++ " of an unknown type") expr
       -- destructurings, handled above
       _ -> return expr
   where
     env = ctxEnv c
     gamma = ctxGamma c
-    annotate wrap part ds = case synthV c (wrap (dsScrut ds)) of
-      Just (t,mv) -> dsBuild ds . part <$> mv <*> annAlts c expr (either (const Nothing) Just (sortedTy t)) (dsAlts ds) w
+    annotate synth ds = case synth (dsScrut ds) of
+      Just (t,mv) -> dsBuild ds <$> mv <*> annAlts c expr (either (const Nothing) Just (sortedTy t)) (dsAlts ds) w
       Nothing -> dsBuild ds (dsScrut ds) <$> annAlts c expr Nothing (dsAlts ds) w
     -- a cell, or a pointer (`[memoize-ptr]`)
     target t = case t of
@@ -214,6 +214,14 @@ checkR val t
 
 -- the type of a value where nothing is expected, if it follows from the value, and the value
 -- annotated
+synthVal :: Ctx -> Val -> Maybe (VType, An Val)
+synthVal c (SV s) = fmap (fmap SV) <$> synthS c s
+synthVal c (RV r) = fmap (fmap RV) <$> synthRaw c r
+
+synthRaw :: Ctx -> RVal -> Maybe (VType, An RVal)
+synthRaw c r = do t <- synthR c r
+                  Just (t, return r)
+
 synthV :: Ctx -> VVal -> Maybe (VType, An VVal)
 synthV c (VVal s RUnit) = do (t,ms) <- synthS c s
                              Just (t, scanVal <$> ms)
@@ -314,10 +322,8 @@ synthA c val
                   Just (ABox t, Box <$> mv)
       BoxAt r v -> do (t,mv) <- synthV c v
                       Just (ABox t, BoxAt r <$> mv)
-      Scalar v -> do (t,mv) <- synthV c (rawVal v)
-                     case t of
-                       VType (SProd []) (RRaw r) -> Just (AScalar r, Scalar . rawValue <$> mv)
-                       _ -> Nothing
+      Scalar v -> do VType (SProd []) (RRaw r) <- synthR c v
+                     done (AScalar r)
       OpenCon k ts vs -> case M.lookup k (envSigs (ctxEnv c)) of
                            Just (SigCon tvs fs n) | length tvs == length ts && length fs == length vs
                              -> Just (ACon n ts, OpenCon k ts <$> zipWithM (checkV c) vs (map (inst tvs ts) fs))

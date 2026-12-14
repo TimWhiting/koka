@@ -210,17 +210,17 @@ mutual ds
     sb = bindAt sumType s
     entry = case sortOf sumType of
               Mixed -> CaseV (SV (SVar (bindScan sb))) [arm (bindScan sb) i (second i sc raw (bindRaw sb)) | (i,(sc,raw)) <- zip [0..] parts]
-              Raw -> single (bindRaw sb)
-              _ -> single (bindScan sb)
-    single x = CaseV (singleVal (valAt sumType x)) [arm x i (\y -> unpack y (sc ++ raw) (enter i)) | (i,(sc,raw)) <- zip [0..] parts]
+              Raw -> single (RV . RVar) (bindRaw sb)
+              _ -> single (SV . SVar) (bindScan sb)
+    single var x = CaseV (var x) [arm x i (\y -> unpack var y (sc ++ raw) (enter i)) | (i,(sc,raw)) <- zip [0..] parts]
     second i sc raw b y = CaseV (RV (RVar b)) [arm b k (match k) | k <- [0 .. length ds - 1]]
       where
-        match k z | k == i = unpack y sc (\vs -> unpack z raw (enter i . (vs ++)))
+        match k z | k == i = unpack (SV . SVar) y sc (\vs -> unpack (RV . RVar) z raw (enter i . (vs ++)))
                   | otherwise = Unreachable Nothing res
-    unpack _ [] k = k []
-    unpack y [(x,_)] k = k [(x,y)]
-    unpack y ts k = let fs = fieldsAt y (payload ts)
-                    in compose [Proj (singleVal (valAt (payload ts) y)) ix x | (x,ix,_) <- fs] (k [(x,z) | ((x,_),(z,_,_)) <- zip ts fs])
+    unpack _ _ [] k = k []
+    unpack _ y [(x,_)] k = k [(x,y)]
+    unpack var y ts k = let fs = fieldsAt y (payload ts)
+                        in compose [Proj (var y) ix x | (x,ix,_) <- fs] (k [(x,z) | ((x,_),(z,_,_)) <- zip ts fs])
     -- splitArg keeps each part intact. Only a packed unit has no path.
     enter i bindings = Jump (joinName p) (map AVar (joinTVars p)) (map restore args)
       where
