@@ -19,6 +19,7 @@ import Lib.PPrint
 import Common.Failure
 import Common.Range
 import Common.Syntax
+import Core.OpenResolve( isHandlerFree )
 import Common.NamePrim( nameEffectOpen, nameToAny, nameReturn, nameOptionalNone
                        --, isValidK , nameLift
                        , nameBind, nameEvvIndex, nameClauseTailNoOp, isClauseTailName
@@ -312,10 +313,12 @@ isIdentityFun f
       _ -> False
 
 -- Is `.open<effFrom,effTo>(arg)` an identity at run time? Yes if both effects have the same
--- handled effects (so the evidence vector is the same), or if `arg` is a constructor or literal.
+-- handled effects (so the evidence vector is the same), or if `arg` is a constructor or literal,
+-- or if `effFrom` is closed without handled effects and `arg` is handler-free: it never reads the evidence vector, so `openResolve` keeps such an open as a cast.
 isRuntimeIdentityOpen :: Effect -> Effect -> Expr -> Bool
 isRuntimeIdentityOpen effFrom effTo arg
   = hasNoEffectExpr arg ||
+    (null lsFrom && isEffectEmpty tlFrom && isHandlerFree arg) ||
     (matchType tlFrom tlTo && length lsFrom == length lsTo && and [matchType t1 t2 | (t1,t2) <- zip lsFrom lsTo])
   where
     (lsFrom,tlFrom) = extractHandledEffect effFrom

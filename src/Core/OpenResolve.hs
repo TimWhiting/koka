@@ -10,7 +10,7 @@
 -- Transform .open to specific open calls
 -----------------------------------------------------------------------------
 
-module Core.OpenResolve(  openResolve ) where
+module Core.OpenResolve(  openResolve, isHandlerFree ) where
 
 
 import qualified Lib.Trace
