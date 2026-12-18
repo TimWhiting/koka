@@ -253,19 +253,11 @@ directCallee expr
       Var _ _       -> Just expr
       _             -> Nothing
 
--- coerce `expr` of `fromTp` to `toTp`
-directCallee :: Expr -> Maybe Expr
-directCallee expr
-  = case expr of
-      TypeApp e _   -> directCallee e
-      TypeLam _ e   -> directCallee e
-      Var _ _       -> Just expr
-      _             -> Nothing
-
 {-# NOINLINE expBoxCall #-}
 expBoxCall :: Bool
 expBoxCall = unsafePerformIO (fmap (== Just "1") (lookupEnv "KOKA_EXP_BOXCALL"))
 
+-- coerce `expr` of `fromTp` to `toTp`
 bcoerce :: Type -> Type -> Expr -> Unique Expr
 bcoerce fromTp toTp expr
   = do mb <- bcoerceX fromTp toTp expr
