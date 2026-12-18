@@ -15,6 +15,7 @@
 
 module Type.Infer (inferTypes, coreVarInfoFromNameInfo ) where
 
+import Data.Either( isLeft )
 import Lib.Trace hiding (traceDoc)
 import Data.List(partition,sortBy,sortOn,intersperse)
 import qualified Data.List(find)
@@ -32,7 +33,7 @@ import Common.NamePrim( nameTpOptional, nameOptional, nameOptionalNone, nameCopy
                       , namePatternMatchError, nameSystemCore
                       , nameTpHandled, nameTpHandled1, nameTpNHandled1, nameTpNHandled
                       , nameToAny, nameFalse, nameTrue
-                      , nameCons, nameListNil, nameVector
+                      , nameCons, nameListNil, nameVector, nameInlineArray
                       , nameTpPartial
                       , nameTpLocalVar, nameTpLocal, nameRunLocal, nameLocalGet, nameLocalSet, nameLocalNew, nameLocalVar
                       , nameClause, nameIdentity
@@ -1688,7 +1689,122 @@ getTypeName tp
 
 
 inferBranch :: PatternKind -> Maybe (Type,Range) -> Type -> Range -> [Name] -> Branch Type -> Inf ([(Type,Effect)],Core.Branch)
-inferBranch patkind propagated matchType matchRange matchedNames branch@(Branch pattern guards)
+inferBranch patkind propagated matchType matchRange matchedNames (Branch pattern0 guards0)
+  = do (pattern,binds) <- arrayPatterns pattern0
+       let guards = [Guard (guardTest binds test) (foldr bodyBind expr binds) | Guard test expr <- guards0]
+       inferBranchX patkind propagated matchType matchRange matchedNames (Branch pattern guards)
+  where
+    -- a guard that is just `True` stays so when there is no condition to add, so the match analysis still sees the branch as unguarded
+    guardTest binds test
+      = case test of
+          Var name _ _ | name == nameTrue && all isLeft binds -> test
+          _ -> foldr guardBind test binds
+    guardBind (Left (x,e)) test  = localVal x e test
+    guardBind (Right cond) test  = let r = getRange cond
+                                   in Case cond [Branch (PatCon nameTrue [] r r) [Guard guardTrue test]
+                                                ,Branch (PatWild r) [Guard guardTrue (Var nameFalse False r)]] False r
+    bodyBind (Left (x,e)) body   = localVal x e body
+    bodyBind (Right _) body      = body
+    localVal x e body
+      = let r = getRange e
+        in Bind (Def (ValueBinder x () e r r) r Private DefVal InlineAuto "") body r
+
+-- | What a pattern binds through the view of an inline array: a value (`Left`), or a condition the match needs (`Right`), in order.
+type ArrayBind = Either (Name,Expr Type) (Expr Type)
+
+-- | Inline arrays in constructor patterns.
+-- At an array's position, `_` and `[p1,...,pn]` (exactly those elements) are patterns on its stored fields (see `inferArrayPattern`).
+-- A variable binds the array's view, and `[x1,...,xn,..]` (at least `n` elements, starting with those) checks the length and binds the elements through the view:
+-- both become `_`, with the bindings and the length condition added to the branch's guards and bodies.
+-- The view needs the matched value, so the constructor pattern gets a hidden name.
+-- A constructor name that does not resolve to one constructor is left alone (and `inferArrayPattern` reports an array pattern it cannot match).
+arrayPatterns :: Pattern Type -> Inf (Pattern Type,[ArrayBind])
+arrayPatterns pat
+  = case pat of
+      PatCon name args nameRng rng
+        -> do xs <- mapM (\(mbName,p) -> do (p',bs) <- arrayPatterns p
+                                            return ((mbName,p'),bs)) args
+              let args1  = map fst xs
+                  binds1 = concatMap snd xs
+              cands <- lookupNameCtx isInfoCon name CtxNone nameRng
+              case cands of
+                [(_,info)] | not (null (conInfoArrays (infoCon info)))
+                  -> do self <- uniqueName "con"
+                        (args2,binds2) <- arrayArgs (infoCon info) self args1
+                        let pcon = PatCon name args2 nameRng rng
+                        return (if null binds2 then pcon else PatVar (ValueBinder self Nothing pcon rng rng), binds1 ++ binds2)
+                _ -> return (PatCon name args1 nameRng rng, binds1)
+      PatVar (ValueBinder n t p r1 r2)
+        -> do (p',bs) <- arrayPatterns p
+              return (PatVar (ValueBinder n t p' r1 r2), bs)
+      PatAnn p t r
+        -> do (p',bs) <- arrayPatterns p
+              return (PatAnn p' t r, bs)
+      PatParens p r
+        -> do (p',bs) <- arrayPatterns p
+              return (PatParens p' r, bs)
+      _ -> return (pat,[])
+
+arrayArgs :: ConInfo -> Name -> [(Maybe (Name,Range),Pattern Type)] -> Inf ([(Maybe (Name,Range),Pattern Type)],[ArrayBind])
+arrayArgs con self args
+  = do xs <- mapM arg (zip [0..] args)
+       return (map fst xs, concatMap snd xs)
+  where
+    -- the source position and stored layout of each array
+    srcArrays = [(j,(aname,arr)) | (j,Right (aname,_)) <- zip [0..] (conSourceGroups con (conInfoParams con))
+                                 , arr <- [a | a@(n,_,_) <- conInfoArrays con, n == aname]]
+
+    arg (j,(mbName,p))
+      = case (case mbName of
+                Nothing    -> lookup j srcArrays
+                Just (n,_) -> lookup n [(aname,(aname,arr)) | (_,(aname,arr)) <- srcArrays]) of
+          Just (aname,arr) -> do (p',bs) <- arrayArg aname arr p
+                                 return ((mbName,p'),bs)
+          Nothing          -> return ((mbName,p),[])
+
+    arrayArg aname arr p
+      = let r    = getRange p
+            lit i = Lit (LitInt (toInteger i) r)
+            view = App (Var (conArrayViewName con aname) False r) [(Nothing,Var self False r)] r
+        in case p of
+             PatVar (ValueBinder x _ sub _ _)
+               -> do (sub',bs) <- arrayArg aname arr sub
+                     return (sub', Left (x,view) : bs)
+             PatParens q _ -> arrayArg aname arr q
+             _ -> case arrayListShape p of
+                    Just (elems,False) | not (null elems)
+                      -> do mapM_ (\e -> when (elemBinder e == Nothing) $
+                                          infError (getRange e) (text "the elements of an open inline array pattern" <+> parens (text "[x1,...,xn,..]") <+> text "can only be variables or _")) elems
+                            -- each use calls the view function itself: a single-use view simplifies to a read of the matched value
+                            let cond = App (Var (newName ">=") True r) [(Nothing,App (Var (newName "len") False r) [(Nothing,view)] r),(Nothing,lit (length elems))] r
+                                elemBinds = [Left (x, App (Var (newName "at-unsafe") False r) [(Nothing,view),(Nothing,lit i)] r) | (i,e) <- zip [0..] elems, Just (Just x) <- [elemBinder e]]
+                            return (PatWild r, Right cond : elemBinds)
+                    _ -> return (p,[])
+
+    -- an element of an open pattern: `_` (`Just Nothing`) or a variable
+    elemBinder e
+      = case e of
+          PatWild _                                -> Just Nothing
+          PatVar (ValueBinder x _ (PatWild _) _ _) -> Just (Just x)
+          PatAnn q _ _                             -> elemBinder q
+          PatParens q _                            -> elemBinder q
+          _                                        -> Nothing
+
+-- | The elements of a list pattern, and whether it is closed (ends in `Nil`) rather than open (ends in `_`, as `[p1,...,pn,..]` and `_` do).
+arrayListShape :: Pattern Type -> Maybe ([Pattern Type],Bool)
+arrayListShape p
+  = case p of
+      PatParens q _ -> arrayListShape q
+      PatWild _     -> Just ([],False)
+      PatCon c [(Nothing,x),(Nothing,xs)] _ _ | unqualify c == unqualify nameCons
+                    -> do (es,closed) <- arrayListShape xs
+                          return (x:es,closed)
+      PatCon c [] _ _ | unqualify c == unqualify nameListNil
+                    -> Just ([],True)
+      _             -> Nothing
+
+inferBranchX :: PatternKind -> Maybe (Type,Range) -> Type -> Range -> [Name] -> Branch Type -> Inf ([(Type,Effect)],Core.Branch)
+inferBranchX patkind propagated matchType matchRange matchedNames branch@(Branch pattern guards)
   = inferPattern patkind matchType (getRange branch) pattern (
     \pcore gcores ->
        do when (rangeNull /= getRange pattern) $
@@ -1789,18 +1905,30 @@ inferPattern patkind matchType branchRange (PatCon name patterns0 nameRange rang
                       infError nameRange $ ppName penv qname <.> text ": constructors of a lazy type cannot be matched in a nested pattern (but must always be matched as an outermost pattern)"
 
 
-           patterns <- matchPatterns range nameRange conRho conParTps patterns0
+           -- patterns are written against the parameters as written: an inline array is one parameter, of its view type
+           let srcGroups = conSourceGroups coninfo conParTps
+               srcParTps = [case g of
+                              Left par           -> par
+                              Right (aname,stored) -> (aname, typeInlineArray conResTp (snd (stored !! 1)))
+                           | g <- srcGroups]
+           patterns <- matchPatterns range nameRange conRho srcParTps patterns0
                        {-
                        if (length conParTps < length patterns0)
                         then do typeError range nameRange (text "constructor has too many arguments") (conTp) []
                                 return (take (length conParTps) patterns0)
                         else return (patterns0 ++ (replicate (length conParTps - length patterns0) (Nothing,PatWild range)))
                        -}
-           (cpatterns,infGammas) <- fmap unzip $ mapM (\(parTp,pat) ->
-                                                   do sparTp <- subst parTp
-                                                      inferPatternNested PatternNested sparTp branchRange pat)
-                                            (zip (map snd conParTps) (patterns))
-           let infGamma  = concat infGammas
+           (cpatternss,infGammas) <- fmap unzip $ mapM (\(g,pat) ->
+                                                   case g of
+                                                     Left (_,parTp)
+                                                       -> do sparTp <- subst parTp
+                                                             (cpat,infGamma) <- inferPatternNested PatternNested sparTp branchRange pat
+                                                             return ([cpat],infGamma)
+                                                     Right (aname,stored)
+                                                       -> inferArrayPattern aname stored pat)
+                                            (zip srcGroups patterns)
+           let cpatterns = concat cpatternss
+               infGamma  = concat infGammas
            (btpeffs,coreGuards0) <- inferGuards infGamma
            {-
            (btp,beff,bcore0) <- inferBranchCont pcore infGamma
@@ -1821,6 +1949,27 @@ inferPattern patkind matchType branchRange (PatCon name patterns0 nameRange rang
            bcores <- withPattern pcore coreGuards
            return ((btpeffs,bcores),ftv btpeffs)
   where
+    -- An inline array matched by `_` (or `[..]`) or by `[p1,...,pn]`, as patterns on its stored fields: its length and its slots.
+    -- An exact pattern matches the length with a literal, which is tested before the slots, so a nested pattern never tests an unused (null) slot.
+    -- (`arrayPatterns` has already rewritten variables and open patterns at an array's position.)
+    inferArrayPattern :: Name -> [(Name,Type)] -> Pattern Type -> Inf ([Core.Pattern],[(Name,NameInfo)])
+    inferArrayPattern aname stored pat
+      = let cap    = length stored - 1
+            elemTp = snd (stored !! 1)
+            wild   = return (replicate (cap+1) Core.PatWild, [])
+            r      = getRange pat
+        in case arrayListShape pat of
+             Just ([],False) -> wild
+             Just (elems,True) | length elems <= cap
+               -> do selemTp <- subst elemTp
+                     xs <- mapM (inferPatternNested PatternNested selemTp branchRange) elems
+                     return (Core.PatLit (Core.LitInt (toInteger (length elems))) : map fst xs ++ replicate (cap - length elems) Core.PatWild, concatMap snd xs)
+             Just (_,True)
+               -> do infError r (text "the inline array" <+> pretty aname <+> text "has at most" <+> pretty cap <+> text "elements")
+                     wild
+             _ -> do infError r (text "the inline array" <+> pretty aname <+> text "is matched by a variable, _, [p1,...,pn], or [x1,...,xn,..]")
+                     wild
+
     useSkolemizedCon :: ConInfo -> Type -> Range -> Range -> (Rho -> [TypeVar] -> Inf (a,Tvs)) -> Inf a
     useSkolemizedCon coninfo gconTp range nameRange cont  | null (conInfoExists coninfo)
       = do (conRho,_,_) <- instantiate nameRange gconTp

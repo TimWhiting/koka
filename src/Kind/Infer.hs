@@ -113,7 +113,9 @@ inferKinds isValue colors tplatform mbRangeMap imports kgamma0 syns0 data0
           errs      = [errorMessageKind ErrKind rng doc  | (rng,doc) <- errs1 ++ errs2 ++ errs3 ++ errs4 ++ errs5]
 
           -- now order and group definitions including newly synthesized definitions for type definitions
-          dgroups   = groupBindings modName (synDefs ++ defs1)
+          -- The inline array views come first: patterns call them, but only once they are typed, so the grouping cannot see those uses;
+          -- a view depends on nothing in the module.
+          dgroups   = concatMap synArrayViews dataInfos ++ groupBindings modName (synDefs ++ defs1)
       setUnique unique4
       Core.liftError  (addWarnings warns $
                         if (null errs)
@@ -174,10 +176,13 @@ synTypeDef modName lazyExprs (Core.Data dataInfo)
                    return ([synLazyTag dataInfo] ++ evalLocked ++ [synLazyEval dataInfo] ++
                            [synLazyWhnf dataInfo, synLazyForce dataInfo, synLazyStep dataInfo])
            else return []
+       let hasArrays = any (not . null . conInfoArrays) (dataInfoConstrs dataInfo)
+       mapM_ (checkArrayLayout dataInfo) (dataInfoConstrs dataInfo)
        return $
         (if not (dataInfoIsOpen dataInfo || dataInfoIsLazy dataInfo) then synAccessors modName dataInfo else [])
         ++
         (if (length (dataInfoConstrs dataInfo) == 1
+            && not hasArrays  -- the copy constructor would need every slot as an argument
             && not (dataInfoIsOpen dataInfo || dataInfoIsLazy dataInfo)
             && not (isHiddenName (conInfoName (head (dataInfoConstrs dataInfo))))
             && hasKindStarResult (dataInfoKind dataInfo) )
@@ -224,6 +229,41 @@ synCopyCon modName info con
         def  = DefNonRec (Def (ValueBinder defName () (Ann expr fullTp rc) rc rc) rc (dataInfoVis info) (defFun []) InlineAuto "")
     in def
 
+-- The operations on each inline array field `g : t[n]` of a type `T`, defined as `T/g-len`, `T/g-at`, `T/g-set`, `T/g-insert`, `T/g-push`, `T/g-remove`, `T/g-slice` and `T/g-clear`.
+-- `T/g-clear(t, i)` drops slot `i` of a unique `t` so that a value read from it before can be unique; the slot must be set again before it is read.
+-- On a shared `t` it does nothing.
+-- The array's length and slots are consecutive scan fields of each constructor that has it, so each operation calls a primitive with the scan index of the length field;
+-- it matches the constructor first only when the constructors differ in where they have the array, or some do not have it.
+-- On a constructor without the array, the length is 0 and every other operation is a fatal error, as an index out of range is.
+-- | Per constructor and inline array, the hidden function `conArrayViewName` that gives the array's view of a value built by that constructor.
+-- A pattern variable at the array's position is bound by calling it, and its type relates the view's element type to the matched value.
+synArrayViews :: DataInfo -> [DefGroup Type]
+synArrayViews info
+  = [synView con arr | con <- dataInfoConstrs info, arr <- conInfoArrays con]
+  where
+    dataTp = typeApp (TCon (TypeCon (dataInfoName info) (dataInfoKind info))) (map TVar (dataInfoParams info))
+    synView con arr@(aname,lenIdx,cap)
+      = let rng    = rangeHide (conInfoRange con)
+            this   = newName "t"
+            elemTp = snd (conInfoParams con !! (lenIdx+1))
+            lit i  = Lit (LitInt (toInteger i) rng)
+            body   = App (Var nameInlineArray False rng)
+                         [(Nothing,Var this False rng),(Nothing,lit (maybe 0 id (conArrayBase con arr))),(Nothing,lit (lenIdx+1)),(Nothing,lit cap)] rng
+            fullTp = tForall (dataInfoParams info) (typeFun [(this,dataTp)] typeTotal (typeInlineArray dataTp elemTp))
+            expr   = Ann (Lam [ValueBinder this Nothing Nothing rng rng] body True rng) fullTp rng
+            name   = unqualify (conArrayViewName con aname)
+        in DefNonRec (Def (ValueBinder name () expr rng rng) rng (conInfoVis con) (defFunEx [Own] noFip) InlineAlways "")
+
+-- | An inline array's length and slots must be consecutive scan fields of a heap block (see `conArrayBase`).
+checkArrayLayout :: DataInfo -> ConInfo -> KInfer ()
+checkArrayLayout info con
+  = mapM_ check (conInfoArrays con)
+  where
+    check arr@(name,_,_)
+      = when (dataDefIsValue (dataInfoDef info) || dataInfoIsOpen info || conArrayBase con arr == Nothing) $
+          addError (conInfoRange con) (text "inline array field" <+> pretty name <+>
+                                       text "must hold a reference type in a reference type (not a value type or an open type)")
+
 hasAccessor :: Name -> Type -> ConInfo -> Bool
 hasAccessor name tp cinfo
   = not (isFieldName name || name==nameNil) &&  -- named?
@@ -232,9 +272,17 @@ hasAccessor name tp cinfo
 
 synAccessors :: Name -> DataInfo -> [DefGroup Type]
 synAccessors modName info
-  = let paramss = map (\conInfo -> zipWith (\(name,tp) (pvis,rng) -> (name,(tp,rng,pvis,conInfo)))
-                                   (conInfoParams conInfo) (zip (conInfoParamVis conInfo) (conInfoParamRanges conInfo)))
-                      (dataInfoConstrs info)
+  = let paramss = map (\conInfo -> [(name,(tp,rng,pvis,conInfo)) | (name,(tp,rng,pvis)) <- sourceParams conInfo]) (dataInfoConstrs info)
+
+        -- the parameters as written: an inline array is one parameter, of its view type
+        sourceParams :: ConInfo -> [(Name,(Type,Range,Visibility))]
+        sourceParams con
+          = [case g of
+               Left ((name,tp),(pvis,rng)) -> (name,(tp,rng,pvis))
+               Right (name,stored)         -> let ((_,(pvis,rng)) : ((_,elemTp),_) : _) = stored
+                                              in (name,(typeInlineArray infoTp elemTp,rng,pvis))
+            | g <- conSourceGroups con (zip (conInfoParams con) (zip (conInfoParamVis con) (conInfoParamRanges con)))]
+        infoTp = typeApp (TCon (TypeCon (dataInfoName info) (dataInfoKind info))) (map TVar (dataInfoParams info))
 
         fields :: [(Name,(Type,Range,Visibility,ConInfo))]
         fields  = filter occursOnAllConstrs $
@@ -263,8 +311,16 @@ synAccessors modName info
                          in tForall (dataInfoParams info ++ foralls) $
                             typeFun [(arg,dataTp)] (if isPartial then typePartial else typeTotal) rho
 
-                expr       = Ann (Lam [ValueBinder arg Nothing Nothing rng rng] caseExpr True rng) fullTp xrng
+                expr       = Ann (Lam [ValueBinder arg Nothing Nothing rng rng] (maybe caseExpr id uniformView) True rng) fullTp xrng
                 caseExpr   = Case (Var arg False rng) (map snd branches ++ defaultBranch) False rng
+
+                -- an inline array at the same place in every constructor has one view, which needs no match on the constructor
+                uniformView
+                  = case [(conArrayBase con arr, lenIdx, cap) | con <- dataInfoConstrs info, arr@(n,lenIdx,cap) <- conInfoArrays con, n == name] of
+                      places@((Just base,lenIdx,cap):_) | length places == length (dataInfoConstrs info) && all (== (Just base,lenIdx,cap)) places
+                        -> let lit i = Lit (LitInt (toInteger i) rng)
+                           in Just (App (Var nameInlineArray False rng) [(Nothing,Var arg False rng),(Nothing,lit base),(Nothing,lit (lenIdx+1)),(Nothing,lit cap)] rng)
+                      _ -> Nothing
                 -- visibility = if (all (==Public) (map fst branches)) then Public else Private
 
                 isPartial = (length branches < length (dataInfoConstrs info)) || dataInfoIsOpen info
@@ -273,9 +329,10 @@ synAccessors modName info
                 branches = concatMap makeBranch (dataInfoConstrs info)
                 makeBranch (con)
                     = let r = conInfoRange con
-                      in case lookup name (zip (map fst (conInfoParams con)) [0..]) of
-                        Just i
-                          -> let patterns = [(Nothing,PatWild r) | _ <- [0..i-1]] ++ [(Nothing,PatVar (ValueBinder fld Nothing (PatWild r) r r))] ++ [(Nothing,PatWild r) | _ <- [i+1..length (conInfoParams con)-1]]
+                          srcNames = map fst (sourceParams con)
+                      in case lookup name (zip srcNames [0..]) of
+                        Just j
+                          -> let patterns = [(Nothing,PatWild r) | _ <- [0..j-1]] ++ [(Nothing,PatVar (ValueBinder fld Nothing (PatWild r) r r))] ++ [(Nothing,PatWild r) | _ <- [j+1..length srcNames-1]]
                              in [(conInfoVis con,Branch (PatCon (conInfoName con) patterns r r)
                                                         [Guard guardTrue (Var fld False r)])]
                         Nothing -> []
@@ -303,7 +360,7 @@ synTester info con
         caseExpr  = Case (Var arg False rc) [branch1,branch2] (conInfoIsLazy con) rc
         branch1   = Branch (PatCon (conInfoName con) patterns rc rc) [Guard guardTrue (Var nameTrue False rc)]
         branch2   = Branch (PatWild rc) [Guard guardTrue (Var nameFalse False rc)]
-        patterns  = [(Nothing,PatWild rc) | _ <- conInfoParams con]
+        patterns  = [(Nothing,PatWild rc) | _ <- conSourceGroups con (conInfoParams con)]
         doc = "// Automatically generated. Tests for the `" ++ nameLocal (conInfoName con) ++ "` constructor of the `:" ++ nameLocal (dataInfoName info) ++ "` type.\n"
     in [DefNonRec (Def (ValueBinder name () expr rc rc) rc (conInfoVis con) (defFunEx [Borrow] (Fip (AllocAtMost 0))) InlineAlways doc)]
 
@@ -1241,14 +1298,14 @@ unifyBinder tbinder defbinder range infgamma reskind
 typeBinderKind (TypeBinder name kind _ _) = kind
 
 infConstructor :: UserCon UserType UserType UserKind -> KInfer (UserCon (KUserType InfKind) UserType InfKind)
-infConstructor (UserCon name exist params mbresult mblazy rngName rng vis doc)
+infConstructor (UserCon name exist params mbresult mblazy rngName rng vis doc arrays)
   = do infgamma <- mapM bindTypeBinder exist
        params'  <- extendInfGamma infgamma (mapM infConValueBinder params)
        result'  <- case mbresult of
                      Nothing -> return Nothing
                      Just tp -> do tp' <- extendInfGamma infgamma $ infUserType infKindStar (Check "Constructor results must be values" rng) tp
                                    return (Just tp')
-       return (UserCon name infgamma params' result' mblazy rngName rng vis doc)
+       return (UserCon name infgamma params' result' mblazy rngName rng vis doc arrays)
 
 infConValueBinder :: (Visibility,ValueBinder UserType (Maybe (Expr UserType))) -> KInfer (Visibility,ValueBinder (KUserType InfKind) (Maybe (Expr UserType)))
 infConValueBinder (vis,ValueBinder name tp mbExpr nameRng rng)
@@ -1379,6 +1436,7 @@ addLazyIndirect (DataType newtp targs constructors range vis sort ddef dataEff d
                                           (Just (fipNoAlloc, Var indirectName False rng))
                                           rng rng Public
                                           "// automatically generated lazy indirection constructor"
+                                          []
 
            -- order with lazy last (so we can check quickly at runtime)
            newConstructors     = strictCons ++ [indirectCon] ++ lazyCons
@@ -1547,7 +1605,7 @@ resolveTypeDef isRec recNames (DataType newtp params constructors range vis sort
        addRangeInfo range (Decl declaration (getName newtp') (mangleTypeName (getName newtp')) Nothing)
        return (Core.Data dataInfo, concat lazyExprss)
   where
-    conVis (UserCon name exist params result mblazy rngName rng vis _) = vis
+    conVis (UserCon name exist params result mblazy rngName rng vis _ _) = vis
 
 
 occursNegativeCon :: [Name] -> ConInfo -> Bool
@@ -1604,12 +1662,13 @@ resolveKind infkind
     resolve (KIApp k1 k2) = KApp (resolve k1) (resolve k2)
 
 resolveConstructor :: Name -> DataKind -> Bool -> Type -> [TypeVar] -> M.NameMap TypeVar -> (UserCon (KUserType InfKind) UserType InfKind,Int) -> KInfer ([(Name,Expr Type)] {-UserCon Type Type Kind-}, ConInfo)
-resolveConstructor typeName typeSort isSingleton typeResult typeParams idmap (UserCon name exist params mbResult mblazy rngName rng vis doc,tag)
+resolveConstructor typeName typeSort isSingleton typeResult typeParams idmap (UserCon name exist params mbResult mblazy rngName rng vis doc arrays,tag)
   = do qname  <- qualifyDef name
        exist' <- mapM (resolveTypeBinder doc) exist
        existVars <- mapM (\ename -> freshTypeVar ename Bound) exist'
        let idmap' = M.union (M.fromList (zip (map getName exist) existVars)) idmap  -- ASSUME: left-biased union
-       params' <- mapM (resolveConParam idmap') params -- mapM (resolveType idmap' False) params
+       params0 <- mapM (resolveConParam idmap') params -- mapM (resolveType idmap' False) params
+       let (params',arrays') = expandArrayParams arrays params0
        result' <- case mbResult of
                     Nothing -> return $ typeApp typeResult (map TVar typeParams)
                     Just tp -> resolveType idmap' False tp
@@ -1644,12 +1703,29 @@ resolveConstructor typeName typeSort isSingleton typeResult typeParams idmap (Us
                   isSingleton
                   -- orderedFields vrepr
                   [] valueReprZero   -- initialized later at the datadef
-                  mbLazyFip tag vis doc)
+                  mbLazyFip tag vis doc arrays')
 
 
 ---------------------------------------------------------
 --
 ---------------------------------------------------------
+
+-- | An inline array `g : t[n]` (source parameter `i`) is stored as `n+1` fields: its length (an `int`) followed by `n` slots of type `t`.
+-- The stored fields get the positional names `newFieldName k` (1-based), the names of unnamed fields, so only the array itself is visible in source:
+-- patterns, accessors and testers see one parameter per array (`conSourceParams`).
+-- Returns the stored parameters and, per array, its name, the index of its length field among them, and its capacity.
+expandArrayParams :: [(Name,Int,Int)] -> [(Visibility,ValueBinder Type (Maybe (Expr Type)))] -> ([(Visibility,ValueBinder Type (Maybe (Expr Type)))],[(Name,Int,Int)])
+expandArrayParams arrays params
+  = go 0 (zip [0..] params)
+  where
+    go k [] = ([],[])
+    go k ((i,(vis,b)):rest)
+      = case [cap | (_,srcIdx,cap) <- arrays, srcIdx == i] of
+          (cap:_) -> let len     = b{ binderName = newFieldName (k+1), binderType = typeInt }
+                         slot j  = b{ binderName = newFieldName (k+2+j) }
+                         (ps,as) = go (k+1+cap) rest
+                     in ((vis,len) : [(vis,slot j) | j <- [0..cap-1]] ++ ps, (binderName b, k, cap) : as)
+          []      -> let (ps,as) = go (k+1) rest in ((vis,b) : ps, as)
 
 resolveConParam :: M.NameMap TypeVar -> (Visibility,ValueBinder (KUserType InfKind) (Maybe (Expr UserType))) -> KInfer (Visibility,ValueBinder Type (Maybe (Expr Type)))
 resolveConParam idmap (vis,vb)
@@ -1774,4 +1850,3 @@ makeEffectExtend (label) ext
 
 makeEffectEmpty
   = TpCon nameEffectEmpty rangeNull
-

@@ -558,3 +558,123 @@ pub inline fip extern cctx/empty() : cctx<a,a>
   js "$std_core_types._cctx_empty"
 
 
+
+// ----------------------------------------------------------------------------
+// Inline array fields.
+// A constructor field `g : t[n]` is `n+1` fields: its length, then `n` slots.
+// On the C backend they are consecutive scan fields and `base` is the scan index of the length;
+// on the JavaScript backend they are properties and `fld` is the length's position among the constructor's fields (1-based).
+// Only the accessors the compiler generates for an inline array call these primitives.
+// ----------------------------------------------------------------------------
+
+extern import
+  c header-file "inline/types-ifield.h"
+
+// The initial value of an unused slot.
+pub inline extern @ifield-null() : a
+  c inline "kk_box_null()"
+  js inline "undefined"
+
+pub inline extern @ifield-len( ^t : a, ^base : int, ^fld : int ) : int
+  c inline "kk_ifield_len(#1,#2,kk_context())"
+  js inline "$std_core_types._ifield_len(#1,#3)"
+
+// The length and an unchecked read by a machine index: a capacity is a small literal, so every index of an inline array fits an `int32`.
+pub inline extern @ifield-len32( ^t : a, ^base : int, ^fld : int ) : int32
+  c inline "(int32_t)kk_ifield_count(kk_ifield_fields(#1,kk_context()),kk_ifield_base(#2))"
+  js inline "Number($std_core_types._ifield_len(#1,#3))"
+
+pub inline extern @ifield-at-unsafe32( ^t : a, ^base : int, ^fld : int, ^i : int32 ) : b
+  c inline "kk_box_dup(kk_ifield_fields(#1,kk_context())[kk_ifield_base(#2) + 1 + #4],kk_context())"
+  js inline "$std_core_types._ifield_at_unsafe(#1,#3,#4)"
+
+pub inline extern @ifield-at( ^t : a, ^base : int, ^fld : int, ^i : int ) : b
+  c inline "kk_ifield_at(#1,#2,#4,kk_context())"
+  js inline "$std_core_types._ifield_at(#1,#3,#4)"
+
+// Reads slot `i` without checking it: the caller has checked `0 <= i < len`.
+pub inline extern @ifield-at-unsafe( ^t : a, ^base : int, ^fld : int, ^i : int ) : b
+  c inline "kk_ifield_at_unsafe(#1,#2,#4,kk_context())"
+  js inline "$std_core_types._ifield_at_unsafe(#1,#3,#4)"
+
+pub inline extern @ifield-set( t : a, ^base : int, ^fld : int, ^i : int, x : b ) : a
+  c inline "kk_ifield_set(#1,#2,#4,#5,kk_context())"
+  js inline "$std_core_types._ifield_set(#1,#3,#4,#5)"
+
+pub inline extern @ifield-insert( t : a, ^base : int, ^fld : int, ^cap : int, ^i : int, x : b ) : a
+  c inline "kk_ifield_insert(#1,#2,#4,#5,#6,kk_context())"
+  js inline "$std_core_types._ifield_insert(#1,#3,#4,#5,#6)"
+
+pub inline extern @ifield-remove( t : a, ^base : int, ^fld : int, ^i : int ) : a
+  c inline "kk_ifield_remove(#1,#2,#4,kk_context())"
+  js inline "$std_core_types._ifield_remove(#1,#3,#4)"
+
+pub inline extern @ifield-slice( t : a, ^base : int, ^fld : int, ^lo : int, ^hi : int ) : a
+  c inline "kk_ifield_slice(#1,#2,#4,#5,kk_context())"
+  js inline "$std_core_types._ifield_slice(#1,#3,#4,#5)"
+
+// Without reference counts nothing is known to be unique, so on JavaScript `clear` leaves the value unchanged.
+pub inline extern @ifield-clear( t : a, ^base : int, ^fld : int, ^i : int ) : a
+  c inline "kk_ifield_clear(#1,#2,#4,kk_context())"
+  js inline "(#1)"
+
+// The view of an inline array `g : e[n]` of a value `t`, which `t.g` (or a pattern variable at `g`'s position) gives:
+// the value that holds it (`owner`), where the array is in it (`base` for C, `fld` for JavaScript), and its capacity `n`.
+// A view is a value like any other; it holds a reference to its owner, so the array lives as long as the view does.
+// Its functions are inlined and match the view once, so `t.g.len` and `t.g[i]` simplify to reads of `t`
+// (`@index` and `at` are in `std/core/vector`, as they raise `exn`).
+pub value struct inline-array<o,a>( owner : o, base : int, fld : int, cap : int )
+
+// The number of elements.
+pub inline fun inline-array/len( ^v : inline-array<o,a> ) : int
+  match v
+    InlineArray(owner, base, fld) -> @ifield-len(owner, base, fld)
+
+// The element at index `i` without a bounds check: the caller must have checked `0 <= i < v.len`.
+pub inline fun inline-array/at-unsafe( ^v : inline-array<o,a>, ^i : int ) : a
+  match v
+    InlineArray(owner, base, fld) -> @ifield-at-unsafe(owner, base, fld, i)
+
+// The number of elements as a machine integer, for index loops without the overflow checks of `int` arithmetic.
+pub inline fun inline-array/len32( ^v : inline-array<o,a> ) : int32
+  match v
+    InlineArray(owner, base, fld) -> @ifield-len32(owner, base, fld)
+
+// `at-unsafe` by a machine index: the caller must have checked `0 <= i < v.len32`.
+pub inline fun int32/at-unsafe( ^v : inline-array<o,a>, ^i : int32 ) : a
+  match v
+    InlineArray(owner, base, fld) -> @ifield-at-unsafe32(owner, base, fld, i)
+
+// The updates return the owner with its array updated: in place when the owner is unique, else in a copy of it.
+// An index out of range, or a full array, is a fatal error.
+
+// The owner with element `i` replaced by `x`.
+pub inline fun inline-array/set( v : inline-array<o,a>, ^i : int, x : a ) : o
+  match v
+    InlineArray(owner, base, fld) -> @ifield-set(owner, base, fld, i, x)
+
+// The owner with `x` inserted at index `i` (`0 <= i <= len`).
+pub inline fun inline-array/insert( v : inline-array<o,a>, ^i : int, x : a ) : o
+  match v
+    InlineArray(owner, base, fld, cap) -> @ifield-insert(owner, base, fld, cap, i, x)
+
+// The owner with `x` added at the end.
+pub inline fun inline-array/push( v : inline-array<o,a>, x : a ) : o
+  match v
+    InlineArray(owner, base, fld, cap) -> @ifield-insert(owner, base, fld, cap, @ifield-len(owner, base, fld), x)
+
+// The owner with element `i` removed.
+pub inline fun inline-array/remove( v : inline-array<o,a>, ^i : int ) : o
+  match v
+    InlineArray(owner, base, fld) -> @ifield-remove(owner, base, fld, i)
+
+// The owner with only the elements `lo` to `hi - 1` kept.
+pub inline fun inline-array/slice( v : inline-array<o,a>, ^lo : int, ^hi : int ) : o
+  match v
+    InlineArray(owner, base, fld) -> @ifield-slice(owner, base, fld, lo, hi)
+
+// The owner without its reference to element `i`, when the owner is unique, so the element read out before can be unique.
+// Element `i` must be `set` again before it is read.
+pub inline fun inline-array/clear( v : inline-array<o,a>, ^i : int ) : o
+  match v
+    InlineArray(owner, base, fld) -> @ifield-clear(owner, base, fld, i)

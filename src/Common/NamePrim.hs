@@ -121,6 +121,10 @@ module Common.NamePrim
           -- * Type constructors
           , nameEffectEmpty, nameEffectExtend, nameEffectAppend
 
+          -- * Inline array fields
+          , nameIFieldNull, nameTpInlineArray, nameInlineArray
+          , nameIFieldAtUnsafe, nameIFieldAtUnsafe32, nameIFieldAtBorrow, nameIFieldAtBorrow32, nameUnboxBorrowed
+
           , nameTpBool, nameTpInt, nameTpChar
           , nameTpFloat, nameTpFloat32, nameTpFloat16
           , nameTpString, nameTpBytes
@@ -204,6 +208,17 @@ nameType        = newName "@type"
 nameInteractiveModule  = newModuleName "interactive"
 
 nameMain        = newName "@main"
+
+-- Primitives over the slots of an inline array field, addressed by the scan-field index of its length field.
+nameIFieldNull   = coreTypesName "@ifield-null"
+nameTpInlineArray = coreTypesName "inline-array"
+nameInlineArray  = coreTypesName "InlineArray"
+nameIFieldAtUnsafe   = coreTypesName "@ifield-at-unsafe"
+nameIFieldAtUnsafe32 = coreTypesName "@ifield-at-unsafe32"
+-- the reads Parc puts in place of the two above when the owner is borrowed (see `Backend.C.Parc.borrowedRead`); they have no definition
+nameIFieldAtBorrow   = coreTypesName "@ifield-at-borrow"
+nameIFieldAtBorrow32 = coreTypesName "@ifield-at-borrow32"
+nameUnboxBorrowed    = coreTypesName "@unbox-borrowed"   -- unboxes a borrowed box, which stays alive: the unbox of a borrowed read
 nameCopy        = newName "@copy"
 nameOpExpr      = newName "@opexpr"
 
