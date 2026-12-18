@@ -1,0 +1,2 @@
+2 ab
+test/cgen/match-single-con-wild@kk(6, 3): type warning: Some branches in the match will never be reached: _

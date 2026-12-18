@@ -1572,12 +1572,13 @@ genMatch result0 exprDocs branches
           PatCon{patConSkip = skip} -> skip
           _ -> False
 
+    -- exactly one test, so the first branch starts with an `if`: a wildcard or the only constructor of its type (`patConSkip`) has none
     isSingleTestPat pat
       = case pat of
-          PatWild    -> True
+          PatWild    -> False
           PatLit _   -> True
           PatVar _ p -> isSingleTestPat p
-          PatCon{patConPatterns = ps} -> all isZeroTestPat ps
+          PatCon{patConPatterns = ps, patConSkip = skip} -> not skip && all isZeroTestPat ps
 
     isZeroTestPat pat
       = case pat of
