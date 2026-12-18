@@ -97,7 +97,19 @@ guarded name body = "#ifndef " ++ name ++ "_DEF\n#define " ++ name ++ "_DEF\n" +
 prodDef :: String -> [(String,CT)] -> String
 prodDef name fs
   = guarded name ("typedef struct " ++ name ++ " {\n" ++ concat ["  " ++ ctName ct ++ " " ++ f ++ ";\n" | (f,ct) <- fs] ++ "} " ++ name ++ ";\n"
+                  ++ mkDef name fs
                   ++ dupDropDefs name [("x." ++ f, ct) | (f,ct) <- fs, needsRC ct])
+
+-- A product is built by a call of its `_mk`, not by assigning the fields of a temporary.
+-- A function returns many products through clang's single return block: from field assignments
+-- SROA splits that return value into one phi per field, which hides a `return f(..)` from the
+-- backend's sibling-call lowering (`dupRetToEnableTailCallOpts` needs a phi of the whole value).
+mkDef :: String -> [(String,CT)] -> String
+mkDef name fs
+  = "static inline __attribute__((always_inline)) " ++ name ++ " " ++ name ++ "_mk("
+    ++ (if null fs then "void" else commaSep [ctName ct ++ " " ++ f | (f,ct) <- fs]) ++ ") {\n"
+    ++ "  " ++ name ++ " x;\n" ++ concat ["  x." ++ f ++ " = " ++ f ++ ";\n" | (f,_) <- fs] ++ "  return x;\n}\n"
+  where commaSep = foldr1 (\x y -> x ++ ", " ++ y)
 
 sumDef :: String -> SumTag -> [Maybe CT] -> String
 sumDef name tag alts

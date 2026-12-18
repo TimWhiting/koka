@@ -16,6 +16,8 @@ import Data.Char
 -- import Data.Maybe
 -- import Data.Monoid ( mappend )
 import qualified Data.Set as S
+import System.IO.Unsafe ( unsafePerformIO )
+import System.Environment ( lookupEnv )
 
 import Kind.Kind
 import Kind.Newtypes
@@ -84,6 +86,16 @@ boxExpr expectTp expr
         -> do bargs <- mapM (\arg -> boxExpr (boxTypeOf arg) arg) args
               return (App fun bargs)
 
+
+      -- A call of a known function coerces each argument and the result at the call site.
+      -- Coercing the function instead wraps it in a lambda whose owned parameters lose the callee's borrows, so a borrowed argument is dup'd and dropped around the call.
+      App e args | expBoxCall, Just f <- directCallee e
+                 , Just (_,fparTps,_,fresTp) <- splitFunScheme (boxTypeOf f)
+                 , length fparTps == length args
+                           -> do bargs <- mapM (\(arg,(_,parTp)) -> do let argTp = boxTypeOf arg
+                                                                       barg <- boxExpr argTp arg
+                                                                       bcoerce argTp parTp barg) (zip args fparTps)
+                                 bcoerce fresTp expectTp (App f bargs)
 
       -- Regular
       App e args           -> do let argTps = map boxTypeOf args
@@ -188,6 +200,18 @@ boxPatternX fromTp pat
       PatLit _ -> return (pat,[])
 
 -- coerce `expr` of `fromTp` to `toTp`
+directCallee :: Expr -> Maybe Expr
+directCallee expr
+  = case expr of
+      TypeApp e _   -> directCallee e
+      TypeLam _ e   -> directCallee e
+      Var _ _       -> Just expr
+      _             -> Nothing
+
+{-# NOINLINE expBoxCall #-}
+expBoxCall :: Bool
+expBoxCall = unsafePerformIO (fmap (== Just "1") (lookupEnv "KOKA_EXP_BOXCALL"))
+
 bcoerce :: Type -> Type -> Expr -> Unique Expr
 bcoerce fromTp toTp expr
   = do mb <- bcoerceX fromTp toTp expr

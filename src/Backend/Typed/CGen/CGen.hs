@@ -424,6 +424,10 @@ prodFrom t parts
   = do ct <- ctype t
        case ct of
          CProd _
+           | all (\(_,s) -> length (leaves s) == 1) parts
+           -> -- the components are values, so the unspecified order of C arguments is harmless
+              return (text (ctName ct) <.> "_mk(" <.> hcat (punctuate "," (map fst parts)) <.> ")")
+         CProd _
            -> do -- each value covers some leaves
                  x <- fresh "p"
                  assigns <- assignLeaves x [(e, length (leaves s), s) | (e,s) <- parts] 0

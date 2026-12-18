@@ -113,6 +113,11 @@ static inline bool kk_box_is_any(kk_box_t b) {
   return (kk_box_is_ptr(b) && kk_block_has_tag(kk_ptr_unbox(b,kk_get_context()), KK_TAG_BOX_ANY));
 }
 
+// As `kk_box_is_any`, but with the context at hand: `kk_get_context` is an out-of-line thread-local read, and value-type unboxing tests every box.
+static inline bool kk_box_is_any_ctx(kk_box_t b, kk_context_t* ctx) {
+  return (kk_box_is_ptr(b) && kk_block_has_tag(kk_ptr_unbox(b,ctx), KK_TAG_BOX_ANY));
+}
+
 static inline kk_box_t kk_box_from_potential_null_ptr(kk_block_t* p, kk_context_t* ctx) {
   if (p == NULL) return kk_box_null();
             else return kk_box_from_ptr(p,ctx);
@@ -382,7 +387,7 @@ kk_decl_export void kk_valuetype_unbox_from_any(kk_box_t* p, size_t size, kk_box
 
 #define kk_valuetype_unbox(tp,x,box,borrow,ctx) \
   do { \
-    if kk_unlikely(kk_box_is_any(box)) { \
+    if kk_unlikely(kk_box_is_any_ctx(box,ctx)) { \
       kk_valuetype_unbox_from_any((kk_box_t*)&x, sizeof(tp), box, borrow, ctx); \
     } \
     else { \
