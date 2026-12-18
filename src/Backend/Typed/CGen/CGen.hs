@@ -1076,6 +1076,14 @@ genE cx dest expr
         -> do VType (SPtr a) (RProd []) <- tyOf cx (VVal v RUnit)
               ve <- genV cx (VVal v RUnit)
               genAlias (shareValAlias cx (VVal v RUnit) x) dest ve x (A a) e
+      -- the slot is read without a reference of its own: Perceus duplicates the binder where it needs one
+      Part z b i t x e
+        -> do ve <- genV cx (VVal (SVar z) RUnit)
+              ie <- genV cx (VVal SUnit i)
+              ct <- ctype (VType t (RProd []))
+              let slot = "kk_ifield_fields(" <.> ve <.> ",_ctx)[" <.> text (show b) <+> "+ 1 + (kk_ssize_t)(" <.> ie <.> ")]"
+              s <- genE (bindLocal cx x (S t)) dest e
+              return (declare (cty ct) x ("kt_pun(" <.> cty ct <.> "," <.> slot <.> ")") : s)
       LetCast v b x e
         -> do ve <- genV cx (VVal v RUnit)
               let t = VType (SPtr b) (RProd [])

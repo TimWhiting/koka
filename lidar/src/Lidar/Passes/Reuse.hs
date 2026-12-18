@@ -248,6 +248,7 @@ ruE expr
       LetCast{} -> plain
       Unfold{} -> plain
       Unbox{} -> plain
+      Part{} -> plain
       Unscalar{} -> plain
       Unpack{} -> plain
       CaseOpen{} -> plain

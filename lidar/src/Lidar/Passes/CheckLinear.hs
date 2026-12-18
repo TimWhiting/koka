@@ -328,6 +328,7 @@ alternative s
       SOpen{} -> True
       SSome -> True
       SField{} -> False
+      SPart{} -> False
       SPack -> False
       SDeref -> False
       SCast -> False

@@ -383,6 +383,7 @@ data Step = SField Int Field       -- [proj]
           | SCredit                -- [destruct], [lock]: the rest of the block
           | SOpen Name             -- [case-open]
           | SSome                  -- [is-null]
+          | SPart Int              -- [part]: one read, numbered within its definition
           deriving (Eq,Ord)
 
 instance Show Path where
@@ -407,6 +408,7 @@ instance Show Step where
              SCredit   -> "credit"
              SOpen c   -> show c
              SSome     -> "some"
+             SPart k   -> "part-" ++ show k
 
 -- the constructor of an alternative of a sum, for reading the IR: steps and types compare by tag
 newtype Con = Con Name
@@ -778,6 +780,16 @@ data VExpr
   --  ───────────────────────────────────── [deref]
   --   Γ₁, Γ₂ ⊢ let ptr x = v in e : W
   | Deref SVal Path VExpr
+
+  --   Γ₁ ⊢ z :^ A*    i : ssize    Γ₂, x :^ S ⊢ e : W
+  --  ──────────────────────────────────────────────── [part]
+  --   Γ₁, Γ₂ ⊢ let part x : S = z.slot[b + 1 + i] in e : W
+  --
+  -- Reads scan field `b + 1 + i` of the block of `z`: slot `i` of the inline array whose length is scan field `b` (`std/core/types/@ifield-at-unsafe`).
+  -- The IR does not see the fields of the block, so the type S of the slot is given, and the caller has checked that `i` is in range.
+  -- Like a field, the binder `z.part-k` is below `z` and borrowed from it: it is duplicated only where it is consumed or outlives `z`.
+  -- Each read of a definition has its own `k`, as two reads at different indices are different values.
+  | Part Path Int RVal SType Path VExpr
 
   --   Γ₁ ⊢ v :^ A*    Γ₂, x :^ B* ⊢ e : W
   --  ───────────────────────────────────── [let-cast]

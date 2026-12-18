@@ -9,8 +9,8 @@
 
 {- A-normal form (after `Contify`).
 
-  Nested lets are reassociated. Roots are unique throughout a definition, so moving a let
-  out of its bound computation cannot capture a variable in its continuation.
+  Nested lets are reassociated, and so are the slot reads (`[part]`) in a bound computation. Roots are unique throughout a definition, and so are the binders of slot reads, so moving a let
+  or a read out of its bound computation cannot capture a variable in its continuation.
 
   A let whose bound computation has several tail positions becomes a join point for its
   continuation (a commuting conversion, as in case-of-case):
@@ -58,6 +58,8 @@ anfE expr
 bind :: Bind -> VType -> VExpr -> VExpr -> P VExpr
 bind x t (Let y s e1 e2) body = Let y s e1 <$> bind x t e2 body
 bind x t (LetGlob y h ts e) body = LetGlob y h ts <$> bind x t e body
+-- a read of a slot moves out like a let, so that its binder stays below its owner (and borrowed) in the body
+bind x t (Part z k i s y e) body = Part z k i s y <$> bind x t e body
 bind x t e body
   | tailCount e > 1, joinable, S.disjoint (fvE body) (S.fromList (bindersE e))
   = do j <- fresh "join"

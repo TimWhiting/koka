@@ -336,6 +336,7 @@ altTypes env t expr
           (Left "incomplete boxed case")
         return ([[A t] | i <- indices, Just t <- [lookup i ts]] ++ maybe [] (const [[A (ASum rest)]]) def)
       (Deref{}, S (SPtr a)) -> return [[A a]]
+      (Part _ _ _ u _ _, S (SPtr _)) -> checkTy (S u) >> return [[S u]]
       (LetCast _ b _ _, S a) | isPtr (VType a (RProd [])) -> checkTy (S (SPtr b)) >> return [[S (SPtr b)]]
       (Unfold{}, A a) -> do b <- dataBody env a
                             return [[A b]]

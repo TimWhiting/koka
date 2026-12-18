@@ -89,7 +89,7 @@ module Common.NamePrim
           , nameCCtxCompose
           , nameCCtxComposeExtend
           , nameCCtxSetCtxPath
-          , nameTpFieldAddr, nameFieldAddrOf
+          , nameTpFieldAddr, nameFieldAddrOf, nameIFieldAtUnsafe, nameIFieldAtUnsafe32
 
           {-
           , nameTpCField,
@@ -349,6 +349,10 @@ nameCCtxCompose   = newLocallyQualified "std/core/types" "cctx" "++"
 
 nameTpFieldAddr   = cfieldName "@field-addr"
 nameFieldAddrOf   = cfieldName "@field-addr-of"
+
+-- the reads of an inline array slot (`std/core/types`), which the typed backend elaborates as `[part]`
+nameIFieldAtUnsafe   = coreTypesName "@ifield-at-unsafe"
+nameIFieldAtUnsafe32 = coreTypesName "@ifield-at-unsafe32"
 
 {--------------------------------------------------------------------------
   std/core/hnd

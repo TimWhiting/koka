@@ -381,6 +381,7 @@ prettyExpr pp expr
       CaseA v alts def -> caseOf "case" (pp v)
                               ([("inj-a" <> pretty i <+> pp x, e) | (i,x,e) <- alts] ++ [("_" <+> pp x, e) | Just (x,e) <- [def]])
       Deref v x e -> letIn emptyDoc ("ptr" <+> pp x) (prettySVal pp v) e
+      Part z b i t x e -> letIn emptyDoc ("part" <+> pp x <+> ":" <+> prettyS pp t) (pp z <> ".slot" <> brackets (pretty b <+> "+ 1 +" <+> prettyRVal pp i)) e
       LetCast v b x e -> letIn emptyDoc ("cast" <> tyArgs pp [b] <+> pp x) (prettySVal pp v) e
       Unfold v x e -> letIn emptyDoc ("fold" <+> pp x) (pp v) e
       Unbox v x e -> letIn emptyDoc ("box" <+> prettyBind pp x) (pp v) e

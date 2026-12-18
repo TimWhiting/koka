@@ -16,7 +16,7 @@ import Data.Maybe( isJust, isNothing, listToMaybe )
 import Control.Monad( foldM, unless )
 import Control.Monad.Reader( local )
 import Common.Name
-import Common.NamePrim( nameInt32, nameInternalInt32, nameInt64, nameSSizeT, nameInternalSSizeT, nameIntPtrT, nameByte, nameCoreHnd, nameFieldAddrOf, nameCCtxHoleCreate, nameCCtxCreate, nameCCtxExtend, nameCCtxApply, nameCCtxEmpty, nameCCtxCompose, nameCCtxComposeExtend
+import Common.NamePrim( nameIFieldAtUnsafe, nameIFieldAtUnsafe32, nameInt32, nameInternalInt32, nameInt64, nameSSizeT, nameInternalSSizeT, nameIntPtrT, nameByte, nameCoreHnd, nameFieldAddrOf, nameCCtxHoleCreate, nameCCtxCreate, nameCCtxExtend, nameCCtxApply, nameCCtxEmpty, nameCCtxCompose, nameCCtxComposeExtend
                       , nameYielding, nameTrue, nameFalse, nameEffectOpen, nameLazyMemoize, nameLazyMemoizeTarget )
 import Common.Syntax( isDefFun, ParamInfo(..) )
 import qualified Common.Syntax as Syntax
@@ -637,7 +637,10 @@ elabCall coerceRes f args
        case mbsig of
          Just (g,sig@SigFun{},gtp,tys)
            -> do (tysD,params,res) <- instFun g sig gtp tys
-                 callWith (coerceCall coerceRes g) (callGlobal g tysD params) (map snd params) res args
+                 let call = case slotRead g args of
+                              Just (base,narrow) -> partRead base narrow res (callGlobal g tysD params)
+                              Nothing -> callGlobal g tysD params
+                 callWith (coerceCall coerceRes g) call (map snd params) res args
          _ -> do t <- vt (typeOf f)
                  own <- ownResult f t
                  (k1,fv,u) <- case own of
@@ -655,6 +658,35 @@ elabCall coerceRes f args
                            (params,res) <- funType f
                            body <- callWith (coerceRes False) (applyFun (AFun params res) fv') (map snd params) res args
                            return (k1 (k2 body))
+
+-- A read of an inline array slot, `@ifield-at-unsafe(32)(owner, base, fld, i)` with a literal `base`: the base, and whether the index is an `int32`.
+slotRead :: Name -> [C.Expr] -> Maybe (Int,Bool)
+slotRead g args
+  = case args of
+      [_, C.Lit (C.LitInt base), _, _] | g == nameIFieldAtUnsafe32 -> Just (fromInteger base, True)
+                                       | g == nameIFieldAtUnsafe   -> Just (fromInteger base, False)
+      _ -> Nothing
+
+-- The slot read as `[part]`, at the type `res` the primitive returns, so that the read is borrowed from its owner.
+-- An `int` index is converted to an `ssize_t` first, so the read's own operands hold no references.
+-- An owner that is not a variable is read by the primitive itself (`call`).
+partRead :: Int -> Bool -> VType -> ([VVal] -> E VExpr) -> [VVal] -> E VExpr
+partRead base narrow res call vs
+  = case (vs,res) of
+      ([VVal (SVar z) RUnit, _, _, i], VType s (RProd []))
+        -> do (k,ri) <- index i
+              n <- freshNumber
+              x <- fresh "slot"
+              let p = child x (SPart n)
+              return (k (Part z base ri s p (Ret (VVal (SVar p) RUnit))))
+      _ -> call vs
+  where
+    index i@(VVal SUnit r) | narrow = return (id,r)
+    index i = do _ <- globalSig nameSSizeT (typeFun [(nameNil,typeInt)] typeTotal typeSSizeT) (C.InfoExternal [])
+                 r <- fresh "ix"
+                 let t = rawV (RRaw (RInt (IntType Signed WSize)))
+                     VVal _ ri = valAt t r
+                 return (Let (bindAt t r) t (Call (toLidar nameSSizeT) [] [i]), ri)
 
 -- A function value: a local function at the type of its binder, also under identity casts
 -- (`identityCast`, as `cast-clause0` in a handler's operation call), or at its Koka type

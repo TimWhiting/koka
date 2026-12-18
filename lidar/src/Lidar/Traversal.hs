@@ -167,6 +167,7 @@ descendB fn fv fb expr
       SplitA v k (x,e1) (y,e2) -> SplitA <$> fn v <*> pure k <*> one x [SLo k] e1 <*> one y [SHi k] e2
       IfWhnf v (x,e1) (y,e2) -> IfWhnf <$> fn v <*> one x [SWhnf] e1 <*> one y [SDelay] e2
       Deref v x e           -> (\v' (x',e') -> Deref v' x' e') <$> visitS fv v <*> one x [SDeref] e
+      Part z b i t x e      -> (\z' i' (x',e') -> Part z' b i' t x' e') <$> fn z <*> visitR fv i <*> one x [partStep x] e
       LetCast v b x e       -> (\v' (x',e') -> LetCast v' b x' e') <$> visitS fv v <*> one x [SCast] e
       Unfold v x e          -> (\v' (x',e') -> Unfold v' x' e') <$> fn v <*> one x [SFold] e
       Unbox v x e           -> (\v' (x',e') -> Unbox v' x' e') <$> fn v <*> bind x [SScan] [SRaw] e
@@ -238,6 +239,13 @@ injVStep i (Path _ ss)
   = case reverse ss of
       (SInjV _ c : _) -> SInjV i c
       _ -> SInjV i (tagCon i)
+
+-- the step of a `[part]` from its binder, which carries the number of the read
+partStep :: Path -> Step
+partStep (Path _ ss)
+  = case reverse ss of
+      (SPart k : _) -> SPart k
+      _ -> SPart 0
 
 -- the step to the field i of a product from its binder x, which names the field if it is a
 -- path to that field: not if the scrutinee is not a variable
@@ -451,6 +459,7 @@ destructAOf expr
       Unfold v x e          -> Just (Destructuring v [([x],e)] (\v' es -> Unfold v' x (head es)))
       Unbox v x e           -> Just (Destructuring v [(bindPaths x,e)] (\v' es -> Unbox v' x (head es)))
       Unscalar v x e        -> Just (Destructuring v [([x],e)] (\v' es -> Unscalar v' x (head es)))
+      Part z b i t x e      -> Just (Destructuring z [([x],e)] (\z' es -> Part z' b i t x (head es)))
       CaseOpen v alts def -> Just (Destructuring v ([(concatMap bindPaths xs,e) | (_,xs,e) <- alts] ++ [([],def)])
                                        (\v' es -> CaseOpen v' [(c,xs,e) | ((c,xs,_),e) <- zip alts es] (last es)))
       Proj{} -> Nothing
@@ -504,6 +513,7 @@ destructVWith val scan expr
       Unpack v tvs x e      -> Just $ scan (Destructuring v [([x],e)] (\v' es -> Unpack v' tvs x (head es)))
       IsNull v n (x,e)      -> Just $ scan (Destructuring v [([],n),([x],e)] (\v' es -> IsNull v' (head es) (x,last es)))
       CaseA{} -> Nothing
+      Part{} -> Nothing
       Unfold{} -> Nothing
       Unbox{} -> Nothing
       Unscalar{} -> Nothing

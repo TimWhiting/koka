@@ -11,7 +11,7 @@
 module Backend.Typed.Elab.Monad( Env(..), St(..), E
                               , runE, failE, tr, env, withLocals, withTypedLocals, withFields, withTVars, withHole
                               , withResult, result
-                              , rootOf, fresh, freshAt, freshName, recordSig, note, vt
+                              , rootOf, fresh, freshAt, freshName, freshNumber, recordSig, note, vt
                               , currentToken, setToken, takeToken, takeTokenIf, tokenIn, funBody, regionAllowed, region, branch
                               ) where
 
@@ -105,6 +105,10 @@ withTVars tvs = local (\e -> e{ envTVars = foldr S.insert (envTVars e) tvs })
 
 freshName :: String -> E Name
 freshName s = state (\st -> (newHiddenName (s ++ show (stUniq st)), st{ stUniq = stUniq st + 1 }))
+
+-- a number not used before in the definition
+freshNumber :: E Int
+freshNumber = state (\st -> (stUniq st, st{ stUniq = stUniq st + 1 }))
 
 -- the IR variable of a Koka local
 rootOf :: Name -> Path

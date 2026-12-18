@@ -451,12 +451,13 @@ readOf expr
       Just _ -> Nothing
       Nothing -> scrutVar expr
 
--- reads of part of a variable for the body (`[proj]`, `[unbox]`, `[unscalar]`, and `[deref]`
+-- reads of part of a variable for the body (`[proj]`, `[part]`, `[unbox]`, `[unscalar]`, and `[deref]`
 -- for an `[unscalar]`)
 leadingRead :: VExpr -> Bool
 leadingRead expr
   = case expr of
       Proj v _ _ _ | Just _ <- varPath (whole v) -> True
+      Part{} -> True
       Unbox{} -> True
       Unscalar{} -> True
       Deref (SVar _) x (Unscalar z _ _) -> x == z
