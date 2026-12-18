@@ -1,5 +1,7 @@
 // An inline array is one field in a pattern, by position or by name, so the fields after it bind to themselves,
 // and the generated accessors and testers see the fields as written (a field only `Poly` has gets no accessor).
+import std/num/int32
+
 type shape
   Dot(label : string)
   Poly(label : string, xs : int[4], closed : bool, weight : int)

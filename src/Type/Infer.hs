@@ -33,7 +33,7 @@ import Common.NamePrim( nameTpOptional, nameOptional, nameOptionalNone, nameCopy
                       , namePatternMatchError, nameSystemCore
                       , nameTpHandled, nameTpHandled1, nameTpNHandled1, nameTpNHandled
                       , nameToAny, nameFalse, nameTrue
-                      , nameCons, nameListNil, nameVector, nameInlineArray
+                      , nameCons, nameListNil, nameVector, nameInlineArray, nameInlineArrayHasLen, nameInternalInt32
                       , nameTpPartial
                       , nameTpLocalVar, nameTpLocal, nameRunLocal, nameLocalGet, nameLocalSet, nameLocalNew, nameLocalVar
                       , nameClause, nameIdentity
@@ -1777,7 +1777,7 @@ arrayArgs con self args
 
     arrayArg aname arr p
       = let r    = getRange p
-            lit i = Lit (LitInt (toInteger i) r)
+            lit32 i = App (Var nameInternalInt32 False r) [(Nothing,Lit (LitInt (toInteger i) r))] r
             view = App (Var (conArrayViewName con aname) False r) [(Nothing,Var self False r)] r
         in case p of
              PatVar (ValueBinder x _ sub _ _)
@@ -1789,8 +1789,8 @@ arrayArgs con self args
                       -> do mapM_ (\e -> when (elemBinder e == Nothing) $
                                           infError (getRange e) (text "the elements of an open inline array pattern" <+> parens (text "[x1,...,xn,..]") <+> text "can only be variables or _")) elems
                             -- each use calls the view function itself: a single-use view simplifies to a read of the matched value
-                            let cond = App (Var (newName ">=") True r) [(Nothing,App (Var (newName "len") False r) [(Nothing,view)] r),(Nothing,lit (length elems))] r
-                                elemBinds = [Left (x, App (Var (newName "at-unsafe") False r) [(Nothing,view),(Nothing,lit i)] r) | (i,e) <- zip [0..] elems, Just (Just x) <- [elemBinder e]]
+                            let cond = App (Var nameInlineArrayHasLen False r) [(Nothing,view),(Nothing,lit32 (length elems))] r
+                                elemBinds = [Left (x, App (Var (newName "at-unsafe") False r) [(Nothing,view),(Nothing,lit32 i)] r) | (i,e) <- zip [0..] elems, Just (Just x) <- [elemBinder e]]
                             return (PatWild r, Right cond : elemBinds)
                     _ -> return (p,[])
 

@@ -1,4 +1,6 @@
 // Inline array patterns (`[p1,...,pn]`, `[x1,...,xn,..]`, a variable for the view) and the view's reads: `[i]` (raises on a bad index), `at(i)`, `at-unsafe(i)` and `len`.
+import std/num/int32
+
 type tree
   Leaf(v : int)
   Node(tag : string, kids : tree[3], w : int)
@@ -33,8 +35,8 @@ fun sum-kids(t : tree) : int
   match t
     Node(kids = ks) ->
       var s := 0
-      for(0, ks.len - 1) fn(i)
-        s := s + leafv(ks.at-unsafe(i))
+      for(0, ks.len.int - 1) fn(i)
+        s := s + leafv(ks.at-unsafe(i.int32))
       s
     _ -> 0
 
@@ -43,15 +45,15 @@ fun push-kid(t : tree, k : tree) : tree
     Node(kids = ks) -> ks.push(k)
     _ -> t
 
-fun nkids(t : tree) : int
+fun nkids(t : tree) : int32
   match t
     Node(_, ks) -> ks.len
-    _ -> 0
+    _ -> 0.int32
 
 fun sum-xs(b : bag) : int
   var s := 0
-  for(0, b.xs.len - 1) fn(i)
-    s := s + b.xs.at-unsafe(i)
+  for(0, b.xs.len.int - 1) fn(i)
+    s := s + b.xs.at-unsafe(i.int32)
   s
 
 fun firsts(xs : list<int>) : string
@@ -60,7 +62,7 @@ fun firsts(xs : list<int>) : string
     [a]        -> "one " ++ a.show
     _          -> "none"
 
-fun checked(t : tree, i : int) : string
+fun checked(t : tree, i : int32) : string
   match t
     Node(kids = ks) ->
       val r = try { leafv(ks[i]) }
@@ -69,7 +71,7 @@ fun checked(t : tree, i : int) : string
         Error(e) -> e.message
     _ -> "no kids"
 
-fun kid-at(t : tree, i : int) : maybe<tree>
+fun kid-at(t : tree, i : int32) : maybe<tree>
   match t
     Node(kids = ks) -> ks.at(i)
     _ -> Nothing
@@ -85,8 +87,8 @@ pub fun main()
   println(describe(n0.push-kid(Leaf(8)).push-kid(Leaf(9)).push-kid(Leaf(10))))
   println(any-node(n0).show ++ " " ++ any-node(Leaf(1)).show)
   val n = n0.push-kid(Leaf(1)).push-kid(Leaf(2)).push-kid(Leaf(4))
-  println(n.nkids.show ++ " " ++ n.kid-at(1).map(leafv).default(-1).show ++ " " ++ sum-kids(n).show)
+  println(n.nkids.show ++ " " ++ n.kid-at(1.int32).map(leafv).default(-1).show ++ " " ++ sum-kids(n).show)
   println(sum-xs(Small().xs.push(1).xs.push(2)).show ++ " " ++ sum-xs(Big(more = 0).xs.push(5)).show)
   println(firsts([1,2,3]) ++ " | " ++ firsts([4]) ++ " | " ++ firsts([]))
-  println(checked(n, 2) ++ " | " ++ checked(n, 3) ++ " | " ++ checked(n, -1) ++ " | " ++ checked(Leaf(1), 0))
-  println(n.kid-at(0).map(leafv).show ++ " " ++ n.kid-at(3).map(leafv).show ++ " " ++ Leaf(1).kid-at(0).map(leafv).show)
+  println(checked(n, 2.int32) ++ " | " ++ checked(n, 3.int32) ++ " | " ++ checked(n, -1.int32) ++ " | " ++ checked(Leaf(1), 0.int32))
+  println(n.kid-at(0.int32).map(leafv).show ++ " " ++ n.kid-at(3.int32).map(leafv).show ++ " " ++ Leaf(1).kid-at(0.int32).map(leafv).show)

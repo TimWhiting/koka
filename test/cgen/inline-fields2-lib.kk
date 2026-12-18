@@ -1,4 +1,6 @@
 // A type with inline array fields, used from another module in inline-fields2.
+import std/num/int32
+
 pub type stack<a>
   Stack(name : string, items : a[3])
 
