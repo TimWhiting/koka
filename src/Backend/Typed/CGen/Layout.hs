@@ -82,7 +82,7 @@ needsRC ct = scanOf ct > 0
 structDefs :: CT -> [(String,String)]
 structDefs ct
   = case ct of
-      CProd fs -> concatMap (structDefs . snd) fs ++ [(name, prodDef name [("f" ++ show i, f) | (i,f) <- fs])]
+      CProd fs -> concatMap (structDefs . snd) fs ++ [(name, prodDef name fs)]
       CSum tag alts -> concatMap structDefs [a | Just a <- alts] ++ [(name, sumDef name tag alts)]
       CBox -> []
       CPrim _ -> []
@@ -94,16 +94,21 @@ structDefs ct
 guarded :: String -> String -> String
 guarded name body = "#ifndef " ++ name ++ "_DEF\n#define " ++ name ++ "_DEF\n" ++ body ++ "#endif\n"
 
-prodDef :: String -> [(String,CT)] -> String
+-- The fields are in layout order, each with its index among the product's components.
+prodDef :: String -> [(Int,CT)] -> String
 prodDef name fs
-  = guarded name ("typedef struct " ++ name ++ " {\n" ++ concat ["  " ++ ctName ct ++ " " ++ f ++ ";\n" | (f,ct) <- fs] ++ "} " ++ name ++ ";\n"
-                  ++ mkDef name fs
-                  ++ dupDropDefs name [("x." ++ f, ct) | (f,ct) <- fs, needsRC ct])
+  = guarded name ("typedef struct " ++ name ++ " {\n" ++ concat ["  " ++ ctName ct ++ " " ++ f ++ ";\n" | (f,ct) <- named] ++ "} " ++ name ++ ";\n"
+                  ++ mkDef name [(fieldName i, ct) | (i,ct) <- sortOn fst fs]
+                  ++ dupDropDefs name [("x." ++ f, ct) | (f,ct) <- named, needsRC ct])
+  where
+    named = [(fieldName i, ct) | (i,ct) <- fs]
+    fieldName i = "f" ++ show i
 
 -- A product is built by a call of its `_mk`, not by assigning the fields of a temporary.
 -- A function returns many products through clang's single return block: from field assignments
 -- SROA splits that return value into one phi per field, which hides a `return f(..)` from the
 -- backend's sibling-call lowering (`dupRetToEnableTailCallOpts` needs a phi of the whole value).
+-- Its parameters are in component order, as `prodFrom` passes them, which differs from the layout order once fields are sorted by size.
 mkDef :: String -> [(String,CT)] -> String
 mkDef name fs
   = "static inline __attribute__((always_inline)) " ++ name ++ " " ++ name ++ "_mk("
