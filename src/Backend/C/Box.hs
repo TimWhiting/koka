@@ -255,7 +255,7 @@ directCallee expr
 
 {-# NOINLINE expBoxCall #-}
 expBoxCall :: Bool
-expBoxCall = unsafePerformIO (fmap (== Just "1") (lookupEnv "KOKA_EXP_BOXCALL"))
+expBoxCall = unsafePerformIO (fmap (/= Just "0") (lookupEnv "KOKA_EXP_BOXCALL"))
 
 -- coerce `expr` of `fromTp` to `toTp`
 bcoerce :: Type -> Type -> Expr -> Unique Expr

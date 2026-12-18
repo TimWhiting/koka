@@ -189,4 +189,4 @@ coreLowerUnsafe flags uniq core
 
 {-# NOINLINE expSpecInline #-}
 expSpecInline :: Bool
-expSpecInline = unsafePerformIO (fmap (== Just "1") (lookupEnv "KOKA_EXP_SPECINLINE"))
+expSpecInline = unsafePerformIO (fmap (/= Just "0") (lookupEnv "KOKA_EXP_SPECINLINE"))
