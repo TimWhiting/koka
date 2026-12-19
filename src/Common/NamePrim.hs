@@ -123,6 +123,7 @@ module Common.NamePrim
 
           -- * Inline array fields
           , nameIFieldNull, nameTpInlineArray, nameInlineArray
+          , nameIFieldAtBorrow, nameUnboxBorrowed
 
           , nameTpBool, nameTpInt, nameTpChar
           , nameTpFloat, nameTpFloat32, nameTpFloat16
@@ -212,6 +213,9 @@ nameMain        = newName "@main"
 nameIFieldNull   = coreTypesName "@ifield-null"
 nameTpInlineArray = coreTypesName "inline-array"
 nameInlineArray  = coreTypesName "InlineArray"
+-- the read Parc puts in place of `@ifield-at-unsafe` when the owner is borrowed (see `Backend.C.Parc.borrowedRead`); it has no definition
+nameIFieldAtBorrow   = coreTypesName "@ifield-at-borrow"
+nameUnboxBorrowed    = coreTypesName "@unbox-borrowed"   -- unboxes a borrowed box, which stays alive: the unbox of a borrowed read
 nameCopy        = newName "@copy"
 nameOpExpr      = newName "@opexpr"
 
