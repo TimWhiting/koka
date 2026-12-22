@@ -1,13 +1,15 @@
 # Ordered-set benchmarks
 
-These programs compare Koka's inline B-tree set (`ibtree.kk`) with the ordered sets of other languages' standard libraries.
+These programs compare Koka's inline B-tree set (`ibtree.kk`) and a red-black tree set (`rbsets.kk`) with the ordered sets of other languages' standard libraries.
 They have no `.out` files, so the test suite does not run them.
 The results are shown in the heat map at https://claude.ai/artifact/1zdeUECRUnBhLas9vpEfkK.
 
 | File | Contents |
 | --- | --- |
 | `ibtree.kk` | The B-tree set: 12 keys and 13 children stored inline in each node |
-| `set-bench.kk` | The Koka driver |
+| `set-bench.kk` | The Koka driver for the B-tree |
+| `rbsets.kk`, `pr-rbtree.kk` | A red-black tree set: split/join union, narrowing intersection and difference, and the zipper removal of `pr-rbtree.kk` |
+| `set-bench-rb.kk` | The Koka driver for the red-black tree, which needs no language or runtime extension |
 | `bench.rs`, `bench-mi.rs` | Rust `BTreeSet`; `bench-mi.rs` makes mimalloc the global allocator |
 | `bench.cpp` | C++ `std::set` |
 | `bench.ml` | OCaml `Set` (AVL trees, split/join) |

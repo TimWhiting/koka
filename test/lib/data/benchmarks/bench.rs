@@ -23,7 +23,8 @@ fn report(kt: &str, op: &str, n1: i64, n2: i64, reps: i64, mut batch: impl FnMut
   }
   println!("rust {} {} {} {} {:.0} ({}) cpu={:.0}", kt, op, n1, n2, total as f64 / n as f64, acc0, CPU_NS.load(Relaxed) as f64 / n as f64);
 }
-fn bench<K: Ord + Clone>(kt: &str, consume: bool, mk: fn(i64) -> K, num: fn(&K) -> i64) {
+// `mk` and `num` are type parameters, not fn pointers, so that every call to them is static however the timed closures are inlined.
+fn bench<K: Ord + Clone, M: Fn(i64) -> K + Copy, N: Fn(&K) -> i64 + Copy>(kt: &str, consume: bool, mk: M, num: N) {
   let build = |lo: i64, n: i64| -> BTreeSet<K> { (lo..lo + n).map(mk).collect() };
   let cases = std::fs::read_to_string("cases.txt").unwrap();
   for line in cases.lines() {

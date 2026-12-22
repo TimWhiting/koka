@@ -12,16 +12,16 @@ K=$PWD
 JH=${$(readlink -f $(command -v java)):h:h}
 modes=(${=${MODES:-shared consume}})
 MI=$K/kklib/mimalloc
-cols=($@); (( $#cols )) || cols=(koka-ibtree-typed koka-ibtree-boxfix koka-ibtree-i32 rust c++ ocaml haskell java scala scala-jvm)
+cols=($@); (( $#cols )) || cols=(koka-ibtree-typed koka-ibtree-boxfix koka-ibtree-i32 koka-rbtree-typed koka-rbtree-boxfix rust c++ ocaml haskell java scala scala-jvm)
 
 [[ -e $O/mi.o ]] || clang -O3 -DNDEBUG -DMI_DEBUG=0 -I$MI/include -c $MI/src/static.c -o $O/mi.o
 [[ -e $O/libmimalloc.a ]] || ar rcs $O/libmimalloc.a $O/mi.o
-# Koka at -O2 (clang -O3) with link-time optimization, on both backends.
-for v in boxfix typed; do
-  [[ -x $O/koka-$v ]] && continue
+# Koka at -O2 (clang -O3) with link-time optimization, on both backends: the inline B-tree (koka-*) and the red-black tree (koka-rb-*).
+for d in koka:set-bench koka-rb:set-bench-rb; do for v in boxfix typed; do
+  [[ -x $O/${d%%:*}-$v ]] && continue
   f=(); [[ $v == typed ]] && f=(--typedc)
-  nice stack exec koka -- -O2 $f --ccopts=-flto --cclinkopts=-flto --builddir=$O/b-koka-$v -i$B -o $O/koka-$v $B/set-bench.kk < /dev/null > $O/build-koka-$v.log 2>&1
-done
+  nice stack exec koka -- -O2 $f --ccopts=-flto --cclinkopts=-flto --builddir=$O/b-${d%%:*}-$v -i$B -o $O/${d%%:*}-$v $B/${d#*:}.kk < /dev/null > $O/build-${d%%:*}-$v.log 2>&1
+done; done
 # Rust and C++ allocate through the same mimalloc as Koka; Rust also gets fat LTO.
 [[ -x $O/bench-rs ]] || ( cd $B && nice rustc -C opt-level=3 -C lto=fat -C codegen-units=1 -L $O -l static=mimalloc -o $O/bench-rs bench-mi.rs )
 [[ -x $O/bench-cpp ]] || nice clang++ -O3 -std=c++20 -I$MI/include -include mimalloc-new-delete.h -o $O/bench-cpp $B/bench.cpp $O/mi.o
@@ -36,7 +36,7 @@ mkdir -p $O/scala && cp $B/bench.scala $B/cpu-jvm.scala $B/cpu-native.scala $O/s
 
 # Sizes in bytes, as built and stripped; the JVM columns count their classes or jar (with the Scala library) but not the JVM.
 {
-  for c f in koka-ibtree-typed koka-typed koka-ibtree-boxfix koka-boxfix rust bench-rs c++ bench-cpp ocaml bench-ml haskell bench-hs scala bench-scala; do
+  for c f in koka-ibtree-typed koka-typed koka-ibtree-boxfix koka-boxfix koka-rbtree-typed koka-rb-typed koka-rbtree-boxfix koka-rb-boxfix rust bench-rs c++ bench-cpp ocaml bench-ml haskell bench-hs scala bench-scala; do
     strip -o $O/stripped $O/$f
     echo "$c $(stat -f %z $O/$f) $(stat -f %z $O/stripped)"
   done
@@ -46,16 +46,17 @@ mkdir -p $O/scala && cp $B/bench.scala $B/cpu-jvm.scala $B/cpu-native.scala $O/s
 } > $O/sizes.txt
 
 typeset -A cmd
-cmd=(koka-ibtree-typed "$O/koka-typed" koka-ibtree-boxfix "$O/koka-boxfix" rust "$O/bench-rs" c++ "$O/bench-cpp" ocaml "$O/bench-ml" haskell "$O/bench-hs"
+cmd=(koka-ibtree-typed "$O/koka-typed" koka-ibtree-boxfix "$O/koka-boxfix" koka-rbtree-typed "$O/koka-rb-typed" koka-rbtree-boxfix "$O/koka-rb-boxfix" rust "$O/bench-rs" c++ "$O/bench-cpp" ocaml "$O/bench-ml" haskell "$O/bench-hs"
      java "java -cp $O Bench" scala "$O/bench-scala" scala-jvm "java -Dbench.label=scala-jvm -jar $O/bench-jvm.jar" koka-ibtree-i32 "$O/koka-boxfix")
 # The int32 column is the C-backend B-tree with `int32` keys, and has only `int` rows.
 typeset -A keys
 keys=(koka-ibtree-i32 i32)
 cp $B/cases.txt $O/cases.txt
 cd $O
+touch $O/results.txt
 for c in $cols; do
   [[ -n ${cmd[$c]} ]] || { echo "unknown column: $c" >&2; exit 1; }
-  before=$(wc -l < $O/results.txt 2> /dev/null || echo 0)
+  before=$(wc -l < $O/results.txt)
   for k in ${=${keys[$c]:-int str pair}}; do for m in $modes; do
     [[ $m == shared ]] && m=
     nice ${=cmd[$c]} $k $m | awk -v c=$c '{ $1 = c; print }' >> $O/results.txt
