@@ -1,0 +1,103 @@
+// TreeSet (red-black tree); binary operations by copying t1 and applying addAll/retainAll/removeAll, subset by containsAll.
+import java.util.*; import java.nio.file.*; import java.util.function.*; import java.lang.management.ManagementFactory;
+public class Bench {
+  record Pair(long a, long b) implements Comparable<Pair> {
+    public int compareTo(Pair o) { int c = Long.compare(a, o.a); return c != 0 ? c : Long.compare(b, o.b); }
+  }
+  static long hash(long i) { return (i * 7919) % 10000019; }
+  interface Batch { long run(long[] acc); }
+  // A case runs in batches of `reps` repetitions until 200 ms have been timed, so that its time is far above the clock's resolution.
+  // A batch adds to its checksum and returns the nanoseconds it timed; the checksum printed is the first batch's.
+  // Every case runs twice and only the second, warmed-up round is printed.
+  // `gcNs` sums the nanoseconds the case spent in forced collections, which the consumed mode reports as gc=.
+  static long gcNs;
+  // The process's CPU time over the same regions as the wall clock, summed over the current case: it counts every thread, the collector's and the JIT compiler's included.
+  static long cpuNs;
+  static final com.sun.management.OperatingSystemMXBean OS = (com.sun.management.OperatingSystemMXBean) ManagementFactory.getOperatingSystemMXBean();
+  static long[] start() { return new long[] {System.nanoTime(), OS.getProcessCpuTime()}; }
+  static long stop(long[] t) { cpuNs += OS.getProcessCpuTime() - t[1]; return System.nanoTime() - t[0]; }
+  static void report(int round, String kt, String op, long n1, long n2, long reps, Batch batch) {
+    long total = 0, n = 0, acc0 = 0;
+    gcNs = 0; cpuNs = 0;
+    do { long[] acc = {0}; total += batch.run(acc); if (n == 0) acc0 = acc[0]; n += reps; } while (total < 200_000_000L);
+    if (round == 1) System.out.printf("java %s %s %d %d %.0f (%d) cpu=%.0f%s%n", kt, op, n1, n2, total / (double) n, acc0, cpuNs / (double) n, gcNs > 0 ? String.format(" gc=%.0f", gcNs / (double) n) : "");
+  }
+  // The consumed mode times one full, stop-the-world collection (System.gc() under G1) after its loop, so that its time includes reclaiming what the loop dropped.
+  // Another full collection, before the clock starts, reclaims the garbage left by building the inputs.
+  static long collect(long[] c0) { long g = System.nanoTime(); System.gc(); gcNs += System.nanoTime() - g; return stop(c0); }
+  static <K extends Comparable<K>> TreeSet<K> build(LongFunction<K> mk, long lo, long n) { TreeSet<K> s = new TreeSet<>(); for (long i = lo; i < lo + n; i++) s.add(mk.apply(i)); return s; }
+  static <K extends Comparable<K>> void bench(String kt, boolean consume, LongFunction<K> mk, ToLongFunction<K> num) throws Exception {
+    List<String> cases = Files.readAllLines(Paths.get("cases.txt"));
+    for (int round = 0; round < 2; round++) for (String line : cases) {
+      String[] w = line.trim().split("\\s+"); if (w.length < 4) continue; String op = w[0];
+      long n1 = Long.parseLong(w[1]), n2 = Long.parseLong(w[2]), s2 = Long.parseLong(w[3]);
+      long reps = Math.max(3, 2000000 / (n1 + n2));
+      if (consume) {
+        // Fresh inputs for every repetition; each operation modifies its first set in place, and both become garbage inside the timed loop, which collects them at its end.
+        if (op.equals("fold") || op.equals("lookup") || op.equals("remove")) {
+          report(round, kt, "c-" + op, n1, n2, reps, acc -> {
+            List<TreeSet<K>> as = new ArrayList<>();
+            for (long r = 0; r < reps; r++) as.add(build(mk, 1, n1));
+            System.gc();
+            long[] c0 = start();
+            for (int r = 0; r < reps; r++) {
+              TreeSet<K> a = as.set(r, null);
+              switch (op) {
+                case "fold": { long s = 0; for (K x : a) s += num.applyAsLong(x); acc[0] += s & 1; break; }
+                case "lookup": for (long i = 1; i <= n1; i++) if (a.contains(mk.apply(i * 3))) acc[0]++; break;
+                default: for (long i = 1; i <= n1; i++) a.remove(mk.apply(i * 3 % n1 + 1)); acc[0] += a.size();
+              }
+            }
+            return collect(c0);
+          });
+          continue;
+        }
+        if (!op.equals("union") && !op.equals("inter") && !op.equals("diff")) continue;
+        report(round, kt, "c-" + op, n1, n2, reps, acc -> {
+          List<TreeSet<K>> as = new ArrayList<>(), bs = new ArrayList<>();
+          for (long r = 0; r < reps; r++) { as.add(build(mk, 1, n1)); bs.add(build(mk, s2, n2)); }
+          System.gc();
+          long[] c0 = start();
+          for (int r = 0; r < reps; r++) {
+            TreeSet<K> a = as.set(r, null), b = bs.set(r, null);
+            switch (op) {
+              case "union": a.addAll(b); break;
+              case "inter": a.retainAll(b); break;
+              default: a.removeAll(b);
+            }
+            acc[0] += a.size();
+          }
+          return collect(c0);
+        });
+        continue;
+      }
+      TreeSet<K> t1 = build(mk, 1, n1), t2 = build(mk, s2, n2);
+      report(round, kt, op, n1, n2, reps, acc -> {
+        long removed = 0;
+        long[] t0 = start();
+        for (long r = 0; r < reps; r++) {
+          switch (op) {
+            // The copy is not timed: only the removals are.
+            case "remove": { TreeSet<K> o = new TreeSet<>(t1); long[] b = start(); for (long i = 1; i <= n1; i++) o.remove(mk.apply(i * 3 % n1 + 1)); removed += stop(b); acc[0] += o.size(); break; }
+            case "fold": { long s = 0; for (K x : t1) s += num.applyAsLong(x); acc[0] += s & 1; break; }
+            case "build": acc[0] += build(mk, 1, n1).size(); break;
+            case "lookup": for (long i = 1; i <= n1; i++) if (t1.contains(mk.apply(i * 3))) acc[0]++; break;
+            case "union": { TreeSet<K> o = new TreeSet<>(t1); o.addAll(t2); acc[0] += o.size(); break; }
+            case "inter": { TreeSet<K> o = new TreeSet<>(t1); o.retainAll(t2); acc[0] += o.size(); break; }
+            case "diff": { TreeSet<K> o = new TreeSet<>(t1); o.removeAll(t2); acc[0] += o.size(); break; }
+            default: acc[0] += t2.containsAll(t1) ? 1 : 0;
+          }
+        }
+        return op.equals("remove") ? removed : stop(t0);
+      });
+    }
+  }
+  public static void main(String[] a) throws Exception {
+    boolean consume = a.length > 1 && a[1].equals("consume");
+    switch (a[0]) {
+      case "int": bench("int", consume, i -> hash(i), k -> k); break;
+      case "str": bench("str", consume, i -> "key" + hash(i), k -> k.codePointCount(0, k.length())); break;
+      default: bench("pair", consume, i -> { long h = hash(i); return new Pair(h % 1000, h / 1000); }, k -> k.a());
+    }
+  }
+}
