@@ -11,6 +11,8 @@
 
   Nested lets are reassociated, and so are the slot reads (`[part]`) in a bound computation. Roots are unique throughout a definition, and so are the binders of slot reads, so moving a let
   or a read out of its bound computation cannot capture a variable in its continuation.
+  A `[deref]` or `[unbox]` moves out too, unless the continuation binds its binders again (their paths are below the value read, so a second read of it rebinds them).
+  The continuation then sees the contents as a child of the value read, which `Simplify` copies in for a bound `ret`, so a read out of a borrowed value stays borrowed.
 
   A let whose bound computation has several tail positions becomes a join point for its
   continuation (a commuting conversion, as in case-of-case):
@@ -36,7 +38,7 @@ import Data.Maybe( fromMaybe )
 import Data.Monoid( Sum(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( bindersE, descendAll, descendE, fvE, subexprs, keep, root, bindAt, bindVal )
+import Lidar.Traversal( bindersE, bindPaths, descendAll, descendE, fvE, subexprs, keep, root, bindAt, bindVal )
 import Lidar.Passes.Common( NameSupply, freshFor, freshNameFrom, perBody )
 import Lidar.Env( M, evalM, state )
 
@@ -60,6 +62,8 @@ bind x t (Let y s e1 e2) body = Let y s e1 <$> bind x t e2 body
 bind x t (LetGlob y h ts e) body = LetGlob y h ts <$> bind x t e body
 -- a read of a slot moves out like a let, so that its binder stays below its owner (and borrowed) in the body
 bind x t (Part z k i s y e) body = Part z k i s y <$> bind x t e body
+bind x t (Deref v y e) body | not (rebinds body [y]) = Deref v y <$> bind x t e body
+bind x t (Unbox z y e) body | not (rebinds body (bindPaths y)) = Unbox z y <$> bind x t e body
 bind x t e body
   | tailCount e > 1, joinable, S.disjoint (fvE body) (S.fromList (bindersE e))
   = do j <- fresh "join"
@@ -67,6 +71,9 @@ bind x t e body
   | otherwise = return (Let x t e body)
   where
     joinable = case t of { (VType SContext{} (RProd [])) -> False; _ -> True }
+
+rebinds :: VExpr -> [Path] -> Bool
+rebinds body ys = not (S.disjoint (S.fromList ys) (S.fromList (bindersE body)))
 
 -- Replace each tail position of an expression by a jump to `j` that passes its result.
 toJumps :: Name -> VType -> VExpr -> P VExpr

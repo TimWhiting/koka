@@ -106,7 +106,7 @@ import Control.Monad( unless, when, forM_, foldM )
 import Data.Functor.Const( Const(..) )
 import Lidar.Name
 import Lidar.Syntax
-import Lidar.Traversal( varPath, Visit(..), child, descendV, destructAOf, destructVOf, dsAlts, dsScrut, fieldsAt, fvA
+import Lidar.Traversal( bindersE, varPath, Visit(..), child, descendV, destructAOf, destructVOf, dsAlts, dsScrut, fieldsAt, fvA
                       , joinCaptures, joinRecCaptures, sameBlock, sibling, stepsFrom, within, owning, bindPaths, bindTys
                       , paramPaths )
 import Lidar.Types( checkDupType, prodV, scanPart, varType )
@@ -131,7 +131,13 @@ type Owners = M.Map Path Owner
 -- definition (see `Syntax.Path`), except below a cast, which another alternative can cast to
 -- another type, so each destructuring records its children again (`record`). Also the roots
 -- bound by `[let-glob]` (see `persistent`).
-data Children = Children{ chTrivial :: S.Set Path, chFields :: M.Map Path [Path], chPersistent :: S.Set Name }
+data Children = Children{ chTrivial :: S.Set Path, chFields :: M.Map Path [Path], chPersistent :: S.Set Name, chParts :: M.Map Path [Path] }
+
+-- The slot reads (`[part]`) of each owner in a definition, and a sentinel for the rest of its block.
+-- A slot read is never all of its owner, and two reads are siblings, so that a count of the owner is split across all of them.
+partsOf :: VExpr -> M.Map Path [Path]
+partsOf body
+  = M.mapWithKey (\z ps -> child z (SPart (-1)) : ps) (M.fromListWith (++) [(Path x (init ss),[p]) | p@(Path x ss@(_:_)) <- bindersE body, SPart _ <- [last ss]])
 
 -- record whether paths are of a trivial type, and the fields of products
 record :: [(Path,Bool)] -> [(Path,[Path])] -> Children -> Children
@@ -184,7 +190,7 @@ checkDef env def
         -> run (bindParams args M.empty) (params env args) q body
       DefVal _ _ _ _ body -> run M.empty [] Owned body
   where
-    run g ps q body = evalM (closed ps (checkE env g M.empty q body)) (LinearEnv M.empty []) (Children S.empty M.empty S.empty)
+    run g ps q body = evalM (closed ps (checkE env g M.empty q body)) (LinearEnv M.empty []) (Children S.empty M.empty S.empty (partsOf body))
 
 -- the parameters that are not of a trivial type
 params :: Env -> [(Bind,Mode,VType)] -> [(Path,Mode)]
@@ -210,6 +216,7 @@ siblingsOf tr p@(Path x ss@(_:_))
     parent = Path x (init ss)
     others = case last ss of
                SField _ _ -> [q | q <- M.findWithDefault [] parent (chFields tr), q /= p]
+               SPart _ -> [q | q <- M.findWithDefault [] parent (chParts tr), q /= p]
                s -> [child parent t | Just t <- [sibling s]]
 siblingsOf _ _ = []
 
