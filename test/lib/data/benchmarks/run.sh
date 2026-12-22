@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Builds every column of the ordered-set benchmark into <out> (skipping binaries already there) and runs them all, one process at a time.
 # Usage: run.sh <out> [column...]; results go to <out>/results.txt as `<column> <key> <op> <n1> <n2> <ns> (<checksum>) cpu=<ns> [gc=<ns>]`, and binary sizes to <out>/sizes.txt.
-# MODES selects the modes to run: `shared`, `consume` or both (the default).
+# MODES selects the modes to run, from `shared`, `consume` and `life` (all three by default); CASES names a case list other than cases.txt.
 # Run it from the root of a Koka checkout that has been built with `stack build`.
 set -e
 export LANG=C
@@ -10,7 +10,7 @@ mkdir -p $O; O=${O:A}
 K=$PWD
 # scala-cli compiles with the JDK that runs the JVM columns, the one `java` starts, whatever JAVA_HOME says.
 JH=${$(readlink -f $(command -v java)):h:h}
-modes=(${=${MODES:-shared consume}})
+modes=(${=${MODES:-shared consume life}})
 MI=$K/kklib/mimalloc
 cols=($@); (( $#cols )) || cols=(koka-ibtree-typed koka-ibtree-boxfix koka-ibtree-i32 koka-rbtree-typed koka-rbtree-boxfix rust c++ ocaml haskell java scala scala-jvm)
 
@@ -51,7 +51,7 @@ cmd=(koka-ibtree-typed "$O/koka-typed" koka-ibtree-boxfix "$O/koka-boxfix" koka-
 # The int32 column is the C-backend B-tree with `int32` keys, and has only `int` rows.
 typeset -A keys
 keys=(koka-ibtree-i32 i32)
-cp $B/cases.txt $O/cases.txt
+cp ${CASES:-$B/cases.txt} $O/cases.txt
 cd $O
 touch $O/results.txt
 for c in $cols; do

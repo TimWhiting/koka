@@ -78,42 +78,87 @@ fun consume-each(ins : list<a>, acc : int, f : a -> <ndet,div> int) : <ndet,div>
     Cons(a, rest) -> consume-each(rest, acc + f(a), f)
     Nil -> acc
 
-// Fresh inputs for every repetition, built by `mk-ins` before each batch's clock starts; every input is freed inside the timed loop.
-fun report-consume-each(kt : string, op : string, n1 : int, n2 : int, reps : int, mk-ins : () -> <ndet,div> list<a>, f : a -> <ndet,div> int) : <console,ndet,div> ()
-  report-batches(kt, "c-" ++ op, n1, n2, reps) fn()
-    val ins = mk-ins()
+// In the `consume` mode, fresh inputs for every repetition, built by `mk-in` before each batch's clock starts; every input is freed inside the timed loop.
+// In the `life` mode, each repetition builds its input, consumes it and frees it, all inside the clock.
+fun report-consume-each(mode : string, kt : string, op : string, n1 : int, n2 : int, reps : int, mk-in : () -> <ndet,div> a, f : a -> <ndet,div> int) : <console,ndet,div> ()
+  if mode == "life" then
+    report-batches(kt, "l-" ++ op, n1, n2, reps) fn()
+      val c0 = cpu-ns()
+      val t0 = ticks()
+      val acc = life-each(reps, 0, mk-in, f)
+      val d = ticks() - t0
+      val c1 = cpu-ns()
+      (acc, d.nano-seconds, (c1 - c0).int)
+  else
+    report-batches(kt, "c-" ++ op, n1, n2, reps) fn()
+      val ins = list(1, reps).map(fn(_) mk-in())
+      val c0 = cpu-ns()
+      val t0 = ticks()
+      val acc = consume-each(ins, 0, f)
+      val d = ticks() - t0
+      val c1 = cpu-ns()
+      (acc, d.nano-seconds, (c1 - c0).int)
+
+fun life-each(r : int, acc : int, mk-in : () -> <ndet,div> a, f : a -> <ndet,div> int) : <ndet,div> int
+  if r <= 0 then acc else life-each(r - 1, acc + f(mk-in()), mk-in, f)
+
+// The `life` mode's `l-inputs` row: building the inputs of a case alone, and freeing them, each repetition inside the clock.
+// `mk1` and `mk2` build one input each, test it for emptiness and drop it; `n2` is 0 for the operations on one set.
+fun report-inputs(kt : string, n1 : int, n2 : int, reps : int, mk1 : () -> <ndet,div> int, mk2 : () -> <ndet,div> int) : <console,ndet,div> ()
+  report-batches(kt, "l-inputs", n1, n2, reps) fn()
     val c0 = cpu-ns()
     val t0 = ticks()
-    val acc = consume-each(ins, 0, f)
+    val acc = life-each(reps, 0, fn() (), fn(_) mk1() + (if n2 > 0 then mk2() else 0))
     val d = ticks() - t0
     val c1 = cpu-ns()
     (acc, d.nano-seconds, (c1 - c0).int)
 
+// The input sizes of a case: `n2` is 0 for the operations on one set, and `Nothing` for the others.
+fun case-shape(c : (string, int, int, int)) : maybe<(int, int)>
+  match c
+    (op, n1, n2, _) ->
+      if ["fold", "lookup", "remove"].any(fn(o) o == op) then Just((n1, 0))
+      elif ["union", "inter", "diff", "subset"].any(fn(o) o == op) then Just((n1, n2))
+      else Nothing
 
-fun bench-int(kt : string, consume : bool) : <console,ndet,div,fsys,exn> ()
+// The input sizes of case `i`, when no earlier case has the same, so that each pair of sizes gets one `l-inputs` row.
+fun new-shape(cs : list<(string, int, int, int)>, i : int) : maybe<(int, int)>
+  match cs.drop(i)
+    Cons(c, _) -> match case-shape(c)
+      Just((a, b)) -> if cs.take(i).any(fn(d) case-shape(d) == Just((a, b))) then Nothing else Just((a, b))
+      Nothing -> Nothing
+    Nil -> Nothing
+
+fun bench-int(kt : string, mode : string) : <console,ndet,div,fsys,exn> ()
   fun bbuild(lo : int, n : int)
     list(lo, lo + n - 1).foldl(bt-empty(), fn(t, i) ibtree/insert(t, mk-int(i)))
-  cases().foreach fn((op, n1, n2, s2))
+  val cs = cases()
+  cs.foreach-indexed fn(i, (op, n1, n2, s2))
     val reps = max(3, 2000000 / (n1 + n2))
-    if consume then
+    if mode != "" then
+      if mode == "life" then match new-shape(cs, i)
+        Just((m1, m2)) -> report-inputs(kt, m1, m2, reps, fn() { val t = bbuild(1, n1); if t.ibtree/is-empty then 0 else 1 }, fn() { val t = bbuild(s2, n2); if t.ibtree/is-empty then 0 else 1 })
+        Nothing -> ()
       if op == "fold" then ["fold", "fold-owned"].foreach fn(v)
-        report-consume-each(kt, v, n1, n2, reps, fn() list(1, reps).map(fn(_) bbuild(1, n1))) fn(a)
+        report-consume-each(mode, kt, v, n1, n2, reps, fn() bbuild(1, n1)) fn(a)
           if v == "fold" then a.bfold(0, fn(s, x) s + num-int(x)) % 2 else a.ofold(0, fn(s, x) s + num-int(x)) % 2
       elif op == "lookup" then
-        report-consume-each(kt, op, n1, n2, reps, fn() list(1, reps).map(fn(_) bbuild(1, n1))) fn(a)
+        report-consume-each(mode, kt, op, n1, n2, reps, fn() bbuild(1, n1)) fn(a)
           list(1, n1).foldl(0, fn(c, i) if a.member(mk-int(i * 3)) then c + 1 else c)
       elif op == "remove" then
-        report-consume-each(kt, op, n1, n2, reps, fn() list(1, reps).map(fn(_) bbuild(1, n1))) fn(a)
+        report-consume-each(mode, kt, op, n1, n2, reps, fn() bbuild(1, n1)) fn(a)
           if list(1, n1).foldl(a, fn(t, i) ibtree/remove(t, mk-int(i * 3 % n1 + 1))).ibtree/is-empty then 0 else 1
-      elif ["union", "inter", "diff"].any(fn(o) o == op) then
-        report-consume-each(kt, op, n1, n2, reps, fn() list(1, reps).map(fn(_) (bbuild(1, n1), bbuild(s2, n2)))) fn(p)
+      elif ["union", "inter", "diff", "subset"].any(fn(o) o == op) then
+        report-consume-each(mode, kt, op, n1, n2, reps, fn() (bbuild(1, n1), bbuild(s2, n2))) fn(p)
           match p
             (a, b) ->
-              val r = match op
-                "union" -> ibtree/union(a, b)
-                "inter" -> ibtree/intersection(a, b)
-                _ -> ibtree/difference(a, b)
-              if r.ibtree/is-empty then 0 else 1
+              if op == "subset" then (if ibtree/is-subset-of(a, b) then 1 else 0)
+              else
+                val r = match op
+                  "union" -> ibtree/union(a, b)
+                  "inter" -> ibtree/intersection(a, b)
+                  _ -> ibtree/difference(a, b)
+                if r.ibtree/is-empty then 0 else 1
     else
       val t1 = bbuild(1, n1)
       val t2 = bbuild(s2, n2)
@@ -132,30 +177,36 @@ fun bench-int(kt : string, consume : bool) : <console,ndet,div,fsys,exn> ()
             _ -> if ibtree/is-subset-of(t1, t2) then 1 else 0
 
 
-fun bench-i64(kt : string, consume : bool) : <console,ndet,div,fsys,exn> ()
+fun bench-i64(kt : string, mode : string) : <console,ndet,div,fsys,exn> ()
   fun bbuild(lo : int, n : int)
     list(lo, lo + n - 1).foldl(bt-empty(), fn(t, i) ibtree/insert(t, mk-i64(i)))
-  cases().foreach fn((op, n1, n2, s2))
+  val cs = cases()
+  cs.foreach-indexed fn(i, (op, n1, n2, s2))
     val reps = max(3, 2000000 / (n1 + n2))
-    if consume then
+    if mode != "" then
+      if mode == "life" then match new-shape(cs, i)
+        Just((m1, m2)) -> report-inputs(kt, m1, m2, reps, fn() { val t = bbuild(1, n1); if t.ibtree/is-empty then 0 else 1 }, fn() { val t = bbuild(s2, n2); if t.ibtree/is-empty then 0 else 1 })
+        Nothing -> ()
       if op == "fold" then ["fold", "fold-owned"].foreach fn(v)
-        report-consume-each(kt, v, n1, n2, reps, fn() list(1, reps).map(fn(_) bbuild(1, n1))) fn(a)
+        report-consume-each(mode, kt, v, n1, n2, reps, fn() bbuild(1, n1)) fn(a)
           if v == "fold" then a.bfold(0, fn(s, x) s + num-i64(x)) % 2 else a.ofold(0, fn(s, x) s + num-i64(x)) % 2
       elif op == "lookup" then
-        report-consume-each(kt, op, n1, n2, reps, fn() list(1, reps).map(fn(_) bbuild(1, n1))) fn(a)
+        report-consume-each(mode, kt, op, n1, n2, reps, fn() bbuild(1, n1)) fn(a)
           list(1, n1).foldl(0, fn(c, i) if a.member(mk-i64(i * 3)) then c + 1 else c)
       elif op == "remove" then
-        report-consume-each(kt, op, n1, n2, reps, fn() list(1, reps).map(fn(_) bbuild(1, n1))) fn(a)
+        report-consume-each(mode, kt, op, n1, n2, reps, fn() bbuild(1, n1)) fn(a)
           if list(1, n1).foldl(a, fn(t, i) ibtree/remove(t, mk-i64(i * 3 % n1 + 1))).ibtree/is-empty then 0 else 1
-      elif ["union", "inter", "diff"].any(fn(o) o == op) then
-        report-consume-each(kt, op, n1, n2, reps, fn() list(1, reps).map(fn(_) (bbuild(1, n1), bbuild(s2, n2)))) fn(p)
+      elif ["union", "inter", "diff", "subset"].any(fn(o) o == op) then
+        report-consume-each(mode, kt, op, n1, n2, reps, fn() (bbuild(1, n1), bbuild(s2, n2))) fn(p)
           match p
             (a, b) ->
-              val r = match op
-                "union" -> ibtree/union(a, b)
-                "inter" -> ibtree/intersection(a, b)
-                _ -> ibtree/difference(a, b)
-              if r.ibtree/is-empty then 0 else 1
+              if op == "subset" then (if ibtree/is-subset-of(a, b) then 1 else 0)
+              else
+                val r = match op
+                  "union" -> ibtree/union(a, b)
+                  "inter" -> ibtree/intersection(a, b)
+                  _ -> ibtree/difference(a, b)
+                if r.ibtree/is-empty then 0 else 1
     else
       val t1 = bbuild(1, n1)
       val t2 = bbuild(s2, n2)
@@ -174,30 +225,36 @@ fun bench-i64(kt : string, consume : bool) : <console,ndet,div,fsys,exn> ()
             _ -> if ibtree/is-subset-of(t1, t2) then 1 else 0
 
 
-fun bench-i32(kt : string, consume : bool) : <console,ndet,div,fsys,exn> ()
+fun bench-i32(kt : string, mode : string) : <console,ndet,div,fsys,exn> ()
   fun bbuild(lo : int, n : int)
     list(lo, lo + n - 1).foldl(bt-empty(), fn(t, i) ibtree/insert(t, mk-i32(i)))
-  cases().foreach fn((op, n1, n2, s2))
+  val cs = cases()
+  cs.foreach-indexed fn(i, (op, n1, n2, s2))
     val reps = max(3, 2000000 / (n1 + n2))
-    if consume then
+    if mode != "" then
+      if mode == "life" then match new-shape(cs, i)
+        Just((m1, m2)) -> report-inputs(kt, m1, m2, reps, fn() { val t = bbuild(1, n1); if t.ibtree/is-empty then 0 else 1 }, fn() { val t = bbuild(s2, n2); if t.ibtree/is-empty then 0 else 1 })
+        Nothing -> ()
       if op == "fold" then ["fold", "fold-owned"].foreach fn(v)
-        report-consume-each(kt, v, n1, n2, reps, fn() list(1, reps).map(fn(_) bbuild(1, n1))) fn(a)
+        report-consume-each(mode, kt, v, n1, n2, reps, fn() bbuild(1, n1)) fn(a)
           if v == "fold" then a.bfold(0, fn(s, x) s + num-i32(x)) % 2 else a.ofold(0, fn(s, x) s + num-i32(x)) % 2
       elif op == "lookup" then
-        report-consume-each(kt, op, n1, n2, reps, fn() list(1, reps).map(fn(_) bbuild(1, n1))) fn(a)
+        report-consume-each(mode, kt, op, n1, n2, reps, fn() bbuild(1, n1)) fn(a)
           list(1, n1).foldl(0, fn(c, i) if a.member(mk-i32(i * 3)) then c + 1 else c)
       elif op == "remove" then
-        report-consume-each(kt, op, n1, n2, reps, fn() list(1, reps).map(fn(_) bbuild(1, n1))) fn(a)
+        report-consume-each(mode, kt, op, n1, n2, reps, fn() bbuild(1, n1)) fn(a)
           if list(1, n1).foldl(a, fn(t, i) ibtree/remove(t, mk-i32(i * 3 % n1 + 1))).ibtree/is-empty then 0 else 1
-      elif ["union", "inter", "diff"].any(fn(o) o == op) then
-        report-consume-each(kt, op, n1, n2, reps, fn() list(1, reps).map(fn(_) (bbuild(1, n1), bbuild(s2, n2)))) fn(p)
+      elif ["union", "inter", "diff", "subset"].any(fn(o) o == op) then
+        report-consume-each(mode, kt, op, n1, n2, reps, fn() (bbuild(1, n1), bbuild(s2, n2))) fn(p)
           match p
             (a, b) ->
-              val r = match op
-                "union" -> ibtree/union(a, b)
-                "inter" -> ibtree/intersection(a, b)
-                _ -> ibtree/difference(a, b)
-              if r.ibtree/is-empty then 0 else 1
+              if op == "subset" then (if ibtree/is-subset-of(a, b) then 1 else 0)
+              else
+                val r = match op
+                  "union" -> ibtree/union(a, b)
+                  "inter" -> ibtree/intersection(a, b)
+                  _ -> ibtree/difference(a, b)
+                if r.ibtree/is-empty then 0 else 1
     else
       val t1 = bbuild(1, n1)
       val t2 = bbuild(s2, n2)
@@ -216,30 +273,36 @@ fun bench-i32(kt : string, consume : bool) : <console,ndet,div,fsys,exn> ()
             _ -> if ibtree/is-subset-of(t1, t2) then 1 else 0
 
 
-fun bench-str(kt : string, consume : bool) : <console,ndet,div,fsys,exn> ()
+fun bench-str(kt : string, mode : string) : <console,ndet,div,fsys,exn> ()
   fun bbuild(lo : int, n : int)
     list(lo, lo + n - 1).foldl(bt-empty(), fn(t, i) ibtree/insert(t, mk-str(i)))
-  cases().foreach fn((op, n1, n2, s2))
+  val cs = cases()
+  cs.foreach-indexed fn(i, (op, n1, n2, s2))
     val reps = max(3, 2000000 / (n1 + n2))
-    if consume then
+    if mode != "" then
+      if mode == "life" then match new-shape(cs, i)
+        Just((m1, m2)) -> report-inputs(kt, m1, m2, reps, fn() { val t = bbuild(1, n1); if t.ibtree/is-empty then 0 else 1 }, fn() { val t = bbuild(s2, n2); if t.ibtree/is-empty then 0 else 1 })
+        Nothing -> ()
       if op == "fold" then ["fold", "fold-owned"].foreach fn(v)
-        report-consume-each(kt, v, n1, n2, reps, fn() list(1, reps).map(fn(_) bbuild(1, n1))) fn(a)
+        report-consume-each(mode, kt, v, n1, n2, reps, fn() bbuild(1, n1)) fn(a)
           if v == "fold" then a.bfold(0, fn(s, x) s + num-str(x)) % 2 else a.ofold(0, fn(s, x) s + num-str(x)) % 2
       elif op == "lookup" then
-        report-consume-each(kt, op, n1, n2, reps, fn() list(1, reps).map(fn(_) bbuild(1, n1))) fn(a)
+        report-consume-each(mode, kt, op, n1, n2, reps, fn() bbuild(1, n1)) fn(a)
           list(1, n1).foldl(0, fn(c, i) if a.member(mk-str(i * 3)) then c + 1 else c)
       elif op == "remove" then
-        report-consume-each(kt, op, n1, n2, reps, fn() list(1, reps).map(fn(_) bbuild(1, n1))) fn(a)
+        report-consume-each(mode, kt, op, n1, n2, reps, fn() bbuild(1, n1)) fn(a)
           if list(1, n1).foldl(a, fn(t, i) ibtree/remove(t, mk-str(i * 3 % n1 + 1))).ibtree/is-empty then 0 else 1
-      elif ["union", "inter", "diff"].any(fn(o) o == op) then
-        report-consume-each(kt, op, n1, n2, reps, fn() list(1, reps).map(fn(_) (bbuild(1, n1), bbuild(s2, n2)))) fn(p)
+      elif ["union", "inter", "diff", "subset"].any(fn(o) o == op) then
+        report-consume-each(mode, kt, op, n1, n2, reps, fn() (bbuild(1, n1), bbuild(s2, n2))) fn(p)
           match p
             (a, b) ->
-              val r = match op
-                "union" -> ibtree/union(a, b)
-                "inter" -> ibtree/intersection(a, b)
-                _ -> ibtree/difference(a, b)
-              if r.ibtree/is-empty then 0 else 1
+              if op == "subset" then (if ibtree/is-subset-of(a, b) then 1 else 0)
+              else
+                val r = match op
+                  "union" -> ibtree/union(a, b)
+                  "inter" -> ibtree/intersection(a, b)
+                  _ -> ibtree/difference(a, b)
+                if r.ibtree/is-empty then 0 else 1
     else
       val t1 = bbuild(1, n1)
       val t2 = bbuild(s2, n2)
@@ -258,30 +321,36 @@ fun bench-str(kt : string, consume : bool) : <console,ndet,div,fsys,exn> ()
             _ -> if ibtree/is-subset-of(t1, t2) then 1 else 0
 
 
-fun bench-pair(kt : string, consume : bool) : <console,ndet,div,fsys,exn> ()
+fun bench-pair(kt : string, mode : string) : <console,ndet,div,fsys,exn> ()
   fun bbuild(lo : int, n : int)
     list(lo, lo + n - 1).foldl(bt-empty(), fn(t, i) ibtree/insert(t, mk-pair(i)))
-  cases().foreach fn((op, n1, n2, s2))
+  val cs = cases()
+  cs.foreach-indexed fn(i, (op, n1, n2, s2))
     val reps = max(3, 2000000 / (n1 + n2))
-    if consume then
+    if mode != "" then
+      if mode == "life" then match new-shape(cs, i)
+        Just((m1, m2)) -> report-inputs(kt, m1, m2, reps, fn() { val t = bbuild(1, n1); if t.ibtree/is-empty then 0 else 1 }, fn() { val t = bbuild(s2, n2); if t.ibtree/is-empty then 0 else 1 })
+        Nothing -> ()
       if op == "fold" then ["fold", "fold-owned"].foreach fn(v)
-        report-consume-each(kt, v, n1, n2, reps, fn() list(1, reps).map(fn(_) bbuild(1, n1))) fn(a)
+        report-consume-each(mode, kt, v, n1, n2, reps, fn() bbuild(1, n1)) fn(a)
           if v == "fold" then a.bfold(0, fn(s, x) s + num-pair(x)) % 2 else a.ofold(0, fn(s, x) s + num-pair(x)) % 2
       elif op == "lookup" then
-        report-consume-each(kt, op, n1, n2, reps, fn() list(1, reps).map(fn(_) bbuild(1, n1))) fn(a)
+        report-consume-each(mode, kt, op, n1, n2, reps, fn() bbuild(1, n1)) fn(a)
           list(1, n1).foldl(0, fn(c, i) if a.member(mk-pair(i * 3)) then c + 1 else c)
       elif op == "remove" then
-        report-consume-each(kt, op, n1, n2, reps, fn() list(1, reps).map(fn(_) bbuild(1, n1))) fn(a)
+        report-consume-each(mode, kt, op, n1, n2, reps, fn() bbuild(1, n1)) fn(a)
           if list(1, n1).foldl(a, fn(t, i) ibtree/remove(t, mk-pair(i * 3 % n1 + 1))).ibtree/is-empty then 0 else 1
-      elif ["union", "inter", "diff"].any(fn(o) o == op) then
-        report-consume-each(kt, op, n1, n2, reps, fn() list(1, reps).map(fn(_) (bbuild(1, n1), bbuild(s2, n2)))) fn(p)
+      elif ["union", "inter", "diff", "subset"].any(fn(o) o == op) then
+        report-consume-each(mode, kt, op, n1, n2, reps, fn() (bbuild(1, n1), bbuild(s2, n2))) fn(p)
           match p
             (a, b) ->
-              val r = match op
-                "union" -> ibtree/union(a, b)
-                "inter" -> ibtree/intersection(a, b)
-                _ -> ibtree/difference(a, b)
-              if r.ibtree/is-empty then 0 else 1
+              if op == "subset" then (if ibtree/is-subset-of(a, b) then 1 else 0)
+              else
+                val r = match op
+                  "union" -> ibtree/union(a, b)
+                  "inter" -> ibtree/intersection(a, b)
+                  _ -> ibtree/difference(a, b)
+                if r.ibtree/is-empty then 0 else 1
     else
       val t1 = bbuild(1, n1)
       val t2 = bbuild(s2, n2)
@@ -302,13 +371,13 @@ fun bench-pair(kt : string, consume : bool) : <console,ndet,div,fsys,exn> ()
 
 fun main()
   match get-args()
-    ["int"] -> bench-int("int", False)
-    ["int", "consume"] -> bench-int("int", True)
-    ["i64"] -> bench-i64("int", False)
-    ["i64", "consume"] -> bench-i64("int", True)
-    ["i32"] -> bench-i32("int", False)
-    ["i32", "consume"] -> bench-i32("int", True)
-    ["str"] -> bench-str("str", False)
-    ["str", "consume"] -> bench-str("str", True)
-    ["pair", "consume"] -> bench-pair("pair", True)
-    _ -> bench-pair("pair", False)
+    ["int"] -> bench-int("int", "")
+    ["int", m] -> bench-int("int", m)
+    ["i64"] -> bench-i64("int", "")
+    ["i64", m] -> bench-i64("int", m)
+    ["i32"] -> bench-i32("int", "")
+    ["i32", m] -> bench-i32("int", m)
+    ["str"] -> bench-str("str", "")
+    ["str", m] -> bench-str("str", m)
+    ["pair", m] -> bench-pair("pair", m)
+    _ -> bench-pair("pair", "")

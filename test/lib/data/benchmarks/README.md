@@ -31,7 +31,7 @@ test/lib/data/benchmarks/run.sh <out> [column...]
 
 It needs clang, rustc, OCaml with `ocamlfind`, GHC, a JDK and `scala-cli`.
 Binaries already in `<out>` are reused, so delete them after changing a source or a compiler.
-`MODES=shared` or `MODES=consume` runs one mode only.
+`MODES` picks the modes to run, from `shared`, `consume` and `life` (all three by default), and `CASES` names another case list.
 Each line of `<out>/results.txt` is `<column> <key> <op> <n1> <n2> <ns per operation> (<checksum>) cpu=<ns per operation> [gc=<ns per operation>]`.
 `<out>/sizes.txt` holds each column's binary size in bytes, as built and stripped.
 
@@ -44,7 +44,10 @@ Each line of `<out>/results.txt` is `<column> <key> <op> <n1> <n2> <ns per opera
   A fixed repetition count left some cases with a timed total of 2 µs, near the clock's resolution.
 - In the shared mode the inputs are built once, and each repetition reads them; `remove` times only the removals, not the copy that the mutable sets need first.
 - In the consumed mode (`c-` operations) each repetition gets fresh inputs, built before its batch's clock starts, and the operation may destroy them.
-  Mutable sets update their first input in place.
+  Mutable sets update their first input in place; `c-subset` only reads both inputs, which are then freed.
+- In the life mode (`l-` operations) each repetition builds its inputs, runs the consuming operation and frees everything, all inside the clock, with no forced collection.
+  `l-inputs` builds and frees the inputs alone, once per pair of sizes, for reference.
+  Every program calls the same operation function in the consumed and life modes.
 - `cpu=` is the process's CPU time over the same regions as the wall time, summed over all its threads, so it exceeds the wall time when a runtime works on other threads, as the JVM's collector and JIT compiler do.
 - `fold-owned` (Koka only) folds through the owned variant, which frees each node as it goes.
 - `subset 1000 1000` is not a subset after the first few keys, so it measures how early an implementation can give up, not a traversal.
@@ -59,6 +62,8 @@ Each line of `<out>/results.txt` is `<column> <key> <op> <n1> <n2> <ns per opera
   So that the garbage-collected languages pay the same, each consumed batch ends with one full, stop-the-world collection inside the timed region (`System.gc()` on the JVM and in Scala Native, `Gc.full_major` in OCaml, `performMajorGC` in GHC), reported separately as `gc=`.
   Another full collection before the clock starts clears the garbage left by building the inputs.
   A forced collection is not what these runtimes would do on their own, which is to spread the work over later, often concurrent, collections; and OCaml's `Gc.full_major` may complete two major cycles.
+  Building every input before the clock also keeps them live across minor collections, so the collectors reclaim them from the old generation, where it costs the most: OCaml sweeps about 20 ns per dead node.
+  `gc=` is therefore an upper bound on what a collector pays, and `ns - gc` a lower bound; the life mode lets every collector run on its own schedule instead.
 - The JVM runs its collector and JIT compiler on other threads, which the wall time does not see; `cpu=` does.
 - Haskell uses GHC's non-threaded runtime, whose collector is single-threaded.
 - Binary sizes compare the programs as shipped: the JVM columns count only their classes or jar, not the JVM, and Haskell's includes its statically linked runtime.

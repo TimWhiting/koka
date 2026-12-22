@@ -38,13 +38,14 @@ object Bench:
     val g = System.nanoTime(); System.gc(); gcNs += System.nanoTime() - g
     stop(t0)
 
-  def bench[K](round: Int, kt: String, consume: Boolean, mk: Long => K, num: K => Long)(using ord: Ordering[K]): Unit =
+  def bench[K](round: Int, kt: String, mode: String, mk: Long => K, num: K => Long)(using ord: Ordering[K]): Unit =
     def build(lo: Long, n: Long): TreeSet[K] =
       var s = TreeSet.empty[K]
       var i = lo
       while i < lo + n do { s = s + mk(i); i += 1 }
       s
     val cases = Files.readAllLines(Paths.get("cases.txt")).asScala.map(_.trim).filter(_.nonEmpty)
+    val shapes = scala.collection.mutable.Set.empty[(Long, Long)]
     for line <- cases do
       val w = line.split("\\s+")
       val op = w(0); val n1 = w(1).toLong; val n2 = w(2).toLong; val s2 = w(3).toLong
@@ -58,9 +59,21 @@ object Bench:
         while i <= n1 do { if t.contains(mk(i * 3)) then c += 1; i += 1 }
         c
       def fold(t: TreeSet[K]): Long = t.foldLeft(0L)((s, x) => s + num(x)) & 1
-      if consume then
-        // Fresh inputs for every repetition; the sets are persistent, so they only become garbage inside the timed loop, and are collected at its end.
-        if op == "fold" || op == "lookup" || op == "remove" then report(round, kt, "c-" + op, n1, n2, reps) { () =>
+      // The consuming operations; the sets are persistent, so the inputs become garbage once the operation returns.
+      def one(a: TreeSet[K]): Long = op match
+        case "fold" => fold(a)
+        case "lookup" => lookups(a)
+        case _ => removeAll(a)
+      def two(a: TreeSet[K], b: TreeSet[K]): Long = op match
+        case "union" => a.union(b).size.toLong
+        case "inter" => a.intersect(b).size.toLong
+        case "diff" => a.diff(b).size.toLong
+        case _ => if a.subsetOf(b) then 1L else 0L
+      val single = op == "fold" || op == "lookup" || op == "remove"
+      val pair = op == "union" || op == "inter" || op == "diff" || op == "subset"
+      if mode == "consume" then
+        // Fresh inputs for every repetition, built before the clock starts; they only become garbage inside the timed loop, and are collected at its end.
+        if single then report(round, kt, "c-" + op, n1, n2, reps) { () =>
           val ins = Array.fill(reps)(build(1, n1))
           var acc = 0L
           System.gc()
@@ -68,14 +81,11 @@ object Bench:
           var r = 0
           while r < reps do
             val a = ins(r); ins(r) = null
-            acc += (op match
-              case "fold" => fold(a)
-              case "lookup" => lookups(a)
-              case _ => removeAll(a))
+            acc += one(a)
             r += 1
           (acc, collect(t0))
         }
-        else if op == "union" || op == "inter" || op == "diff" then report(round, kt, "c-" + op, n1, n2, reps) { () =>
+        else if pair then report(round, kt, "c-" + op, n1, n2, reps) { () =>
           val as = Array.fill(reps)(build(1, n1))
           val bs = Array.fill(reps)(build(s2, n2))
           var acc = 0L
@@ -84,13 +94,36 @@ object Bench:
           var r = 0
           while r < reps do
             val a = as(r); val b = bs(r); as(r) = null; bs(r) = null
-            val o = op match
-              case "union" => a.union(b)
-              case "inter" => a.intersect(b)
-              case _ => a.diff(b)
-            acc += o.size.toLong
+            acc += two(a, b)
             r += 1
           (acc, collect(t0))
+        }
+      else if mode == "life" then
+        // Each repetition builds its inputs and consumes them, all inside the clock, with the collector on its own schedule; `l-inputs` builds the same inputs alone, once per pair of sizes.
+        val m2 = if single then 0L else n2
+        if (single || pair) && shapes.add((n1, m2)) then report(round, kt, "l-inputs", n1, m2, reps) { () =>
+          var acc = 0L
+          val t0 = start()
+          var r = 0
+          while r < reps do
+            acc += (if build(1, n1).isEmpty then 0L else 1L)
+            if m2 > 0 then acc += (if build(s2, n2).isEmpty then 0L else 1L)
+            r += 1
+          (acc, stop(t0))
+        }
+        if single then report(round, kt, "l-" + op, n1, n2, reps) { () =>
+          var acc = 0L
+          val t0 = start()
+          var r = 0
+          while r < reps do { acc += one(build(1, n1)); r += 1 }
+          (acc, stop(t0))
+        }
+        else if pair then report(round, kt, "l-" + op, n1, n2, reps) { () =>
+          var acc = 0L
+          val t0 = start()
+          var r = 0
+          while r < reps do { acc += two(build(1, n1), build(s2, n2)); r += 1 }
+          (acc, stop(t0))
         }
       else
         val t1 = build(1, n1); val t2 = build(s2, n2)
@@ -113,9 +146,10 @@ object Bench:
         }
 
   def main(args: Array[String]): Unit =
-    val consume = args.length > 1 && args(1) == "consume"
+    // The mode is the second argument: none (shared inputs), `consume` or `life`.
+    val mode = if args.length > 1 then args(1) else ""
     for round <- 0 until rounds do
       args(0) match
-        case "int" => bench[Long](round, "int", consume, hash, k => k)
-        case "str" => bench[String](round, "str", consume, i => "key" + hash(i), k => k.codePointCount(0, k.length).toLong)
-        case _ => bench[(Long, Long)](round, "pair", consume, i => { val h = hash(i); (h % 1000, h / 1000) }, k => k._1)
+        case "int" => bench[Long](round, "int", mode, hash, k => k)
+        case "str" => bench[String](round, "str", mode, i => "key" + hash(i), k => k.codePointCount(0, k.length).toLong)
+        case _ => bench[(Long, Long)](round, "pair", mode, i => { val h = hash(i); (h % 1000, h / 1000) }, k => k._1)

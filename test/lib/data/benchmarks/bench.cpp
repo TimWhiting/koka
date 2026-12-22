@@ -30,41 +30,61 @@ template <class F> static void report(const char* kt, const std::string& op, i64
   do { i64 acc = 0; total += batch(acc); if (n == 0) acc0 = acc; n += reps; } while (total < 2e8);
   printf("c++ %s %s %lld %lld %.0f (%lld) cpu=%.0f\n", kt, op.c_str(), n1, n2, total / n, acc0, cpu_ns / n);
 }
-template <class K> static void bench(const char* kt, bool consume) {
+template <class K> static void bench(const char* kt, const std::string& mode) {
   std::ifstream in("cases.txt"); std::string op; i64 n1, n2, s2;
+  std::set<std::pair<i64, i64>> shapes;
   while (in >> op >> n1 >> n2 >> s2) {
     i64 reps = std::max<i64>(3, 2000000 / (n1 + n2));
-    if (consume) {
-      // Fresh inputs for every repetition; each operation modifies its first set in place and both sets are destroyed inside the timed loop.
-      if (op == "fold" || op == "lookup" || op == "remove") {
+    // The consuming operations: each takes its sets by value, modifies the first in place, and destroys both.
+    auto one = [&](std::set<K> a) -> i64 {
+      if (op == "fold") { i64 s = 0; for (const K& x : a) s += Key<K>::num(x); return s & 1; }
+      if (op == "lookup") { i64 c = 0; for (i64 i = 1; i <= n1; i++) c += a.count(Key<K>::mk(i * 3)); return c; }
+      for (i64 i = 1; i <= n1; i++) a.erase(Key<K>::mk(i * 3 % n1 + 1));
+      return a.size();
+    };
+    auto two = [&](std::set<K> a, std::set<K> b) -> i64 {
+      if (op == "subset") return std::includes(b.begin(), b.end(), a.begin(), a.end()) ? 1 : 0;
+      if (op == "union") a.merge(b);
+      else if (op == "inter") std::erase_if(a, [&](const K& x) { return !b.count(x); });
+      else std::erase_if(a, [&](const K& x) { return b.count(x) > 0; });
+      return a.size();
+    };
+    bool single = op == "fold" || op == "lookup" || op == "remove";
+    bool pair = op == "union" || op == "inter" || op == "diff" || op == "subset";
+    if (mode == "consume") {
+      // Fresh inputs for every repetition, built before the clock starts; both sets are destroyed inside the timed loop.
+      if (single)
         report(kt, "c-" + op, n1, n2, reps, [&](i64& acc) {
           std::vector<std::set<K>> ins; ins.reserve(reps);
           for (i64 r = 0; r < reps; r++) ins.push_back(build<K>(1, n1));
           Clock c0;
-          for (auto& p : ins) {
-            std::set<K> a = std::move(p);
-            if (op == "fold") { i64 s = 0; for (const K& x : a) s += Key<K>::num(x); acc += s & 1; }
-            else if (op == "lookup") { for (i64 i = 1; i <= n1; i++) acc += a.count(Key<K>::mk(i * 3)); }
-            else { for (i64 i = 1; i <= n1; i++) a.erase(Key<K>::mk(i * 3 % n1 + 1)); acc += a.size(); }
+          for (auto& p : ins) acc += one(std::move(p));
+          return stop(c0);
+        });
+      else if (pair)
+        report(kt, "c-" + op, n1, n2, reps, [&](i64& acc) {
+          std::vector<std::pair<std::set<K>, std::set<K>>> ins; ins.reserve(reps);
+          for (i64 r = 0; r < reps; r++) ins.emplace_back(build<K>(1, n1), build<K>(s2, n2));
+          Clock c0;
+          for (auto& p : ins) acc += two(std::move(p.first), std::move(p.second));
+          return stop(c0);
+        });
+      continue;
+    }
+    if (mode == "life") {
+      // Each repetition builds its inputs, consumes them and destroys them, all inside the clock; `l-inputs` builds and destroys the same inputs alone, once per pair of sizes.
+      i64 m2 = single ? 0 : n2;
+      if ((single || pair) && shapes.insert({n1, m2}).second)
+        report(kt, "l-inputs", n1, m2, reps, [&](i64& acc) {
+          Clock c0;
+          for (i64 r = 0; r < reps; r++) {
+            std::set<K> a = build<K>(1, n1); acc += !a.empty();
+            if (m2 > 0) { std::set<K> b = build<K>(s2, n2); acc += !b.empty(); }
           }
           return stop(c0);
         });
-        continue;
-      }
-      if (op != "union" && op != "inter" && op != "diff") continue;
-      report(kt, "c-" + op, n1, n2, reps, [&](i64& acc) {
-        std::vector<std::pair<std::set<K>, std::set<K>>> ins; ins.reserve(reps);
-        for (i64 r = 0; r < reps; r++) ins.emplace_back(build<K>(1, n1), build<K>(s2, n2));
-        Clock c0;
-        for (auto& p : ins) {
-          std::set<K> a = std::move(p.first), b = std::move(p.second);
-          if (op == "union") a.merge(b);
-          else if (op == "inter") std::erase_if(a, [&](const K& x) { return !b.count(x); });
-          else std::erase_if(a, [&](const K& x) { return b.count(x) > 0; });
-          acc += a.size();
-        }
-        return stop(c0);
-      });
+      if (single) report(kt, "l-" + op, n1, n2, reps, [&](i64& acc) { Clock c0; for (i64 r = 0; r < reps; r++) acc += one(build<K>(1, n1)); return stop(c0); });
+      else if (pair) report(kt, "l-" + op, n1, n2, reps, [&](i64& acc) { Clock c0; for (i64 r = 0; r < reps; r++) acc += two(build<K>(1, n1), build<K>(s2, n2)); return stop(c0); });
       continue;
     }
     std::set<K> t1 = build<K>(1, n1), t2 = build<K>(s2, n2);
@@ -87,6 +107,7 @@ template <class K> static void bench(const char* kt, bool consume) {
   }
 }
 int main(int argc, char** argv) {
-  std::string kt = argv[1]; bool consume = argc > 2 && std::string(argv[2]) == "consume";
-  if (kt == "int") bench<i64>("int", consume); else if (kt == "str") bench<std::string>("str", consume); else bench<std::pair<i64,i64>>("pair", consume);
+  // The mode is the second argument: none (shared inputs), `consume` or `life`.
+  std::string kt = argv[1], mode = argc > 2 ? argv[2] : "";
+  if (kt == "int") bench<i64>("int", mode); else if (kt == "str") bench<std::string>("str", mode); else bench<std::pair<i64,i64>>("pair", mode);
 }

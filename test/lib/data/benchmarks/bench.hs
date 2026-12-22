@@ -73,9 +73,10 @@ timedCollected act = do
   modifyIORef' cpu (+ (c2 - c0))
   return (acc, t2 - t0)
 
-bench :: Ord k => String -> Bool -> (Int -> k) -> (k -> Int) -> IO ()
-bench kt consume mk num = do
+bench :: Ord k => String -> String -> (Int -> k) -> (k -> Int) -> IO ()
+bench kt mode mk num = do
   cases <- filter (not . null) . lines <$> readFile "cases.txt"
+  shapes <- newIORef []
   let build lo n = foldl' (flip S.insert) S.empty (map mk [lo .. lo + n - 1])
       run op t1 t2 n1 = case op of
         "remove" -> S.size (foldl' (\s i -> S.delete (mk (i * 3 `mod` n1 + 1)) s) t1 [1 .. n1])
@@ -93,15 +94,29 @@ bench kt consume mk num = do
         report kt ("c-" ++ op) n1 0 reps $ do
           ins <- mapM (\_ -> evaluate (build 1 n1)) [1 .. reps]
           timedCollected (sumIO (\x -> run op x x n1) ins)
-      runConsume op n1 n2 s2 reps = when (op `elem` ["union", "inter", "diff"]) $
+      runConsume op n1 n2 s2 reps = when (op `elem` ["union", "inter", "diff", "subset"]) $
         report kt ("c-" ++ op) n1 n2 reps $ do
           ins <- mapM (\_ -> do x <- evaluate (build 1 n1); y <- evaluate (build s2 n2); return (x, y)) [1 .. reps]
-          timedCollected (sumIO (\(x, y) -> S.size (case op of "union" -> S.union x y; "inter" -> S.intersection x y; _ -> S.difference x y)) ins)
+          timedCollected (sumIO (\(x, y) -> two op x y) ins)
+      two op x y = case op of "union" -> S.size (S.union x y); "inter" -> S.size (S.intersection x y); "diff" -> S.size (S.difference x y); _ -> if S.isSubsetOf x y then 1 else 0
+      nonEmpty x = if S.null x then 0 else 1
+      -- Each repetition builds its inputs and consumes them, all inside the clock, with the collector on its own schedule; `l-inputs` builds the same inputs alone, once per pair of sizes.
+      -- `pick r` makes each build depend on the repetition, so that GHC cannot share it.
+      runLife shapes op n1 n2 s2 reps = do
+        let single = op `elem` ["fold", "lookup", "remove"]
+            pair = op `elem` ["union", "inter", "diff", "subset"]
+            m2 = if single then 0 else n2
+        seen <- readIORef shapes
+        when ((single || pair) && (n1, m2) `notElem` seen) $ do
+          writeIORef shapes ((n1, m2) : seen)
+          report kt "l-inputs" n1 m2 reps $ timed (sumIO (\r -> nonEmpty (build (pick r 1) n1) + (if m2 > 0 then nonEmpty (build (pick r s2) n2) else 0)) [0 .. reps - 1])
+        when single $ report kt ("l-" ++ op) n1 n2 reps $ timed (sumIO (\r -> let x = build (pick r 1) n1 in run op x x n1) [0 .. reps - 1])
+        when pair $ report kt ("l-" ++ op) n1 n2 reps $ timed (sumIO (\r -> two op (build (pick r 1) n1) (build (pick r s2) n2)) [0 .. reps - 1])
   mapM_ (\line -> do
     let [op, a, b, c] = words line
         (n1, n2, s2) = (read a, read b, read c) :: (Int, Int, Int)
         reps = max 3 (2000000 `div` (n1 + n2))
-    if consume then runConsume op n1 n2 s2 reps else do
+    if mode == "consume" then runConsume op n1 n2 s2 reps else if mode == "life" then runLife shapes op n1 n2 s2 reps else do
       t1 <- evaluate (build 1 n1)
       t2 <- evaluate (build s2 n2)
       report kt op n1 n2 reps $ timed (sumIO (\r -> run op (pick r t1) (pick r t2) (pick r n1)) [0 .. reps - 1])) cases
@@ -110,8 +125,9 @@ main :: IO ()
 main = do
   args <- getArgs
   let kt = head args
-      consume = drop 1 args == ["consume"]
+      -- The mode is the second argument: none (shared inputs), `consume` or `life`.
+      mode = concat (take 1 (drop 1 args))
   case kt of
-    "int" -> bench "int" consume hash id
-    "str" -> bench "str" consume (\i -> T.pack ("key" ++ show (hash i))) T.length
-    _ -> bench "pair" consume (\i -> let h = hash i in (h `mod` 1000, h `div` 1000)) fst
+    "int" -> bench "int" mode hash id
+    "str" -> bench "str" mode (\i -> T.pack ("key" ++ show (hash i))) T.length
+    _ -> bench "pair" mode (\i -> let h = hash i in (h `mod` 1000, h `div` 1000)) fst

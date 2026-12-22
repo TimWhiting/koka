@@ -26,49 +26,68 @@ public class Bench {
   // Another full collection, before the clock starts, reclaims the garbage left by building the inputs.
   static long collect(long[] c0) { long g = System.nanoTime(); System.gc(); gcNs += System.nanoTime() - g; return stop(c0); }
   static <K extends Comparable<K>> TreeSet<K> build(LongFunction<K> mk, long lo, long n) { TreeSet<K> s = new TreeSet<>(); for (long i = lo; i < lo + n; i++) s.add(mk.apply(i)); return s; }
-  static <K extends Comparable<K>> void bench(String kt, boolean consume, LongFunction<K> mk, ToLongFunction<K> num) throws Exception {
+  // The consuming operations: each modifies its first set in place, after which both sets are garbage.
+  static <K extends Comparable<K>> long one(String op, TreeSet<K> a, long n1, LongFunction<K> mk, ToLongFunction<K> num) {
+    switch (op) {
+      case "fold": { long s = 0; for (K x : a) s += num.applyAsLong(x); return s & 1; }
+      case "lookup": { long c = 0; for (long i = 1; i <= n1; i++) if (a.contains(mk.apply(i * 3))) c++; return c; }
+      default: for (long i = 1; i <= n1; i++) a.remove(mk.apply(i * 3 % n1 + 1)); return a.size();
+    }
+  }
+  static <K extends Comparable<K>> long two(String op, TreeSet<K> a, TreeSet<K> b) {
+    switch (op) {
+      case "union": a.addAll(b); return a.size();
+      case "inter": a.retainAll(b); return a.size();
+      case "diff": a.removeAll(b); return a.size();
+      default: return b.containsAll(a) ? 1 : 0;
+    }
+  }
+  static <K extends Comparable<K>> void bench(String kt, String mode, LongFunction<K> mk, ToLongFunction<K> num) throws Exception {
     List<String> cases = Files.readAllLines(Paths.get("cases.txt"));
-    for (int round = 0; round < 2; round++) for (String line : cases) {
+    for (int round = 0; round < 2; round++) {
+    Set<String> shapes = new HashSet<>();
+    for (String line : cases) {
       String[] w = line.trim().split("\\s+"); if (w.length < 4) continue; String op = w[0];
       long n1 = Long.parseLong(w[1]), n2 = Long.parseLong(w[2]), s2 = Long.parseLong(w[3]);
       long reps = Math.max(3, 2000000 / (n1 + n2));
-      if (consume) {
-        // Fresh inputs for every repetition; each operation modifies its first set in place, and both become garbage inside the timed loop, which collects them at its end.
-        if (op.equals("fold") || op.equals("lookup") || op.equals("remove")) {
+      boolean single = op.equals("fold") || op.equals("lookup") || op.equals("remove");
+      boolean pair = op.equals("union") || op.equals("inter") || op.equals("diff") || op.equals("subset");
+      if (mode.equals("consume")) {
+        // Fresh inputs for every repetition, built before the clock starts; each operation modifies its first set in place, and both become garbage inside the timed loop, which collects them at its end.
+        if (single)
           report(round, kt, "c-" + op, n1, n2, reps, acc -> {
             List<TreeSet<K>> as = new ArrayList<>();
             for (long r = 0; r < reps; r++) as.add(build(mk, 1, n1));
             System.gc();
             long[] c0 = start();
-            for (int r = 0; r < reps; r++) {
-              TreeSet<K> a = as.set(r, null);
-              switch (op) {
-                case "fold": { long s = 0; for (K x : a) s += num.applyAsLong(x); acc[0] += s & 1; break; }
-                case "lookup": for (long i = 1; i <= n1; i++) if (a.contains(mk.apply(i * 3))) acc[0]++; break;
-                default: for (long i = 1; i <= n1; i++) a.remove(mk.apply(i * 3 % n1 + 1)); acc[0] += a.size();
-              }
-            }
+            for (int r = 0; r < reps; r++) acc[0] += one(op, as.set(r, null), n1, mk, num);
             return collect(c0);
           });
-          continue;
-        }
-        if (!op.equals("union") && !op.equals("inter") && !op.equals("diff")) continue;
-        report(round, kt, "c-" + op, n1, n2, reps, acc -> {
-          List<TreeSet<K>> as = new ArrayList<>(), bs = new ArrayList<>();
-          for (long r = 0; r < reps; r++) { as.add(build(mk, 1, n1)); bs.add(build(mk, s2, n2)); }
-          System.gc();
-          long[] c0 = start();
-          for (int r = 0; r < reps; r++) {
-            TreeSet<K> a = as.set(r, null), b = bs.set(r, null);
-            switch (op) {
-              case "union": a.addAll(b); break;
-              case "inter": a.retainAll(b); break;
-              default: a.removeAll(b);
+        else if (pair)
+          report(round, kt, "c-" + op, n1, n2, reps, acc -> {
+            List<TreeSet<K>> as = new ArrayList<>(), bs = new ArrayList<>();
+            for (long r = 0; r < reps; r++) { as.add(build(mk, 1, n1)); bs.add(build(mk, s2, n2)); }
+            System.gc();
+            long[] c0 = start();
+            for (int r = 0; r < reps; r++) acc[0] += two(op, as.set(r, null), bs.set(r, null));
+            return collect(c0);
+          });
+        continue;
+      }
+      if (mode.equals("life")) {
+        // Each repetition builds its inputs and consumes them, all inside the clock, with the collector on its own schedule; `l-inputs` builds the same inputs alone, once per pair of sizes.
+        long m2 = single ? 0 : n2;
+        if ((single || pair) && shapes.add(n1 + "/" + m2))
+          report(round, kt, "l-inputs", n1, m2, reps, acc -> {
+            long[] c0 = start();
+            for (long r = 0; r < reps; r++) {
+              acc[0] += build(mk, 1, n1).isEmpty() ? 0 : 1;
+              if (m2 > 0) acc[0] += build(mk, s2, n2).isEmpty() ? 0 : 1;
             }
-            acc[0] += a.size();
-          }
-          return collect(c0);
-        });
+            return stop(c0);
+          });
+        if (single) report(round, kt, "l-" + op, n1, n2, reps, acc -> { long[] c0 = start(); for (long r = 0; r < reps; r++) acc[0] += one(op, build(mk, 1, n1), n1, mk, num); return stop(c0); });
+        else if (pair) report(round, kt, "l-" + op, n1, n2, reps, acc -> { long[] c0 = start(); for (long r = 0; r < reps; r++) acc[0] += two(op, build(mk, 1, n1), build(mk, s2, n2)); return stop(c0); });
         continue;
       }
       TreeSet<K> t1 = build(mk, 1, n1), t2 = build(mk, s2, n2);
@@ -91,13 +110,15 @@ public class Bench {
         return op.equals("remove") ? removed : stop(t0);
       });
     }
+    }
   }
   public static void main(String[] a) throws Exception {
-    boolean consume = a.length > 1 && a[1].equals("consume");
+    // The mode is the second argument: none (shared inputs), `consume` or `life`.
+    String mode = a.length > 1 ? a[1] : "";
     switch (a[0]) {
-      case "int": bench("int", consume, i -> hash(i), k -> k); break;
-      case "str": bench("str", consume, i -> "key" + hash(i), k -> k.codePointCount(0, k.length())); break;
-      default: bench("pair", consume, i -> { long h = hash(i); return new Pair(h % 1000, h / 1000); }, k -> k.a());
+      case "int": bench("int", mode, i -> hash(i), k -> k); break;
+      case "str": bench("str", mode, i -> "key" + hash(i), k -> k.codePointCount(0, k.length())); break;
+      default: bench("pair", mode, i -> { long h = hash(i); return new Pair(h % 1000, h / 1000); }, k -> k.a());
     }
   }
 }
