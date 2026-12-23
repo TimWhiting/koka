@@ -190,6 +190,7 @@ renE global ren expr
       Call f ts vs -> Call f (map tyA ts) vs
       Jump j ts vs -> Jump j (map tyA ts) vs
       LetCast v b x e -> LetCast v (tyA b) x e   -- of a value that is not a variable
+      Part z b i s x e -> Part z b i (scanPart (tyV (VType s (RProd [])))) x e
       _ -> expr
 
 renV :: Global -> Ren -> Visit R

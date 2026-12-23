@@ -109,6 +109,7 @@ programTypes prog = concatMap sig (M.elems (progSigs prog)) ++ concatMap def (pr
                      Jump _ ts _ -> concatMap at ts
                      Call _ ts _ -> concatMap at ts
                      LetCast _ b _ _ -> at b
+                     Part _ _ _ s _ _ -> [VType s (RProd [])]
                      Gen vs _ -> vars vs
                      Unpack _ vs _ _ -> vars vs
                      _ -> []

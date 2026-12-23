@@ -162,6 +162,7 @@ mentionedE e = annotations ++ getConst (descendE (Const . (:[])) (Inspect mentio
           LetCast _ b _ _ -> mentionedT (VType (SPtr b) (RProd []))
           Join _ _ ps _ _ -> concatMap mentionedT [t | (_,_,t) <- ps]
           JoinRec t ds _ -> concatMap mentionedT (t : [t' | d <- ds, (_,_,t') <- joinParams d])
+          Part _ _ _ s _ _ -> mentionedT (VType s (RProd []))
           _ -> []
 
 mentionedV :: VVal -> [Path]
@@ -383,6 +384,7 @@ substTypesE sub expr
       JoinRec t ds e        -> JoinRec (subst sub t) [d{ joinParams = [(x,m,subst sub t') | (x,m,t') <- joinParams d] } | d <- ds] e
       Jump j ts vs          -> Jump j (map (subst sub) ts) vs
       LetCast v b x e       -> LetCast v (subst sub b) x e
+      Part z b i s x e      -> Part z b i (subst sub s) x e
       _                     -> expr
 
 substTypesV :: Sub -> VVal -> VVal
@@ -641,6 +643,7 @@ substStepWith renameRoot recur scope sub expr
       LetCast v b x e -> LetCast v (substAType sub b) x e
       Join j tvs ps e1 e2 -> Join j tvs (params ps) e1 e2
       JoinRec t ds e -> JoinRec (substVType sub t) [d{ joinParams = params (joinParams d) } | d <- ds] e
+      Part z b i s x e -> Part z b i (scanPart (substVType sub (VType s (RProd [])))) x e
       _ -> expr
     params ps = let sub' = hide (paramPaths ps) sub in [(x,m,substVType sub' t) | (x,m,t) <- ps]
     operands = case substituted of
@@ -820,6 +823,7 @@ tvarsE bound expr
       Call _ ts _        -> concatMap ftv ts
       Jump _ ts _        -> concatMap ftv ts
       LetCast _ b _ _    -> ftv b
+      Part _ _ _ s _ _   -> ftv s
       _                  -> []
 
 tvarsV :: S.Set TVar -> VVal -> [TVar]
