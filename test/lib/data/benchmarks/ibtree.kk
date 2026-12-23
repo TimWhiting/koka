@@ -454,11 +454,9 @@ fun keys-member(^s : btree<k>, i : int32, ^t : btree<k>, ^?cmp : (k,k) -> <div|e
 
 // An in-order position: key `i` of node `t` is next, and `up` continues after it.
 // In an inner node, the children before key `i` have been visited.
-// `Start` holds both trees before the walk begins.
 type cursor<k>
   Done
   At(t : btree<k>, i : int32, n : int32, up : cursor<k>)
-  Start(t1 : btree<k>, t2 : btree<k>)
 
 // The position of the smallest key of `t`, continuing with `up`.
 fun first(t : btree<k>, up : cursor<k>) : div cursor<k>
@@ -467,7 +465,8 @@ fun first(t : btree<k>, up : cursor<k>) : div cursor<k>
   elif t.is-leaf then At(t, 0.int32, n, up)
   else first(t.kid-at(0.int32), At(t, 0.int32, n, up))
 
-fun next(c : cursor<k>) : div cursor<k>
+// Out of line: inlined into `subset-walk`, its read of a child and the move of `t` into a cursor fail the typed backend's linearity check, which rejects a duplicated slot read passed to a join point that consumes the slot's owner.
+noinline fun next(c : cursor<k>) : div cursor<k>
   match c
     At(t, i, n, up) ->
       if t.is-leaf then (if i + 1.int32 < n then At(t, i + 1.int32, n, up) else up)
@@ -570,16 +569,23 @@ fun diff-go(c1 : cursor<k>, c2 : cursor<k>, sp : spine<k>, ^?cmp : (k,k) -> <div
       _ -> emit-rest(c1, sp)
     _ -> sp
 
-fun subset-walk(c1 : cursor<k>, c2 : cursor<k>, ^?cmp : (k,k) -> <div|e> order) : <div|e> bool
-  match c1
-    Start(t1, t2) -> subset-walk(first(t1, Done), first(t2, Done))
-    Done -> True
-    At(t1, i1, _, _) -> match c2
-      At(t2, i2, _, _) -> match cmp(t1.key-at(i1), t2.key-at(i2))
-        Lt -> False
-        Eq -> subset-walk(c1.next, c2.next)
-        Gt -> subset-walk(c1, c2.next)
-      _ -> False
+// The merge walk of `is-subset-of`, with each tree's position unpacked as key `i` of the `n` keys of node `t` below the positions `up`.
+// Within a leaf a step is an index increment; a cursor is built only to leave the leaf.
+fun subset-walk(t1 : btree<k>, i1 : int32, n1 : int32, up1 : cursor<k>, t2 : btree<k>, i2 : int32, n2 : int32, up2 : cursor<k>, ^?cmp : (k,k) -> <div|e> order) : <div|e> bool
+  match cmp(t1.key-at(i1), t2.key-at(i2))
+    Lt -> False
+    Gt ->
+      if t2.is-leaf && i2 + 1.int32 < n2 then subset-walk(t1, i1, n1, up1, t2, i2 + 1.int32, n2, up2)
+      else match next(At(t2, i2, n2, up2))
+        At(u2, j2, m2, v2) -> subset-walk(t1, i1, n1, up1, u2, j2, m2, v2)
+        _ -> False
+    Eq ->
+      if t1.is-leaf && i1 + 1.int32 < n1 && t2.is-leaf && i2 + 1.int32 < n2 then subset-walk(t1, i1 + 1.int32, n1, up1, t2, i2 + 1.int32, n2, up2)
+      else match next(At(t1, i1, n1, up1))
+        At(u1, j1, m1, v1) -> match next(At(t2, i2, n2, up2))
+          At(u2, j2, m2, v2) -> subset-walk(u1, j1, m1, v1, u2, j2, m2, v2)
+          _ -> False
+        _ -> True
 
 pub fun is-subset-of(^t1 : btree<k>, ^t2 : btree<k>, ^?cmp : (k,k) -> <div|e> order) : <div|e> bool
   if t1.is-empty then True
@@ -590,7 +596,11 @@ pub fun is-subset-of(^t1 : btree<k>, ^t2 : btree<k>, ^?cmp : (k,k) -> <div|e> or
     elif cmp(t1.max-key, t2.max-key) == Gt then False
     elif !t2.member(m1) then False
     elif much-smaller(t1, t2) then narrow-subset(t1, t2, m1, m1, False, False, -1.int32)
-    else subset-walk(Start(t1, t2), Done)
+    else match first(t1, Done)
+      At(u1, i1, n1, v1) -> match first(t2, Done)
+        At(u2, i2, n2, v2) -> subset-walk(u1, i1, n1, v1, u2, i2, n2, v2)
+        _ -> False
+      _ -> True
 
 // The tree's B-tree invariants: ascending keys, all leaves at one depth, and node sizes within bounds below the root.
 pub fun is-valid(^t : btree<k>, ^?cmp : (k,k) -> <div|e> order) : <div|e> bool
