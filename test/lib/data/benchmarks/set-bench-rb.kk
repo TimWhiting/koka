@@ -18,6 +18,10 @@ extern import
 extern cpu-ns() : ndet int64
   c inline "bench_cpu_ns()"
 
+// `z` with `f` applied to it for each of `lo` to `hi` in turn: a loop, where `list(lo, hi).foldl` would first allocate the list inside the timer.
+fun fold-ints(lo : int, hi : int, z : a, f : (a, int) -> <div|e> a) : <div|e> a
+  if lo > hi then z else fold-ints(lo + 1, hi, f(z, lo), f)
+
 fun hash(i : int) : int
   (i * 7919) % 10000019
 
@@ -56,11 +60,10 @@ fun report-batches(kt : string, op : string, n1 : int, n2 : int, reps : int, bat
 
 fun report(kt : string, op : string, n1 : int, n2 : int, reps : int, f : () -> <ndet,div> int) : <console,ndet,div> ()
   report-batches(kt, op, n1, n2, reps) fn()
-    var acc := 0
     val c0 = cpu-ns()
-    val (d, _) = elapsed
-      for(1, reps) fn(_)
-        acc := acc + f()
+    val t0 = ticks()
+    val acc = fold-ints(1, reps, 0, fn(acc, _) acc + f())
+    val d = ticks() - t0
     val c1 = cpu-ns()
     (acc, d.nano-seconds, (c1 - c0).int)
 
@@ -123,9 +126,9 @@ fun new-shape(cs : list<(string, int, int, int)>, i : int) : maybe<(int, int)>
 
 fun bench-int(kt : string, mode : string) : <console,ndet,div,fsys,exn> ()
   fun tbuild(lo : int, n : int)
-    list(lo, lo + n - 1).foldl(Leaf, fn(t, i) cmp/insert(t, mk-int(i), (), Done))
+    fold-ints(lo, lo + n - 1, Leaf, fn(t, i) cmp/insert(t, mk-int(i), (), Done))
   fun pbuild(n : int)
-    list(1, n).foldl(pr/rbtree/empty, fn(t, i) pr/insert-with(t, mk-int(i), (), fn(_, v) v))
+    fold-ints(1, n, pr/rbtree/empty, fn(t, i) pr/insert-with(t, mk-int(i), (), fn(_, v) v))
   val cs = cases()
   cs.foreach-indexed fn(i, (op, n1, n2, s2))
     val reps = max(3, 2000000 / (n1 + n2))
@@ -134,46 +137,45 @@ fun bench-int(kt : string, mode : string) : <console,ndet,div,fsys,exn> ()
         Just((m1, m2)) -> report-inputs(kt, m1, m2, reps, fn() { val t = tbuild(1, n1); if t.is-leaf then 0 else 1 }, fn() { val t = tbuild(s2, n2); if t.is-leaf then 0 else 1 })
         Nothing -> ()
       if op == "fold" then ["fold", "fold-owned"].foreach fn(v)
-        report-consume-each(mode, kt, v, n1, n2, reps, fn() tbuild(1, n1)) fn(a)
-          if v == "fold" then a.bfold(0, fn(s, x) s + num-int(x)) % 2 else a.ofold(0, fn(s, x) s + num-int(x)) % 2
+        val g : rbsets/rbtree<int,()> -> <ndet,div> int = if v == "fold" then fn(a) a.bfold(0, fn(s, x) s + num-int(x)) % 2 else fn(a) a.ofold(0, fn(s, x) s + num-int(x)) % 2
+        report-consume-each(mode, kt, v, n1, n2, reps, fn() tbuild(1, n1), g)
       elif op == "lookup" then
         report-consume-each(mode, kt, op, n1, n2, reps, fn() tbuild(1, n1)) fn(a)
-          list(1, n1).foldl(0, fn(c, i) if a.member(mk-int(i * 3)) then c + 1 else c)
+          fold-ints(1, n1, 0, fn(c, i) if a.member(mk-int(i * 3)) then c + 1 else c)
       elif op == "remove" then
         report-consume-each(mode, kt, op, n1, n2, reps, fn() pbuild(n1)) fn(a)
-          if list(1, n1).foldl(a, fn(t, i) pr/remove(t, mk-int(i * 3 % n1 + 1))).pr/rbtree/is-empty then 0 else 1
+          if fold-ints(1, n1, a, fn(t, i) pr/remove(t, mk-int(i * 3 % n1 + 1))).pr/rbtree/is-empty then 0 else 1
       elif ["union", "inter", "diff", "subset"].any(fn(o) o == op) then
-        report-consume-each(mode, kt, op, n1, n2, reps, fn() (tbuild(1, n1), tbuild(s2, n2))) fn(p)
-          match p
-            (a, b) -> match op
-              "subset" -> if p/is-subset-of(a, b) then 1 else 0
-              "union" -> s/union(a, b).bh
-              "inter" -> n/intersection(a, b).bh
-              _ -> n/difference(a, b).bh
+        val g : ((rbsets/rbtree<int,()>, rbsets/rbtree<int,()>)) -> <ndet,div> int = match op
+          "subset" -> fn(p) { val (a, b) = p; if p/is-subset-of(a, b) then 1 else 0 }
+          "union" -> fn(p) { val (a, b) = p; s/union(a, b).bh }
+          "inter" -> fn(p) { val (a, b) = p; n/intersection(a, b).bh }
+          _ -> fn(p) { val (a, b) = p; n/difference(a, b).bh }
+        report-consume-each(mode, kt, op, n1, n2, reps, fn() (tbuild(1, n1), tbuild(s2, n2)), g)
     else
       val t1 = tbuild(1, n1)
       val t2 = tbuild(s2, n2)
       val pt1 = if op == "remove" then pbuild(n1) else pr/rbtree/empty
       val vs = if op == "fold" then ["fold", "fold-owned"] else [op]
       vs.foreach fn(v)
-        report(kt, v, n1, n2, reps) fn()
-          match v
-            "build" -> tbuild(1, n1).bh
-            "lookup" -> list(1, n1).foldl(0, fn(c, i) if t1.member(mk-int(i * 3)) then c + 1 else c)
-            "remove" -> if list(1, n1).foldl(pt1, fn(t, i) pr/remove(t, mk-int(i * 3 % n1 + 1))).pr/rbtree/is-empty then 1 else 0
-            "fold" -> t1.bfold(0, fn(s, x) s + num-int(x)) % 2
-            "fold-owned" -> t1.ofold(0, fn(s, x) s + num-int(x)) % 2
-            "union" -> s/union(t1, t2).bh
-            "inter" -> n/intersection(t1, t2).bh
-            "diff" -> n/difference(t1, t2).bh
-            _ -> if p/is-subset-of(t1, t2) then 1 else 0
+        val g : () -> <ndet,div> int = match v
+          "build" -> fn() tbuild(1, n1).bh
+          "lookup" -> fn() fold-ints(1, n1, 0, fn(c, i) if t1.member(mk-int(i * 3)) then c + 1 else c)
+          "remove" -> fn() if fold-ints(1, n1, pt1, fn(t, i) pr/remove(t, mk-int(i * 3 % n1 + 1))).pr/rbtree/is-empty then 1 else 0
+          "fold" -> fn() t1.bfold(0, fn(s, x) s + num-int(x)) % 2
+          "fold-owned" -> fn() t1.ofold(0, fn(s, x) s + num-int(x)) % 2
+          "union" -> fn() s/union(t1, t2).bh
+          "inter" -> fn() n/intersection(t1, t2).bh
+          "diff" -> fn() n/difference(t1, t2).bh
+          _ -> fn() if p/is-subset-of(t1, t2) then 1 else 0
+        report(kt, v, n1, n2, reps, g)
 
 
 fun bench-str(kt : string, mode : string) : <console,ndet,div,fsys,exn> ()
   fun tbuild(lo : int, n : int)
-    list(lo, lo + n - 1).foldl(Leaf, fn(t, i) cmp/insert(t, mk-str(i), (), Done))
+    fold-ints(lo, lo + n - 1, Leaf, fn(t, i) cmp/insert(t, mk-str(i), (), Done))
   fun pbuild(n : int)
-    list(1, n).foldl(pr/rbtree/empty, fn(t, i) pr/insert-with(t, mk-str(i), (), fn(_, v) v))
+    fold-ints(1, n, pr/rbtree/empty, fn(t, i) pr/insert-with(t, mk-str(i), (), fn(_, v) v))
   val cs = cases()
   cs.foreach-indexed fn(i, (op, n1, n2, s2))
     val reps = max(3, 2000000 / (n1 + n2))
@@ -182,46 +184,45 @@ fun bench-str(kt : string, mode : string) : <console,ndet,div,fsys,exn> ()
         Just((m1, m2)) -> report-inputs(kt, m1, m2, reps, fn() { val t = tbuild(1, n1); if t.is-leaf then 0 else 1 }, fn() { val t = tbuild(s2, n2); if t.is-leaf then 0 else 1 })
         Nothing -> ()
       if op == "fold" then ["fold", "fold-owned"].foreach fn(v)
-        report-consume-each(mode, kt, v, n1, n2, reps, fn() tbuild(1, n1)) fn(a)
-          if v == "fold" then a.bfold(0, fn(s, x) s + num-str(x)) % 2 else a.ofold(0, fn(s, x) s + num-str(x)) % 2
+        val g : rbsets/rbtree<string,()> -> <ndet,div> int = if v == "fold" then fn(a) a.bfold(0, fn(s, x) s + num-str(x)) % 2 else fn(a) a.ofold(0, fn(s, x) s + num-str(x)) % 2
+        report-consume-each(mode, kt, v, n1, n2, reps, fn() tbuild(1, n1), g)
       elif op == "lookup" then
         report-consume-each(mode, kt, op, n1, n2, reps, fn() tbuild(1, n1)) fn(a)
-          list(1, n1).foldl(0, fn(c, i) if a.member(mk-str(i * 3)) then c + 1 else c)
+          fold-ints(1, n1, 0, fn(c, i) if a.member(mk-str(i * 3)) then c + 1 else c)
       elif op == "remove" then
         report-consume-each(mode, kt, op, n1, n2, reps, fn() pbuild(n1)) fn(a)
-          if list(1, n1).foldl(a, fn(t, i) pr/remove(t, mk-str(i * 3 % n1 + 1))).pr/rbtree/is-empty then 0 else 1
+          if fold-ints(1, n1, a, fn(t, i) pr/remove(t, mk-str(i * 3 % n1 + 1))).pr/rbtree/is-empty then 0 else 1
       elif ["union", "inter", "diff", "subset"].any(fn(o) o == op) then
-        report-consume-each(mode, kt, op, n1, n2, reps, fn() (tbuild(1, n1), tbuild(s2, n2))) fn(p)
-          match p
-            (a, b) -> match op
-              "subset" -> if p/is-subset-of(a, b) then 1 else 0
-              "union" -> s/union(a, b).bh
-              "inter" -> n/intersection(a, b).bh
-              _ -> n/difference(a, b).bh
+        val g : ((rbsets/rbtree<string,()>, rbsets/rbtree<string,()>)) -> <ndet,div> int = match op
+          "subset" -> fn(p) { val (a, b) = p; if p/is-subset-of(a, b) then 1 else 0 }
+          "union" -> fn(p) { val (a, b) = p; s/union(a, b).bh }
+          "inter" -> fn(p) { val (a, b) = p; n/intersection(a, b).bh }
+          _ -> fn(p) { val (a, b) = p; n/difference(a, b).bh }
+        report-consume-each(mode, kt, op, n1, n2, reps, fn() (tbuild(1, n1), tbuild(s2, n2)), g)
     else
       val t1 = tbuild(1, n1)
       val t2 = tbuild(s2, n2)
       val pt1 = if op == "remove" then pbuild(n1) else pr/rbtree/empty
       val vs = if op == "fold" then ["fold", "fold-owned"] else [op]
       vs.foreach fn(v)
-        report(kt, v, n1, n2, reps) fn()
-          match v
-            "build" -> tbuild(1, n1).bh
-            "lookup" -> list(1, n1).foldl(0, fn(c, i) if t1.member(mk-str(i * 3)) then c + 1 else c)
-            "remove" -> if list(1, n1).foldl(pt1, fn(t, i) pr/remove(t, mk-str(i * 3 % n1 + 1))).pr/rbtree/is-empty then 1 else 0
-            "fold" -> t1.bfold(0, fn(s, x) s + num-str(x)) % 2
-            "fold-owned" -> t1.ofold(0, fn(s, x) s + num-str(x)) % 2
-            "union" -> s/union(t1, t2).bh
-            "inter" -> n/intersection(t1, t2).bh
-            "diff" -> n/difference(t1, t2).bh
-            _ -> if p/is-subset-of(t1, t2) then 1 else 0
+        val g : () -> <ndet,div> int = match v
+          "build" -> fn() tbuild(1, n1).bh
+          "lookup" -> fn() fold-ints(1, n1, 0, fn(c, i) if t1.member(mk-str(i * 3)) then c + 1 else c)
+          "remove" -> fn() if fold-ints(1, n1, pt1, fn(t, i) pr/remove(t, mk-str(i * 3 % n1 + 1))).pr/rbtree/is-empty then 1 else 0
+          "fold" -> fn() t1.bfold(0, fn(s, x) s + num-str(x)) % 2
+          "fold-owned" -> fn() t1.ofold(0, fn(s, x) s + num-str(x)) % 2
+          "union" -> fn() s/union(t1, t2).bh
+          "inter" -> fn() n/intersection(t1, t2).bh
+          "diff" -> fn() n/difference(t1, t2).bh
+          _ -> fn() if p/is-subset-of(t1, t2) then 1 else 0
+        report(kt, v, n1, n2, reps, g)
 
 
 fun bench-pair(kt : string, mode : string) : <console,ndet,div,fsys,exn> ()
   fun tbuild(lo : int, n : int)
-    list(lo, lo + n - 1).foldl(Leaf, fn(t, i) cmp/insert(t, mk-pair(i), (), Done))
+    fold-ints(lo, lo + n - 1, Leaf, fn(t, i) cmp/insert(t, mk-pair(i), (), Done))
   fun pbuild(n : int)
-    list(1, n).foldl(pr/rbtree/empty, fn(t, i) pr/insert-with(t, mk-pair(i), (), fn(_, v) v))
+    fold-ints(1, n, pr/rbtree/empty, fn(t, i) pr/insert-with(t, mk-pair(i), (), fn(_, v) v))
   val cs = cases()
   cs.foreach-indexed fn(i, (op, n1, n2, s2))
     val reps = max(3, 2000000 / (n1 + n2))
@@ -230,39 +231,38 @@ fun bench-pair(kt : string, mode : string) : <console,ndet,div,fsys,exn> ()
         Just((m1, m2)) -> report-inputs(kt, m1, m2, reps, fn() { val t = tbuild(1, n1); if t.is-leaf then 0 else 1 }, fn() { val t = tbuild(s2, n2); if t.is-leaf then 0 else 1 })
         Nothing -> ()
       if op == "fold" then ["fold", "fold-owned"].foreach fn(v)
-        report-consume-each(mode, kt, v, n1, n2, reps, fn() tbuild(1, n1)) fn(a)
-          if v == "fold" then a.bfold(0, fn(s, x) s + num-pair(x)) % 2 else a.ofold(0, fn(s, x) s + num-pair(x)) % 2
+        val g : rbsets/rbtree<(int, int),()> -> <ndet,div> int = if v == "fold" then fn(a) a.bfold(0, fn(s, x) s + num-pair(x)) % 2 else fn(a) a.ofold(0, fn(s, x) s + num-pair(x)) % 2
+        report-consume-each(mode, kt, v, n1, n2, reps, fn() tbuild(1, n1), g)
       elif op == "lookup" then
         report-consume-each(mode, kt, op, n1, n2, reps, fn() tbuild(1, n1)) fn(a)
-          list(1, n1).foldl(0, fn(c, i) if a.member(mk-pair(i * 3)) then c + 1 else c)
+          fold-ints(1, n1, 0, fn(c, i) if a.member(mk-pair(i * 3)) then c + 1 else c)
       elif op == "remove" then
         report-consume-each(mode, kt, op, n1, n2, reps, fn() pbuild(n1)) fn(a)
-          if list(1, n1).foldl(a, fn(t, i) pr/remove(t, mk-pair(i * 3 % n1 + 1))).pr/rbtree/is-empty then 0 else 1
+          if fold-ints(1, n1, a, fn(t, i) pr/remove(t, mk-pair(i * 3 % n1 + 1))).pr/rbtree/is-empty then 0 else 1
       elif ["union", "inter", "diff", "subset"].any(fn(o) o == op) then
-        report-consume-each(mode, kt, op, n1, n2, reps, fn() (tbuild(1, n1), tbuild(s2, n2))) fn(p)
-          match p
-            (a, b) -> match op
-              "subset" -> if p/is-subset-of(a, b) then 1 else 0
-              "union" -> s/union(a, b).bh
-              "inter" -> n/intersection(a, b).bh
-              _ -> n/difference(a, b).bh
+        val g : ((rbsets/rbtree<(int, int),()>, rbsets/rbtree<(int, int),()>)) -> <ndet,div> int = match op
+          "subset" -> fn(p) { val (a, b) = p; if p/is-subset-of(a, b) then 1 else 0 }
+          "union" -> fn(p) { val (a, b) = p; s/union(a, b).bh }
+          "inter" -> fn(p) { val (a, b) = p; n/intersection(a, b).bh }
+          _ -> fn(p) { val (a, b) = p; n/difference(a, b).bh }
+        report-consume-each(mode, kt, op, n1, n2, reps, fn() (tbuild(1, n1), tbuild(s2, n2)), g)
     else
       val t1 = tbuild(1, n1)
       val t2 = tbuild(s2, n2)
       val pt1 = if op == "remove" then pbuild(n1) else pr/rbtree/empty
       val vs = if op == "fold" then ["fold", "fold-owned"] else [op]
       vs.foreach fn(v)
-        report(kt, v, n1, n2, reps) fn()
-          match v
-            "build" -> tbuild(1, n1).bh
-            "lookup" -> list(1, n1).foldl(0, fn(c, i) if t1.member(mk-pair(i * 3)) then c + 1 else c)
-            "remove" -> if list(1, n1).foldl(pt1, fn(t, i) pr/remove(t, mk-pair(i * 3 % n1 + 1))).pr/rbtree/is-empty then 1 else 0
-            "fold" -> t1.bfold(0, fn(s, x) s + num-pair(x)) % 2
-            "fold-owned" -> t1.ofold(0, fn(s, x) s + num-pair(x)) % 2
-            "union" -> s/union(t1, t2).bh
-            "inter" -> n/intersection(t1, t2).bh
-            "diff" -> n/difference(t1, t2).bh
-            _ -> if p/is-subset-of(t1, t2) then 1 else 0
+        val g : () -> <ndet,div> int = match v
+          "build" -> fn() tbuild(1, n1).bh
+          "lookup" -> fn() fold-ints(1, n1, 0, fn(c, i) if t1.member(mk-pair(i * 3)) then c + 1 else c)
+          "remove" -> fn() if fold-ints(1, n1, pt1, fn(t, i) pr/remove(t, mk-pair(i * 3 % n1 + 1))).pr/rbtree/is-empty then 1 else 0
+          "fold" -> fn() t1.bfold(0, fn(s, x) s + num-pair(x)) % 2
+          "fold-owned" -> fn() t1.ofold(0, fn(s, x) s + num-pair(x)) % 2
+          "union" -> fn() s/union(t1, t2).bh
+          "inter" -> fn() n/intersection(t1, t2).bh
+          "diff" -> fn() n/difference(t1, t2).bh
+          _ -> fn() if p/is-subset-of(t1, t2) then 1 else 0
+        report(kt, v, n1, n2, reps, g)
 
 
 fun main()
