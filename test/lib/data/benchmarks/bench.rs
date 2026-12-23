@@ -45,7 +45,9 @@ fn consume_two<K: Ord>(op: &str, mut a: BTreeSet<K>, mut b: BTreeSet<K>) -> i64 
   }
 }
 // `mk` and `num` are type parameters, not fn pointers, so that every call to them is static however the timed closures are inlined.
-fn build<K: Ord, M: Fn(i64) -> K + Copy>(mk: M, lo: i64, n: i64) -> BTreeSet<K> { (lo..lo + n).map(mk).collect() }
+// Inputs are built by inserting one key at a time, in hash order, as in every other column.
+// `collect` would sort the keys and bulk-load full nodes: a faster build, and a denser tree than any other column's.
+fn build<K: Ord, M: Fn(i64) -> K + Copy>(mk: M, lo: i64, n: i64) -> BTreeSet<K> { let mut s = BTreeSet::new(); for i in lo..lo + n { s.insert(mk(i)); } s }
 fn bench<K: Ord + Clone, M: Fn(i64) -> K + Copy, N: Fn(&K) -> i64 + Copy>(kt: &str, mode: &str, mk: M, num: N) {
   assert_eq!(mode, MODE, "this binary was built for mode {:?}", MODE);
   let cases = std::fs::read_to_string("cases.txt").unwrap();
