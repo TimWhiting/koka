@@ -23,24 +23,32 @@ fn report(kt: &str, op: &str, n1: i64, n2: i64, reps: i64, mut batch: impl FnMut
   }
   println!("rust {} {} {} {} {:.0} ({}) cpu={:.0}", kt, op, n1, n2, total as f64 / n as f64, acc0, CPU_NS.load(Relaxed) as f64 / n as f64);
 }
+// The operation of a case, parsed once before any clock, so that no timed loop compares strings.
+#[cfg(any(consume, life))]
+#[derive(Clone, Copy)]
+enum Op { Fold, Lookup, Remove, Union, Inter, Diff, Subset }
+#[cfg(any(consume, life))]
+fn op_of(op: &str) -> Op {
+  match op { "fold" => Op::Fold, "lookup" => Op::Lookup, "union" => Op::Union, "inter" => Op::Inter, "diff" => Op::Diff, "subset" => Op::Subset, _ => Op::Remove }
+}
 // The consuming operations: each takes its sets by value, modifies the first in place, and drops both.
 // Inlined into every timed loop: called through closures, LLVM kept BTreeSet's freeing iterator step out of line, which doubled consumed fold.
 #[cfg(any(consume, life))]
 #[inline(always)]
-fn consume_one<K: Ord, M: Fn(i64) -> K, N: Fn(&K) -> i64>(op: &str, n1: i64, mut a: BTreeSet<K>, mk: M, num: N) -> i64 {
+fn consume_one<K: Ord, M: Fn(i64) -> K, N: Fn(&K) -> i64>(op: Op, n1: i64, mut a: BTreeSet<K>, mk: M, num: N) -> i64 {
   match op {
-    "fold" => a.into_iter().fold(0i64, |s, x| s + num(&x)) & 1,
-    "lookup" => (1..=n1).filter(|i| a.contains(&mk(i * 3))).count() as i64,
+    Op::Fold => a.into_iter().fold(0i64, |s, x| s + num(&x)) & 1,
+    Op::Lookup => (1..=n1).filter(|i| a.contains(&mk(i * 3))).count() as i64,
     _ => { for i in 1..=n1 { a.remove(&mk(i * 3 % n1 + 1)); } a.len() as i64 }
   }
 }
 #[cfg(any(consume, life))]
 #[inline(always)]
-fn consume_two<K: Ord>(op: &str, mut a: BTreeSet<K>, mut b: BTreeSet<K>) -> i64 {
+fn consume_two<K: Ord>(op: Op, mut a: BTreeSet<K>, mut b: BTreeSet<K>) -> i64 {
   match op {
-    "union" => { a.append(&mut b); a.len() as i64 }
-    "inter" => { a.retain(|x| b.contains(x)); a.len() as i64 }
-    "diff" => { a.retain(|x| !b.contains(x)); a.len() as i64 }
+    Op::Union => { a.append(&mut b); a.len() as i64 }
+    Op::Inter => { a.retain(|x| b.contains(x)); a.len() as i64 }
+    Op::Diff => { a.retain(|x| !b.contains(x)); a.len() as i64 }
     _ => a.is_subset(&b) as i64,
   }
 }
@@ -82,40 +90,44 @@ const MODE: &str = "";
 #[cfg(not(any(consume, life)))]
 fn shared<K: Ord + Clone, M: Fn(i64) -> K + Copy, N: Fn(&K) -> i64 + Copy>(kt: &str, op: &str, n1: i64, n2: i64, s2: i64, reps: i64, mk: M, num: N) {
   let t1 = build(mk, 1, n1); let t2 = build(mk, s2, n2);
-  report(kt, op, n1, n2, reps, |acc| {
-    let mut removed = 0u128;
-    let t0 = start();
-    for _ in 0..reps {
-      *acc += match op {
-        // The clone is not timed: only the removals are.
-        "remove" => { let mut o = t1.clone(); let a = start(); for i in 1..=n1 { o.remove(&mk(i * 3 % n1 + 1)); } removed += stop(&a); o.len() as i64 }
-        "fold" => t1.iter().fold(0i64, |s, x| s + num(x)) & 1,
-        "build" => { let s: BTreeSet<K> = (1..=n1).map(mk).fold(BTreeSet::new(), |mut s, k| { s.insert(k); s }); s.len() as i64 }
-        "lookup" => (1..=n1).filter(|i| t1.contains(&mk(i * 3))).count() as i64,
-        "union" => t1.union(&t2).cloned().collect::<BTreeSet<K>>().len() as i64,
-        "inter" => t1.intersection(&t2).cloned().collect::<BTreeSet<K>>().len() as i64,
-        "diff" => t1.difference(&t2).cloned().collect::<BTreeSet<K>>().len() as i64,
-        _ => t1.is_subset(&t2) as i64,
-      };
-    }
-    if op == "remove" { removed } else { stop(&t0) }
-  });
+  // The operation is chosen once per case, before any clock; `timed_loop` is generic in it, so each operation gets its own loop with the operation inlined.
+  match op {
+    // The clone is not timed: only the removals are.
+    "remove" => report(kt, op, n1, n2, reps, |acc| {
+      let mut removed = 0u128;
+      for _ in 0..reps { let mut o = t1.clone(); let a = start(); for i in 1..=n1 { o.remove(&mk(i * 3 % n1 + 1)); } removed += stop(&a); *acc += o.len() as i64 }
+      removed
+    }),
+    "fold" => timed_loop(kt, op, n1, n2, reps, || t1.iter().fold(0i64, |s, x| s + num(x)) & 1),
+    "build" => timed_loop(kt, op, n1, n2, reps, || { let s: BTreeSet<K> = (1..=n1).map(mk).fold(BTreeSet::new(), |mut s, k| { s.insert(k); s }); s.len() as i64 }),
+    "lookup" => timed_loop(kt, op, n1, n2, reps, || (1..=n1).filter(|i| t1.contains(&mk(i * 3))).count() as i64),
+    "union" => timed_loop(kt, op, n1, n2, reps, || t1.union(&t2).cloned().collect::<BTreeSet<K>>().len() as i64),
+    "inter" => timed_loop(kt, op, n1, n2, reps, || t1.intersection(&t2).cloned().collect::<BTreeSet<K>>().len() as i64),
+    "diff" => timed_loop(kt, op, n1, n2, reps, || t1.difference(&t2).cloned().collect::<BTreeSet<K>>().len() as i64),
+    _ => timed_loop(kt, op, n1, n2, reps, || t1.is_subset(&t2) as i64),
+  }
+}
+// A shared-input case's timed loop, generic in the operation so that the operation inlines into it.
+#[cfg(not(any(consume, life)))]
+fn timed_loop(kt: &str, op: &str, n1: i64, n2: i64, reps: i64, mut f: impl FnMut() -> i64) {
+  report(kt, op, n1, n2, reps, |acc| { let t0 = start(); for _ in 0..reps { *acc += f(); } stop(&t0) });
 }
 #[cfg(consume)]
 fn consumed<K: Ord + Clone, M: Fn(i64) -> K + Copy, N: Fn(&K) -> i64 + Copy>(kt: &str, op: &str, n1: i64, n2: i64, s2: i64, reps: i64, mk: M, num: N) {
+  let o = op_of(op);
   // Fresh inputs for every repetition, built before the clock starts; both sets are dropped inside the timed loop.
   if op == "fold" || op == "lookup" || op == "remove" {
     report(kt, &format!("c-{}", op), n1, n2, reps, |acc| {
       let ins: Vec<BTreeSet<K>> = (0..reps).map(|_| build(mk, 1, n1)).collect();
       let t0 = start();
-      for a in ins { *acc += consume_one(op, n1, a, mk, num); }
+      for a in ins { *acc += consume_one(o, n1, a, mk, num); }
       stop(&t0)
     });
   } else if op == "union" || op == "inter" || op == "diff" || op == "subset" {
     report(kt, &format!("c-{}", op), n1, n2, reps, |acc| {
       let ins: Vec<(BTreeSet<K>, BTreeSet<K>)> = (0..reps).map(|_| (build(mk, 1, n1), build(mk, s2, n2))).collect();
       let t0 = start();
-      for (a, b) in ins { *acc += consume_two(op, a, b); }
+      for (a, b) in ins { *acc += consume_two(o, a, b); }
       stop(&t0)
     });
   }
@@ -123,6 +135,7 @@ fn consumed<K: Ord + Clone, M: Fn(i64) -> K + Copy, N: Fn(&K) -> i64 + Copy>(kt:
 // Each repetition builds its inputs, consumes them and drops them, all inside the clock; `l-inputs` builds and drops the same inputs alone, for the `first` case with its sizes.
 #[cfg(life)]
 fn life<K: Ord + Clone, M: Fn(i64) -> K + Copy, N: Fn(&K) -> i64 + Copy>(kt: &str, op: &str, n1: i64, n2: i64, s2: i64, reps: i64, first: bool, mk: M, num: N) {
+  let o = op_of(op);
   let single = op == "fold" || op == "lookup" || op == "remove";
   let pair = op == "union" || op == "inter" || op == "diff" || op == "subset";
   let m2 = if single { 0 } else { n2 };
@@ -137,8 +150,8 @@ fn life<K: Ord + Clone, M: Fn(i64) -> K + Copy, N: Fn(&K) -> i64 + Copy>(kt: &st
       stop(&t0)
     });
   }
-  if single { report(kt, &format!("l-{}", op), n1, n2, reps, |acc| { let t0 = start(); for _ in 0..reps { *acc += consume_one(op, n1, build(mk, 1, n1), mk, num); } stop(&t0) }); }
-  else if pair { report(kt, &format!("l-{}", op), n1, n2, reps, |acc| { let t0 = start(); for _ in 0..reps { *acc += consume_two(op, build(mk, 1, n1), build(mk, s2, n2)); } stop(&t0) }); }
+  if single { report(kt, &format!("l-{}", op), n1, n2, reps, |acc| { let t0 = start(); for _ in 0..reps { *acc += consume_one(o, n1, build(mk, 1, n1), mk, num); } stop(&t0) }); }
+  else if pair { report(kt, &format!("l-{}", op), n1, n2, reps, |acc| { let t0 = start(); for _ in 0..reps { *acc += consume_two(o, build(mk, 1, n1), build(mk, s2, n2)); } stop(&t0) }); }
 }
 fn main() {
   // The mode is the second argument: none (shared inputs), `consume` or `life`.

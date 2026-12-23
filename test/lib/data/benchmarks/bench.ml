@@ -34,14 +34,17 @@ module Bench (K : sig type t val compare : t -> t -> int val name : string val m
       if line <> "" then Scanf.sscanf line "%s %d %d %d" (fun op n1 n2 s2 ->
         let reps = max 3 (2000000 / (n1 + n2)) in
         (* The consuming operations; the sets are persistent, so the inputs become garbage once the operation returns.
-           S.cardinal walks the whole set, so the checksums only test for emptiness. *)
-        let one a = match op with
-          | "fold" -> (S.fold (fun x s -> s + K.num x) a 0) land 1
-          | "lookup" -> let c = ref 0 in for i = 1 to n1 do if S.mem (K.mk (i * 3)) a then incr c done; !c
-          | _ -> let s = ref a in for i = 1 to n1 do s := S.remove (K.mk (i * 3 mod n1 + 1)) !s done; if S.is_empty !s then 0 else 1 in
-        let two a b = match op with
-          | "subset" -> if S.subset a b then 1 else 0
-          | _ -> let o = match op with "union" -> S.union a b | "inter" -> S.inter a b | _ -> S.diff a b in if S.is_empty o then 0 else 1 in
+           S.cardinal walks the whole set, so the checksums only test for emptiness.
+           Each is chosen once per case, before any clock, so that no timed loop compares strings. *)
+        let one = match op with
+          | "fold" -> (fun a -> (S.fold (fun x s -> s + K.num x) a 0) land 1)
+          | "lookup" -> (fun a -> let c = ref 0 in for i = 1 to n1 do if S.mem (K.mk (i * 3)) a then incr c done; !c)
+          | _ -> (fun a -> let s = ref a in for i = 1 to n1 do s := S.remove (K.mk (i * 3 mod n1 + 1)) !s done; if S.is_empty !s then 0 else 1) in
+        let two = match op with
+          | "subset" -> (fun a b -> if S.subset a b then 1 else 0)
+          | "union" -> (fun a b -> if S.is_empty (S.union a b) then 0 else 1)
+          | "inter" -> (fun a b -> if S.is_empty (S.inter a b) then 0 else 1)
+          | _ -> (fun a b -> if S.is_empty (S.diff a b) then 0 else 1) in
         let single = op = "fold" || op = "lookup" || op = "remove" in
         let pair = op = "union" || op = "inter" || op = "diff" || op = "subset" in
         if mode = "consume" then begin
@@ -87,19 +90,20 @@ module Bench (K : sig type t val compare : t -> t -> int val name : string val m
           else if pair then report K.name ("l-" ^ op) n1 n2 reps (fun acc -> let t0 = start () in for _ = 1 to reps do acc := !acc + two (build 1 n1) (build s2 n2) done; stop t0)
         end else
         let t1 = build 1 n1 and t2 = build s2 n2 in
+        (* The operation is chosen once per case, before the clock. *)
+        let f = match op with
+          | "remove" -> (fun t1 _ -> let s = ref t1 in for i = 1 to n1 do s := S.remove (K.mk (i * 3 mod n1 + 1)) !s done; if S.is_empty !s then 0 else 1)
+          | "fold" -> (fun t1 _ -> (S.fold (fun x s -> s + K.num x) t1 0) land 1)
+          | "build" -> (fun _ _ -> if S.is_empty (build 1 n1) then 0 else 1)
+          | "lookup" -> (fun t1 _ -> let c = ref 0 in for i = 1 to n1 do if S.mem (K.mk (i * 3)) t1 then incr c done; !c)
+          | "union" -> (fun t1 t2 -> if S.is_empty (S.union t1 t2) then 0 else 1)
+          | "inter" -> (fun t1 t2 -> if S.is_empty (S.inter t1 t2) then 0 else 1)
+          | "diff" -> (fun t1 t2 -> if S.is_empty (S.diff t1 t2) then 0 else 1)
+          | _ -> (fun t1 t2 -> if S.subset t1 t2 then 1 else 0) in
         report K.name op n1 n2 reps (fun acc ->
           let t0 = start () in
           for _ = 1 to reps do
-            let t1 = Sys.opaque_identity t1 and t2 = Sys.opaque_identity t2 in
-            acc := !acc + (match op with
-              | "remove" -> let s = ref t1 in for i = 1 to n1 do s := S.remove (K.mk (i * 3 mod n1 + 1)) !s done; if S.is_empty !s then 0 else 1
-              | "fold" -> (S.fold (fun x s -> s + K.num x) t1 0) land 1
-              | "build" -> if S.is_empty (build 1 n1) then 0 else 1
-              | "lookup" -> let c = ref 0 in for i = 1 to n1 do if S.mem (K.mk (i * 3)) t1 then incr c done; !c
-              | "union" -> if S.is_empty (S.union t1 t2) then 0 else 1
-              | "inter" -> if S.is_empty (S.inter t1 t2) then 0 else 1
-              | "diff" -> if S.is_empty (S.diff t1 t2) then 0 else 1
-              | _ -> if S.subset t1 t2 then 1 else 0)
+            acc := !acc + f (Sys.opaque_identity t1) (Sys.opaque_identity t2)
           done;
           stop t0))
     done with End_of_file -> ())

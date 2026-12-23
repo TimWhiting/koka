@@ -78,27 +78,34 @@ bench kt mode mk num = do
   cases <- filter (not . null) . lines <$> readFile "cases.txt"
   shapes <- newIORef []
   let build lo n = foldl' (flip S.insert) S.empty (map mk [lo .. lo + n - 1])
-      run op t1 t2 n1 = case op of
-        "remove" -> S.size (foldl' (\s i -> S.delete (mk (i * 3 `mod` n1 + 1)) s) t1 [1 .. n1])
-        "fold" -> S.foldl' (\s x -> s + num x) 0 t1 `mod` 2
-        "build" -> S.size (build 1 n1)
-        "lookup" -> length (filter (\i -> S.member (mk (i * 3)) t1) [1 .. n1])
-        "union" -> S.size (S.union t1 t2)
-        "inter" -> S.size (S.intersection t1 t2)
-        "diff" -> S.size (S.difference t1 t2)
-        _ -> if S.isSubsetOf t1 t2 then 1 else 0
+      -- `run op` and `two op` compare `op` once, when they are bound before a timed loop, and return the operation itself, so that no timed loop compares strings.
+      run op = case op of
+        "remove" -> \t1 _ n1 -> S.size (foldl' (\s i -> S.delete (mk (i * 3 `mod` n1 + 1)) s) t1 [1 .. n1])
+        "fold" -> \t1 _ _ -> S.foldl' (\s x -> s + num x) 0 t1 `mod` 2
+        "build" -> \_ _ n1 -> S.size (build 1 n1)
+        "lookup" -> \t1 _ n1 -> length (filter (\i -> S.member (mk (i * 3)) t1) [1 .. n1])
+        "union" -> \t1 t2 _ -> S.size (S.union t1 t2)
+        "inter" -> \t1 t2 _ -> S.size (S.intersection t1 t2)
+        "diff" -> \t1 t2 _ -> S.size (S.difference t1 t2)
+        _ -> \t1 t2 _ -> if S.isSubsetOf t1 t2 then 1 else 0
       sumIO f xs = go xs 0 where go [] acc = return acc
                                  go (x : rest) acc = do r <- evaluate (f x); go rest (acc + r)
       -- Fresh inputs for every repetition; the sets are persistent, so they only become garbage inside the timed loop, and are collected at its end.
       runConsume op n1 _ _ reps | op `elem` ["fold", "lookup", "remove"] =
         report kt ("c-" ++ op) n1 0 reps $ do
           ins <- mapM (\_ -> evaluate (build 1 n1)) [1 .. reps]
-          timedCollected (sumIO (\x -> run op x x n1) ins)
+          let f = run op
+          f `seq` timedCollected (sumIO (\x -> f x x n1) ins)
       runConsume op n1 n2 s2 reps = when (op `elem` ["union", "inter", "diff", "subset"]) $
         report kt ("c-" ++ op) n1 n2 reps $ do
           ins <- mapM (\_ -> do x <- evaluate (build 1 n1); y <- evaluate (build s2 n2); return (x, y)) [1 .. reps]
-          timedCollected (sumIO (\(x, y) -> two op x y) ins)
-      two op x y = case op of "union" -> S.size (S.union x y); "inter" -> S.size (S.intersection x y); "diff" -> S.size (S.difference x y); _ -> if S.isSubsetOf x y then 1 else 0
+          let f = two op
+          f `seq` timedCollected (sumIO (\(x, y) -> f x y) ins)
+      two op = case op of
+        "union" -> \x y -> S.size (S.union x y)
+        "inter" -> \x y -> S.size (S.intersection x y)
+        "diff" -> \x y -> S.size (S.difference x y)
+        _ -> \x y -> if S.isSubsetOf x y then 1 else 0
       nonEmpty x = if S.null x then 0 else 1
       -- Each repetition builds its inputs and consumes them, all inside the clock, with the collector on its own schedule; `l-inputs` builds the same inputs alone, once per pair of sizes.
       -- `pick r` makes each build depend on the repetition, so that GHC cannot share it.
@@ -110,8 +117,10 @@ bench kt mode mk num = do
         when ((single || pair) && (n1, m2) `notElem` seen) $ do
           writeIORef shapes ((n1, m2) : seen)
           report kt "l-inputs" n1 m2 reps $ timed (sumIO (\r -> nonEmpty (build (pick r 1) n1) + (if m2 > 0 then nonEmpty (build (pick r s2) n2) else 0)) [0 .. reps - 1])
-        when single $ report kt ("l-" ++ op) n1 n2 reps $ timed (sumIO (\r -> let x = build (pick r 1) n1 in run op x x n1) [0 .. reps - 1])
-        when pair $ report kt ("l-" ++ op) n1 n2 reps $ timed (sumIO (\r -> two op (build (pick r 1) n1) (build (pick r s2) n2)) [0 .. reps - 1])
+        let f1 = run op
+            f2 = two op
+        when single $ report kt ("l-" ++ op) n1 n2 reps $ f1 `seq` timed (sumIO (\r -> let x = build (pick r 1) n1 in f1 x x n1) [0 .. reps - 1])
+        when pair $ report kt ("l-" ++ op) n1 n2 reps $ f2 `seq` timed (sumIO (\r -> f2 (build (pick r 1) n1) (build (pick r s2) n2)) [0 .. reps - 1])
   mapM_ (\line -> do
     let [op, a, b, c] = words line
         (n1, n2, s2) = (read a, read b, read c) :: (Int, Int, Int)
@@ -119,7 +128,8 @@ bench kt mode mk num = do
     if mode == "consume" then runConsume op n1 n2 s2 reps else if mode == "life" then runLife shapes op n1 n2 s2 reps else do
       t1 <- evaluate (build 1 n1)
       t2 <- evaluate (build s2 n2)
-      report kt op n1 n2 reps $ timed (sumIO (\r -> run op (pick r t1) (pick r t2) (pick r n1)) [0 .. reps - 1])) cases
+      let f = run op
+      report kt op n1 n2 reps $ f `seq` timed (sumIO (\r -> f (pick r t1) (pick r t2) (pick r n1)) [0 .. reps - 1])) cases
 
 main :: IO ()
 main = do

@@ -26,19 +26,24 @@ public class Bench {
   // Another full collection, before the clock starts, reclaims the garbage left by building the inputs.
   static long collect(long[] c0) { long g = System.nanoTime(); System.gc(); gcNs += System.nanoTime() - g; return stop(c0); }
   static <K extends Comparable<K>> TreeSet<K> build(LongFunction<K> mk, long lo, long n) { TreeSet<K> s = new TreeSet<>(); for (long i = lo; i < lo + n; i++) s.add(mk.apply(i)); return s; }
+  // The operation of a case as an int, parsed once before any clock, so that no timed loop compares strings; the timed loops switch on it, which keeps every call in them direct for the JIT.
+  static final int FOLD = 0, LOOKUP = 1, REMOVE = 2, BUILD = 3, UNION = 4, INTER = 5, DIFF = 6, SUBSET = 7;
+  static int code(String op) {
+    switch (op) { case "fold": return FOLD; case "lookup": return LOOKUP; case "remove": return REMOVE; case "build": return BUILD; case "union": return UNION; case "inter": return INTER; case "diff": return DIFF; default: return SUBSET; }
+  }
   // The consuming operations: each modifies its first set in place, after which both sets are garbage.
-  static <K extends Comparable<K>> long one(String op, TreeSet<K> a, long n1, LongFunction<K> mk, ToLongFunction<K> num) {
+  static <K extends Comparable<K>> long one(int op, TreeSet<K> a, long n1, LongFunction<K> mk, ToLongFunction<K> num) {
     switch (op) {
-      case "fold": { long s = 0; for (K x : a) s += num.applyAsLong(x); return s & 1; }
-      case "lookup": { long c = 0; for (long i = 1; i <= n1; i++) if (a.contains(mk.apply(i * 3))) c++; return c; }
+      case FOLD: { long s = 0; for (K x : a) s += num.applyAsLong(x); return s & 1; }
+      case LOOKUP: { long c = 0; for (long i = 1; i <= n1; i++) if (a.contains(mk.apply(i * 3))) c++; return c; }
       default: for (long i = 1; i <= n1; i++) a.remove(mk.apply(i * 3 % n1 + 1)); return a.size();
     }
   }
-  static <K extends Comparable<K>> long two(String op, TreeSet<K> a, TreeSet<K> b) {
+  static <K extends Comparable<K>> long two(int op, TreeSet<K> a, TreeSet<K> b) {
     switch (op) {
-      case "union": a.addAll(b); return a.size();
-      case "inter": a.retainAll(b); return a.size();
-      case "diff": a.removeAll(b); return a.size();
+      case UNION: a.addAll(b); return a.size();
+      case INTER: a.retainAll(b); return a.size();
+      case DIFF: a.removeAll(b); return a.size();
       default: return b.containsAll(a) ? 1 : 0;
     }
   }
@@ -50,6 +55,7 @@ public class Bench {
       String[] w = line.trim().split("\\s+"); if (w.length < 4) continue; String op = w[0];
       long n1 = Long.parseLong(w[1]), n2 = Long.parseLong(w[2]), s2 = Long.parseLong(w[3]);
       long reps = Math.max(3, 2000000 / (n1 + n2));
+      int opc = code(op);
       boolean single = op.equals("fold") || op.equals("lookup") || op.equals("remove");
       boolean pair = op.equals("union") || op.equals("inter") || op.equals("diff") || op.equals("subset");
       if (mode.equals("consume")) {
@@ -60,7 +66,7 @@ public class Bench {
             for (long r = 0; r < reps; r++) as.add(build(mk, 1, n1));
             System.gc();
             long[] c0 = start();
-            for (int r = 0; r < reps; r++) acc[0] += one(op, as.set(r, null), n1, mk, num);
+            for (int r = 0; r < reps; r++) acc[0] += one(opc, as.set(r, null), n1, mk, num);
             return collect(c0);
           });
         else if (pair)
@@ -69,7 +75,7 @@ public class Bench {
             for (long r = 0; r < reps; r++) { as.add(build(mk, 1, n1)); bs.add(build(mk, s2, n2)); }
             System.gc();
             long[] c0 = start();
-            for (int r = 0; r < reps; r++) acc[0] += two(op, as.set(r, null), bs.set(r, null));
+            for (int r = 0; r < reps; r++) acc[0] += two(opc, as.set(r, null), bs.set(r, null));
             return collect(c0);
           });
         continue;
@@ -86,8 +92,8 @@ public class Bench {
             }
             return stop(c0);
           });
-        if (single) report(round, kt, "l-" + op, n1, n2, reps, acc -> { long[] c0 = start(); for (long r = 0; r < reps; r++) acc[0] += one(op, build(mk, 1, n1), n1, mk, num); return stop(c0); });
-        else if (pair) report(round, kt, "l-" + op, n1, n2, reps, acc -> { long[] c0 = start(); for (long r = 0; r < reps; r++) acc[0] += two(op, build(mk, 1, n1), build(mk, s2, n2)); return stop(c0); });
+        if (single) report(round, kt, "l-" + op, n1, n2, reps, acc -> { long[] c0 = start(); for (long r = 0; r < reps; r++) acc[0] += one(opc, build(mk, 1, n1), n1, mk, num); return stop(c0); });
+        else if (pair) report(round, kt, "l-" + op, n1, n2, reps, acc -> { long[] c0 = start(); for (long r = 0; r < reps; r++) acc[0] += two(opc, build(mk, 1, n1), build(mk, s2, n2)); return stop(c0); });
         continue;
       }
       TreeSet<K> t1 = build(mk, 1, n1), t2 = build(mk, s2, n2);
@@ -95,19 +101,19 @@ public class Bench {
         long removed = 0;
         long[] t0 = start();
         for (long r = 0; r < reps; r++) {
-          switch (op) {
+          switch (opc) {
             // The copy is not timed: only the removals are.
-            case "remove": { TreeSet<K> o = new TreeSet<>(t1); long[] b = start(); for (long i = 1; i <= n1; i++) o.remove(mk.apply(i * 3 % n1 + 1)); removed += stop(b); acc[0] += o.size(); break; }
-            case "fold": { long s = 0; for (K x : t1) s += num.applyAsLong(x); acc[0] += s & 1; break; }
-            case "build": acc[0] += build(mk, 1, n1).size(); break;
-            case "lookup": for (long i = 1; i <= n1; i++) if (t1.contains(mk.apply(i * 3))) acc[0]++; break;
-            case "union": { TreeSet<K> o = new TreeSet<>(t1); o.addAll(t2); acc[0] += o.size(); break; }
-            case "inter": { TreeSet<K> o = new TreeSet<>(t1); o.retainAll(t2); acc[0] += o.size(); break; }
-            case "diff": { TreeSet<K> o = new TreeSet<>(t1); o.removeAll(t2); acc[0] += o.size(); break; }
+            case REMOVE: { TreeSet<K> o = new TreeSet<>(t1); long[] b = start(); for (long i = 1; i <= n1; i++) o.remove(mk.apply(i * 3 % n1 + 1)); removed += stop(b); acc[0] += o.size(); break; }
+            case FOLD: { long s = 0; for (K x : t1) s += num.applyAsLong(x); acc[0] += s & 1; break; }
+            case BUILD: acc[0] += build(mk, 1, n1).size(); break;
+            case LOOKUP: for (long i = 1; i <= n1; i++) if (t1.contains(mk.apply(i * 3))) acc[0]++; break;
+            case UNION: { TreeSet<K> o = new TreeSet<>(t1); o.addAll(t2); acc[0] += o.size(); break; }
+            case INTER: { TreeSet<K> o = new TreeSet<>(t1); o.retainAll(t2); acc[0] += o.size(); break; }
+            case DIFF: { TreeSet<K> o = new TreeSet<>(t1); o.removeAll(t2); acc[0] += o.size(); break; }
             default: acc[0] += t2.containsAll(t1) ? 1 : 0;
           }
         }
-        return op.equals("remove") ? removed : stop(t0);
+        return opc == REMOVE ? removed : stop(t0);
       });
     }
     }

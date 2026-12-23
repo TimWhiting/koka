@@ -38,6 +38,18 @@ object Bench:
     val g = System.nanoTime(); System.gc(); gcNs += System.nanoTime() - g
     stop(t0)
 
+  // The operation of a case as an Int, parsed once before any clock, so that no timed loop compares strings; the timed loops match on it, which keeps every call in them direct.
+  final val Fold = 0; final val Lookup = 1; final val Remove = 2; final val Build = 3; final val Union = 4; final val Inter = 5; final val Diff = 6; final val Subset = 7
+  def code(op: String): Int = op match
+    case "fold" => Fold
+    case "lookup" => Lookup
+    case "remove" => Remove
+    case "build" => Build
+    case "union" => Union
+    case "inter" => Inter
+    case "diff" => Diff
+    case _ => Subset
+
   def bench[K](round: Int, kt: String, mode: String, mk: Long => K, num: K => Long)(using ord: Ordering[K]): Unit =
     def build(lo: Long, n: Long): TreeSet[K] =
       var s = TreeSet.empty[K]
@@ -50,6 +62,7 @@ object Bench:
       val w = line.split("\\s+")
       val op = w(0); val n1 = w(1).toLong; val n2 = w(2).toLong; val s2 = w(3).toLong
       val reps = math.max(3L, 2000000L / (n1 + n2)).toInt
+      val o = code(op)
       def removeAll(t: TreeSet[K]): Long =
         var o = t; var i = 1L
         while i <= n1 do { o = o - mk(i * 3 % n1 + 1); i += 1 }
@@ -60,14 +73,14 @@ object Bench:
         c
       def fold(t: TreeSet[K]): Long = t.foldLeft(0L)((s, x) => s + num(x)) & 1
       // The consuming operations; the sets are persistent, so the inputs become garbage once the operation returns.
-      def one(a: TreeSet[K]): Long = op match
-        case "fold" => fold(a)
-        case "lookup" => lookups(a)
+      def one(a: TreeSet[K]): Long = (o: @scala.annotation.switch) match
+        case Fold => fold(a)
+        case Lookup => lookups(a)
         case _ => removeAll(a)
-      def two(a: TreeSet[K], b: TreeSet[K]): Long = op match
-        case "union" => a.union(b).size.toLong
-        case "inter" => a.intersect(b).size.toLong
-        case "diff" => a.diff(b).size.toLong
+      def two(a: TreeSet[K], b: TreeSet[K]): Long = (o: @scala.annotation.switch) match
+        case Union => a.union(b).size.toLong
+        case Inter => a.intersect(b).size.toLong
+        case Diff => a.diff(b).size.toLong
         case _ => if a.subsetOf(b) then 1L else 0L
       val single = op == "fold" || op == "lookup" || op == "remove"
       val pair = op == "union" || op == "inter" || op == "diff" || op == "subset"
@@ -132,14 +145,14 @@ object Bench:
           val t0 = start()
           var r = 0
           while r < reps do
-            acc += (op match
-              case "remove" => removeAll(t1)
-              case "fold" => fold(t1)
-              case "build" => build(1, n1).size.toLong
-              case "lookup" => lookups(t1)
-              case "union" => t1.union(t2).size.toLong
-              case "inter" => t1.intersect(t2).size.toLong
-              case "diff" => t1.diff(t2).size.toLong
+            acc += ((o: @scala.annotation.switch) match
+              case Remove => removeAll(t1)
+              case Fold => fold(t1)
+              case Build => build(1, n1).size.toLong
+              case Lookup => lookups(t1)
+              case Union => t1.union(t2).size.toLong
+              case Inter => t1.intersect(t2).size.toLong
+              case Diff => t1.diff(t2).size.toLong
               case _ => if t1.subsetOf(t2) then 1L else 0L)
             r += 1
           (acc, stop(t0))
