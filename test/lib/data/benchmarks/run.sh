@@ -22,8 +22,11 @@ for d in koka:set-bench koka-rb:set-bench-rb; do for v in boxfix typed; do
   f=(); [[ $v == typed ]] && f=(--typedc)
   nice stack exec koka -- -O2 $f --ccopts=-flto --cclinkopts=-flto --builddir=$O/b-${d%%:*}-$v -i$B -o $O/${d%%:*}-$v $B/${d#*:}.kk < /dev/null > $O/build-${d%%:*}-$v.log 2>&1
 done; done
-# Rust and C++ allocate through the same mimalloc as Koka; Rust also gets fat LTO.
-[[ -x $O/bench-rs ]] || ( cd $B && nice rustc -C opt-level=3 -C lto=fat -C codegen-units=1 -L $O -l static=mimalloc -o $O/bench-rs bench-mi.rs )
+# Rust and C++ allocate through the same mimalloc as Koka; Rust also gets fat LTO, and a binary per mode (see bench.rs).
+for m in shared consume life; do
+  f=bench-rs; c=(); [[ $m != shared ]] && { f=bench-rs-$m; c=(--cfg $m) }
+  [[ -x $O/$f ]] || ( cd $B && nice rustc -C opt-level=3 -C lto=fat -C codegen-units=1 --check-cfg 'cfg(consume, life)' $c -L $O -l static=mimalloc -o $O/$f bench-mi.rs )
+done
 [[ -x $O/bench-cpp ]] || nice clang++ -O3 -std=c++20 -I$MI/include -include mimalloc-new-delete.h -o $O/bench-cpp $B/bench.cpp $O/mi.o
 # OCaml 5 has no flambda here, so -O3 is accepted and ignored; the GC keeps its default settings.
 [[ -x $O/bench-ml ]] || ( mkdir -p $O/ml && cp $B/bench.ml $O/ml/ && cd $O/ml && ocamlfind ocamlopt -O3 -package unix -linkpkg bench.ml -o $O/bench-ml 2> /dev/null )
@@ -59,7 +62,10 @@ for c in $cols; do
   before=$(wc -l < $O/results.txt)
   for k in ${=${keys[$c]:-int str pair}}; do for m in $modes; do
     [[ $m == shared ]] && m=
-    nice ${=cmd[$c]} $k $m | awk -v c=$c '{ $1 = c; print }' >> $O/results.txt
+    run=(${=cmd[$c]})
+    # A column with a binary per mode has it next to the shared one, named with the mode.
+    [[ -n $m && -x $run[1]-$m ]] && run[1]=$run[1]-$m
+    nice $run $k $m | awk -v c=$c '{ $1 = c; print }' >> $O/results.txt
   done; done
   (( $(wc -l < $O/results.txt) > before )) || { echo "no results from $c" >&2; exit 1; }
 done

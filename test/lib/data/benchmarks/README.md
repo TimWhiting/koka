@@ -55,6 +55,7 @@ Each line of `<out>/results.txt` is `<column> <key> <op> <n1> <n2> <ns per opera
 ## Fairness
 
 - Rust and C++ allocate through the same mimalloc that Koka links, and Rust is built with fat LTO; both are at `-O3`, the level Koka's `-O2` passes to clang.
+- Rust is built as one binary per mode (`--cfg consume`, `--cfg life`): in one binary with all three, LLVM's inlining of `BTreeSet` depended on the other modes' code, and shared `is_subset` took up to 1.5 times as long.
 - OCaml 5 has no flambda here, so its `-O3` is ignored; its GC keeps the default settings.
 - Haskell keys strings as `Data.Text`, and is built with `-fno-full-laziness -fno-cse` so that one repetition's result cannot be shared with the next.
 - Java and Scala on the JVM run every case twice and report the second, warmed-up round.
