@@ -164,19 +164,25 @@ fun rotate-left(t : btree<k>, i : int32) : div btree<k>
   val r1 = r.rem-at(0.int32, 0.int32)
   t0.set-key(i, rk).set-kid(i, c1).set-kid(i + 1.int32, r1)
 
-// Restores the minimum fill of child `i` by borrowing a key from a sibling that has one to spare, or else merging it with a sibling.
+// Restores the minimum fill of child `i` by merging it with its left sibling (its right one for the first child) when the two fit in one node, or else borrowing a key from that sibling.
+// Merging first leaves the merged node well above the minimum, where borrowing leaves child `i` at the minimum to underflow again on the next removal from it.
 fun fix(t : btree<k>, i : int32) : div btree<k>
   if t.kid-at(i).nkeys >= min-keys then t
-  elif i > 0.int32 && t.kid-at(i - 1.int32).nkeys > min-keys then rotate-right(t, i)
-  elif i < t.nkeys && t.kid-at(i + 1.int32).nkeys > min-keys then rotate-left(t, i)
   else
     val s = if i > 0.int32 then i - 1.int32 else i
-    val l = t.kid-at(s)
-    val r = t.kid-at(s + 1.int32)
-    val sep = t.key-at(s)
-    val t0 = t.clear-kid(s).clear-kid(s + 1.int32)
-    val m = concat(l, sep, r)
-    t0.rem-at(s, s + 1.int32).set-kid(s, m)
+    if t.kid-at(s).nkeys + 1.int32 + t.kid-at(s + 1.int32).nkeys > max-keys then
+      (if i > 0.int32 then rotate-right(t, i) else rotate-left(t, i))
+    else
+      val l = t.kid-at(s)
+      val r = t.kid-at(s + 1.int32)
+      val sep = t.key-at(s)
+      val t0 = t.clear-kid(s).clear-kid(s + 1.int32)
+      val m = concat(l, sep, r)
+      t0.rem-at(s, s + 1.int32).set-kid(s, m)
+
+// Puts child `c` back at `i`, restoring its minimum fill only when a removal left it short, which few removals do.
+fun refill(t : btree<k>, i : int32, c : btree<k>) : div btree<k>
+  if c.nkeys >= min-keys then t.set-kid(i, c) else fix(t.set-kid(i, c), i)
 
 fun del-max(t : btree<k>) : div (btree<k>, k)
   val n = t.nkeys
@@ -187,7 +193,7 @@ fun del-max(t : btree<k>) : div (btree<k>, k)
     val c = t.kid-at(n)
     val t0 = t.clear-kid(n)
     val (c1, m) = del-max(c)
-    (fix(t0.set-kid(n, c1), n), m)
+    (refill(t0, n, c1), m)
 
 fun del(t : btree<k>, ^key : k, ^?cmp : (k,k) -> <div|e> order) : <div|e> btree<k>
   val i = find(t, key)
@@ -196,12 +202,12 @@ fun del(t : btree<k>, ^key : k, ^?cmp : (k,k) -> <div|e> order) : <div|e> btree<
     val c = t.kid-at(i)
     val t0 = t.clear-kid(i)
     val (c1, pred) = del-max(c)
-    fix(t0.set-key(i, pred).set-kid(i, c1), i)
+    refill(t0.set-key(i, pred), i, c1)
   else
     val j = -1.int32 - i
     val c = t.kid-at(j)
     val t0 = t.clear-kid(j)
-    fix(t0.set-kid(j, del(c, key)), j)
+    refill(t0, j, del(c, key))
 
 pub fun remove(t : btree<k>, ^key : k, ^?cmp : (k,k) -> <div|e> order) : <div|e> btree<k>
   match del(t, key)
