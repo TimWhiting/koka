@@ -6,7 +6,7 @@ The results are shown in the heat map at https://claude.ai/artifact/1zdeUECRUnBh
 
 | File | Contents |
 | --- | --- |
-| `ibtree.kk` | The B-tree set: 12 keys and 13 children stored inline in each node |
+| `ibtree.kk` | The B-tree set: up to 15 keys and 16 children stored inline in each node |
 | `set-bench.kk` | The Koka driver for the B-tree |
 | `rbsets.kk`, `pr-rbtree.kk` | A red-black tree set: split/join union, narrowing intersection and difference, and the zipper removal of `pr-rbtree.kk` |
 | `set-bench-rb.kk` | The Koka driver for the red-black tree, which needs no language or runtime extension |

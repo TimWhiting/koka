@@ -1,4 +1,6 @@
-// A persistent B-tree set whose nodes hold their keys and children inline: a node is one block with an inline array of 12 keys and, in an inner node, one of 13 children.
+// A persistent B-tree set whose nodes hold their keys and children inline: a node is one block with an inline array of 16 keys and, in an inner node, one of 17 children.
+// A node holds at most 15 keys; the 16th slot holds the extra key between an insert and the split that follows it.
+// Nodes of 15 keys beat 11 (Rust's size) on walks and folds, 0.83-0.96x, and within 5% elsewhere; at 23 or 31 keys walks gain more, but string lookups and the small-set paths take up to 1.5x (typed backend, 2026-12-23).
 // It needs no C helpers: an inline array's view (`t.keys`, or `ks` from `Node(kids = ks)`) updates the node in place when it is unique and copies it otherwise.
 // An inner node with `n` keys has `n + 1` children.
 // Positions in a node, and its key and child counts, are `int32`, as the arrays' lengths and indices are; only whole-tree sizes and heights are `int`.
@@ -7,8 +9,8 @@ module ibtree
 import std/num/int32
 
 pub type btree<k>
-  Leaf(keys : k[12])
-  Node(keys : k[12], kids : btree<k>[13])
+  Leaf(keys : k[16])
+  Node(keys : k[16], kids : btree<k>[17])
 
 type grown<k>
   One(t : btree<k>)
@@ -83,8 +85,8 @@ fun push-keys(t : btree<k>, ^r : btree<k>, i : int32, n : int32) : div btree<k>
 fun push-kids(t : btree<k>, ^r : btree<k>, i : int32, n : int32) : div btree<k>
   if i >= n then t else push-kids(t.push-kid(r.kid-at(i)), r, i + 1.int32, n)
 
-val max-keys = 11.int32
-val min-keys = 5.int32
+val max-keys = 15.int32
+val min-keys = 7.int32
 
 fun leaf0() : btree<k>
   Leaf()
@@ -331,7 +333,7 @@ fun merge-diff(xs : list<k>, ys : list<k>, ^?cmp : (k,k) -> <div|e> order) : <di
 // Set operations
 //
 // Sets of similar size are merged key by key, walking both trees in order, straight into a tree built along its right edge (as Rust's BTreeSet does).
-// When one tree is at least two levels shorter (about 36 times fewer keys), the operation instead visits only the small tree's keys:
+// When one tree has about 32 times fewer keys (`much-smaller`), the operation instead visits only the small tree's keys:
 // union inserts each into the large tree, and a difference from the large tree removes each, which costs `O(m log n)` instead of `O(n + m)`.
 // Intersection, and a difference from the small tree, look each key up starting from the smallest node of the large tree that covers the key range of the key's node (`filter-go`),
 // so the keys of one node share the path down to it.
@@ -343,9 +345,15 @@ fun height(^t : btree<k>) : div int
     Node(kids = [c, ..]) -> c.height + 1
     _ -> 0
 
-// Is `a` at least two levels shorter than `b`?
+// The product of the fan-outs on the leftmost path: the tree's size within a factor of the nodes' fill, in one step per level.
+fun spine-size(^t : btree<k>) : div int
+  match t
+    Node(kids = [c, ..]) -> (t.nkeys.int + 1) * c.spine-size
+    _ -> t.nkeys.int
+
+// Does `a` have about 32 times fewer keys than `b`?
 fun much-smaller(^a : btree<k>, ^b : btree<k>) : div bool
-  a.height + 2 <= b.height
+  a.spine-size * 32 <= b.spine-size
 
 // The smallest subtree of `t` that holds every key of `t` above `lo` (if `has-lo`) and below `hi` (if `has-hi`); keys `0` to `j - 1` of `t` are not above `lo`.
 fun narrow(^t : btree<k>, ^lo : k, ^hi : k, has-lo : bool, has-hi : bool, j : int32, ^?cmp : (k,k) -> <div|e> order) : <div|e> btree<k>
