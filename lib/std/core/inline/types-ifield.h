@@ -75,7 +75,8 @@ static inline kk_box_t kk_ifield_insert(kk_box_t t, kk_integer_t base, kk_intege
   if kk_unlikely(n >= kk_ifield_base(cap)) kk_fatal_error(ERANGE, "inline array is full");
   kk_ssize_t j = kk_ifield_index(i, n + 1);
   kk_box_t* s = &f[b + 1];
-  memmove(&s[j + 1], &s[j], (size_t)(n - j) * sizeof(kk_box_t));
+  // A push (`j == n`) skips the `memmove`, which clang emits as a library call for a variable count (union of two 100000-key int sets, typed backend: 1.41 ms with the call, 1.06 ms without).
+  if (j < n) memmove(&s[j + 1], &s[j], (size_t)(n - j) * sizeof(kk_box_t));
   s[j] = x;
   kk_ifield_set_count(f, b, n + 1);
   return t;
@@ -90,7 +91,7 @@ static inline kk_box_t kk_ifield_remove(kk_box_t t, kk_integer_t base, int32_t i
   kk_ssize_t j = kk_ifield_index(i, kk_ifield_count(f, b));
   kk_box_t* s = &f[b + 1];
   kk_box_drop(s[j], ctx);
-  memmove(&s[j], &s[j + 1], (size_t)(n - j - 1) * sizeof(kk_box_t));
+  if (j < n - 1) memmove(&s[j], &s[j + 1], (size_t)(n - j - 1) * sizeof(kk_box_t));
   s[n - 1] = kk_box_null();
   kk_ifield_set_count(f, b, n - 1);
   return t;
@@ -107,7 +108,7 @@ static inline kk_box_t kk_ifield_slice(kk_box_t t, kk_integer_t base, int32_t lo
   kk_box_t* s = &f[b + 1];
   for (kk_ssize_t j = 0; j < l; j++) { kk_box_drop(s[j], ctx); }
   for (kk_ssize_t j = h; j < n; j++) { kk_box_drop(s[j], ctx); }
-  memmove(&s[0], &s[l], (size_t)(h - l) * sizeof(kk_box_t));
+  if (l > 0) memmove(&s[0], &s[l], (size_t)(h - l) * sizeof(kk_box_t));
   for (kk_ssize_t j = h - l; j < n; j++) { s[j] = kk_box_null(); }
   kk_ifield_set_count(f, b, h - l);
   return t;
