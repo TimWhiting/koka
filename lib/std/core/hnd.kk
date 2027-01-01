@@ -515,6 +515,12 @@ inline extern add(i : int, j : int) : int
   cs inline "(#1 + #2)"
   js inline "(#1 + #2)" // "$std_core_types._int_add"
 
+// subtract integers
+inline extern sub(i : int, j : int) : int
+  c  "kk_integer_sub"
+  cs inline "(#1 - #2)"
+  js inline "(#1 - #2)"
+
 // are two integers equal?
 inline extern eq( ^x : int, ^y : int) : bool
   c  "kk_integer_eq_borrow"
@@ -533,13 +539,64 @@ fun initially-prompt( init : (int) -> e (), res : a ) : e a
     yield-cont(fn(cont,x)
       val cnt = unsafe-st{ !count }()    // increase counter on every resumption
       unsafe-st{ count := add(cnt,1) }()
-      if eq(cnt,0) then () else   // for every resume after the first, run the initializer
-        val r = init(cnt)
-        if yielding()
-          then { yield-extend( fn(_ret) initially-prompt(pretend-decreasing(init), cont(x)) ); () }
-      initially-prompt(pretend-decreasing(init), cont(x))
+      if eq(cnt,0) then initially-prompt(pretend-decreasing(init), cont(x)) else   // for every resume after the first, run the initializer
+        init(cnt)
+        // an initializer that yields (as an `await` does) resumes the continuation only when it completes
+        if yielding() then yield-extend( fn(_ret) initially-prompt(pretend-decreasing(init), cont(x)) )
+        else initially-prompt(pretend-decreasing(init), cont(x))
     )
   else res
+
+
+// -------------------------------------------
+// Resources
+// -------------------------------------------
+
+// The current acquisition of a `with-resource` scope.
+// A continuation captured before a release and resumed after it sees the acquisition made when it re-entered, not the released one.
+abstract value struct resource<h>( current-ref : ref<global,h> )
+
+// Read the acquisition of a `with-resource` scope.
+// `!` adds `div` for a polymorphic value, since a function stored in the heap can call itself through the reference that holds it;
+// this reference is private to `with-resource`, so nothing can store such a function in it.
+inline extern resource-get( ref : ref<global,a> ) : a
+  c  inline "kk_ref_get(#1,kk_context())"
+  cs inline "#1.Value"
+  js inline "(#1).value"
+
+// The acquisition that is live in the resource's scope.
+pub fun resource/current( r : resource<h> ) : h
+  resource-get(r.current-ref)
+
+// Acquire a resource with `acquire`, run `action` with it, and `release` it when the last branch leaves the scope.
+// The scope holds at most one live acquisition, and acquisitions and releases alternate:
+// a continuation resumed into the scope while an acquisition is live shares it,
+// and one resumed into it after the release acquires again.
+// A branch leaves the scope by returning, by raising, or by being finalized without being resumed.
+// The count of branches inside and the acquisition are `ref`s rather than `var`s, since a `var` is restored to its captured value on each resumption and every branch must see the same ones.
+// This module has no monadic translation, so each `acquire`, which may await, continues through `yield-extend` when it yields.
+pub fun with-resource( acquire : () -> e h, release : h -> e (), action : (r : resource<h>) -> e a ) : e a
+  val h0 = acquire()
+  if yielding() return yield-extend(fn(h) resource-scope(h, acquire, release, action))
+  resource-scope(h0, acquire, release, action)
+
+fun resource-scope( h0 : h, acquire : () -> e h, release : h -> e (), action : (r : resource<h>) -> e a ) : e a
+  val cur  = unsafe-st{ ref(h0) }()
+  val live = unsafe-st{ ref(1) }()
+  with finally
+    val n = unsafe-st{ val m = sub(!live,1); live := m; m }()
+    if eq(n,0) then release(resource-get(cur))
+  with initially fn(i)
+    if eq(i,0) then () else
+      if eq(unsafe-st{ !live }(),0) then
+        val h = acquire()
+        if yielding() return yield-extend(fn(h1) resource-enter(cur, live, h1))
+        resource-enter(cur, live, h)
+      else unsafe-st{ live := add(!live,1) }()
+  action(Resource(cur))
+
+fun resource-enter( cur : ref<global,h>, live : ref<global,int>, h : h ) : e ()
+  unsafe-st{ cur := h; live := add(!live,1) }()
 
 
 // -------------------------------------------

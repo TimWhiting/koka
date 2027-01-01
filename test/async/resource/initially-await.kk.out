@@ -1,0 +1,9 @@
+initially 0
+branch True
+initially 1
+branch False
+True | False
+ 
+async/resource/initially-await/flip: () -> amb bool
+async/resource/initially-await/main: () -> <std/async/async/async,console> ()
+async/resource/initially-await/run: () -> <std/async/async/async,console> string

@@ -1,0 +1,12 @@
+acquire (initially 0)
+branch True inside the frame
+acquire (initially 1)
+branch False inside the frame
+branch False leaves the frame
+release
+branch True leaves the frame
+release
+ 
+async/resource/live-reentry/again: () -> fork ()
+async/resource/live-reentry/fork: () -> fork bool
+async/resource/live-reentry/main: () -> <console,div> ()
