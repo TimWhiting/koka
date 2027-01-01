@@ -7,4 +7,4 @@ release 1
  
 async/resource/live-reentry-resource/again: () -> fork ()
 async/resource/live-reentry-resource/fork: () -> fork bool
-async/resource/live-reentry-resource/main: () -> <console,div> ()
+async/resource/live-reentry-resource/main: () -> <std/async/async/async,console,div> ()

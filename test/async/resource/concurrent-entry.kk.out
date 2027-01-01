@@ -1,0 +1,28 @@
+acquiring: acquire 1 start
+acquiring: acquire 1 done
+acquiring: branch True uses 1
+acquiring: release 1 start
+acquiring: release 1 done
+acquiring: acquire 2 start
+acquiring: acquire 2 done
+acquiring: branch False uses 2
+acquiring: branch False uses 2
+acquiring: release 2 start
+acquiring: release 2 done
+releasing: acquire 1 start
+releasing: acquire 1 done
+releasing: branch True uses 1
+releasing: release 1 start
+releasing: release 1 done
+releasing: acquire 2 start
+releasing: acquire 2 done
+releasing: branch False uses 2
+releasing: release 2 start
+releasing: release 2 done
+ 
+async/resource/concurrent-entry/acquire: (n : ref<global,int>, name : string) -> <st<global>,std/async/async/async,console> int
+async/resource/concurrent-entry/during-acquire: () -> <st<global>,std/async/async/async,console> ()
+async/resource/concurrent-entry/during-release: () -> <st<global>,std/async/async/async,console> ()
+async/resource/concurrent-entry/flip: () -> amb bool
+async/resource/concurrent-entry/main: () -> <st<global>,std/async/async/async,console> ()
+async/resource/concurrent-entry/release: (name : string, h : int) -> <std/async/async/async,console> ()

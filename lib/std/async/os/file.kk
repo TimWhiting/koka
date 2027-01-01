@@ -21,6 +21,7 @@ import std/os/path
 import async/async
 import async/channel
 import async/interleave
+import async/resource
 
 import async/api/file 
   [host=libc|jsnode] async/api/uv/file  // we only support libuv or nodejs

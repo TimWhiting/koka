@@ -1,4 +1,5 @@
 // `live-reentry.kk` with `with-resource` in place of `initially`/`finally`.
+import std/async
 
 effect fork
   ctl fork() : bool

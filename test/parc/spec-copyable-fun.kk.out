@@ -48,7 +48,7 @@ fun @mlift-xxx : forall<a,e> (?cmp : (a, a) -> <div|e> order, lo : a, xx : list<
  (std/core/types/True() : bool )
  -> val _ : ()
  = std/core/types/@drop(x@xxx);
- std/core/types/@unbox((std/core/yield-extend((fn<e>(@b-x1: 10117){
+ std/core/types/@unbox((std/core/yield-extend((fn<e>(@b-x1: 10115){
  val @y-x10191@0@3 : int
  = (std/core/types/@unbox(@b-x1));
  (std/core/types/@box((parc/spec-copyable-fun/@mlift-xxx(@y-x10190@0, @y-x10191@0@3))));
@@ -87,7 +87,7 @@ fun @unroll-xxx : forall<a,e> (xs : list<a>, lo : a, ?cmp : (a, a) -> <div|e> or
  = std/core/yielding();
  (match (@match-x41) {
  (std/core/types/True() : bool )
- -> std/core/types/@unbox((std/core/yield-extend((fn<e>(@b-x5: 10117){
+ -> std/core/types/@unbox((std/core/yield-extend((fn<e>(@b-x5: 10115){
  val @y-x10190@1@10 : order
  = (std/core/types/@unbox(@b-x5));
  (std/core/types/@box((parc/spec-copyable-fun/@mlift-xxx(?cmp@xxx, lo@xxx, xx@xxx, @y-x10190@1@10))));
@@ -101,7 +101,7 @@ fun @unroll-xxx : forall<a,e> (xs : list<a>, lo : a, ?cmp : (a, a) -> <div|e> or
  (std/core/types/True() : bool )
  -> val _ : ()
  = std/core/types/@drop(x@xxx);
- std/core/types/@unbox((std/core/yield-extend((fn<e>(@b-x7: 10117){
+ std/core/types/@unbox((std/core/yield-extend((fn<e>(@b-x7: 10115){
  val @y-x10191@1@11 : int
  = (std/core/types/@unbox(@b-x7));
  (std/core/types/@box((parc/spec-copyable-fun/@mlift-xxx(x@xxx, @y-x10191@1@11))));
@@ -198,7 +198,7 @@ fun @mlift-xxx : forall<a,e> (?cmp : (a, a) -> <div|e> order, lo : a, x : a, xs 
  = std/core/yielding();
  (match (@match-x39) {
  (std/core/types/True() : bool )
- -> std/core/types/@unbox((std/core/yield-extend((fn<e>(@b-x13: 10117){
+ -> std/core/types/@unbox((std/core/yield-extend((fn<e>(@b-x13: 10115){
  val @y-x10196@15 : order
  = (std/core/types/@unbox(@b-x13));
  (std/core/types/@box((parc/spec-copyable-fun/@mlift-xxx(?cmp, lo, x, xs, @y-x10196@15))));
@@ -220,7 +220,7 @@ pub fun within : forall<a,e> (xs : list<a>, lo : a, hi : a, ?cmp : (a, a) -> <di
  = std/core/yielding();
  (match (@match-x34) {
  (std/core/types/True() : bool )
- -> std/core/types/@unbox((std/core/yield-extend((fn<e>(@b-x17: 10117){
+ -> std/core/types/@unbox((std/core/yield-extend((fn<e>(@b-x17: 10115){
  val @y-x10195@22 : order
  = (std/core/types/@unbox(@b-x17));
  (std/core/types/@box((parc/spec-copyable-fun/@mlift-xxx(?cmp, lo, x, xs, @y-x10195@22))));
@@ -261,7 +261,7 @@ pub fun within : forall<a,e> (xs : list<a>, lo : a, hi : a, ?cmp : (a, a) -> <di
  = std/core/yielding();
  (match (@match-x36) {
  (std/core/types/True() : bool )
- -> std/core/types/@unbox((std/core/yield-extend((fn<e>(@b-x19: 10117){
+ -> std/core/types/@unbox((std/core/yield-extend((fn<e>(@b-x19: 10115){
  val @y-x10196@23 : order
  = (std/core/types/@unbox(@b-x19));
  (std/core/types/@box((parc/spec-copyable-fun/@mlift-xxx(?cmp, lo, x, xs, @y-x10196@23))));
