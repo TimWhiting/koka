@@ -1,0 +1,20 @@
+promise wakes all 8 waiters, first put wins: ok
+counter reaches 16000 from 8 threads: ok
+loop kept running during the wait: ok
+get-or-create: one winner per key over 50 races: ok
+semaphore(2) peak holders = 2: ok
+timed-out get returns Nothing, later put is harmless: ok
+timed-out acquire gives no slot away: ok
+2000 waits in a row on one worker loop: ok
+ 
+async/xlvar-stress/check: (label : string, good : bool) -> console ()
+async/xlvar-stress/fan-out: forall<a> (n : int, body : (int) -> <std/async/async/async,ioc> a) -> <std/async/async/async,ioc> list<a>
+async/xlvar-stress/keep-first: (x : maybe<int>, cur : maybe<int>) -> maybe<int>
+async/xlvar-stress/main: () -> <ioc,std/async/async/async> ()
+async/xlvar-stress/n-threads: int
+async/xlvar-stress/test-cancel: () -> <ioc,std/async/async/async> ()
+async/xlvar-stress/test-churn: () -> <ioc,std/async/async/async> ()
+async/xlvar-stress/test-counter: () -> <ioc,std/async/async/async> ()
+async/xlvar-stress/test-get-or-create: () -> <ioc,std/async/async/async> ()
+async/xlvar-stress/test-promise: () -> <ioc,std/async/async/async> ()
+async/xlvar-stress/test-semaphore: () -> <ioc,std/async/async/async> ()

@@ -1,3 +1,6 @@
+churn: main=58881 worker=58881 ok
+stream: received 200, sum=19900
+ 
 async/xthread-stress/model/result: (model : model) -> maybe<int>
 async/xthread-stress/model/ticks: (model : model) -> int
 async/xthread-stress/Model: (ticks : int, result : maybe<int>) -> model

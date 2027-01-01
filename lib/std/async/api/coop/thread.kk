@@ -72,3 +72,60 @@ pub fun xchannel/close( x : xchannel<a> ) : ioc ()
 // correctly-gated path: check `native-threads()` before relying on a worker.
 pub fun spawn-thread( body : () -> <async,ioc> (), priority : thread-priority = Normal ) : ioc ()
   ()
+
+// One loop, no threads: a monotonic variable is a ref plus the channels of the
+// strands waiting on it.
+pub value struct xlvar<a>( cell : ref<global, a>, waiters : ref<global, list<((a) -> bool, channel<a>)>> )
+
+pub fun xlvar( init : a ) : ioc xlvar<a>
+  Xlvar(ref(init), ref([]))
+
+pub fun xlvar/peek( v : xlvar<a> ) : ioc a
+  val cell = v.cell
+  !cell
+
+pub fun xlvar/put( v : xlvar<a>, x : a, combine : (a, a) -> a ) : ioc ()
+  val cell = v.cell
+  val waiters = v.waiters
+  val nv = combine(x, !cell)
+  cell := nv
+  val (ready, waiting) = (!waiters).partition(fn((r, _)) r(nv))
+  waiters := waiting
+  ready.foreach(fn((_, ch)) ch.emit-io(nv))
+
+// A cancelled wait leaves its channel registered; the emit into it is harmless.
+pub fun xlvar/get( v : xlvar<a>, ready : (a) -> bool ) : <async,ioc> a
+  val now = v.peek
+  if ready(now) then now
+  else
+    val ch = channel()
+    val waiters = v.waiters
+    waiters := Cons((ready, ch), !waiters)
+    ch.receive
+
+pub value struct xsemaphore( count : ref<global, int>, waiters : ref<global, list<channel<()>>> )
+
+pub fun xsemaphore( n : int ) : ioc xsemaphore
+  Xsemaphore(ref(n), ref([]))
+
+pub fun xsemaphore/acquire( s : xsemaphore ) : <async,ioc> ()
+  val count = s.count
+  val waiters = s.waiters
+  if !count > 0 then count := !count - 1
+  else
+    val ch = channel()
+    waiters := !waiters ++ [ch]
+    ch.receive
+
+pub fun xsemaphore/release( s : xsemaphore ) : ioc ()
+  val count = s.count
+  val waiters = s.waiters
+  match !waiters
+    Cons(ch, rest) ->
+      waiters := rest
+      ch.emit-io(())
+    Nil -> count := !count + 1
+
+pub fun xsemaphore/with-slot( s : xsemaphore, action : () -> <async,ioc|e> a ) : <async,ioc|e> a
+  s.acquire
+  finally({ s.release }, action)

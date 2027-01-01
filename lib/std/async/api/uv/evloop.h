@@ -29,6 +29,22 @@ void         kk_uv_loop_run(kk_uv_loop_t loop, kk_context_t* ctx);
 void         kk_uv_loop_close(kk_uv_loop_t loop, kk_context_t* ctx);
 uv_loop_t*   kk_uv_loop( kk_uv_loop_t loop_borrowed, kk_context_t* ctx ); 
 
+// ---------------------
+// Cross-thread wakes: one `uv_async_t` per loop, shared by every waiter on it.
+// A waiter `hold`s the loop's waker while it waits (keeping the loop alive), any
+// thread may `post` a wake item to it, and the item's `fire` runs on the loop's
+// own thread, where it must `release` the hold.
+
+typedef struct kk_uv_wake_s kk_uv_wake_t;
+struct kk_uv_wake_s {
+  kk_uv_wake_t* next;
+  void (*fire)(kk_uv_wake_t* item, kk_context_t* ctx);
+};
+typedef struct kk_uv_waker_s kk_uv_waker_t;
+kk_uv_waker_t* kk_uv_waker_hold(uv_loop_t* loop, kk_context_t* ctx);   // loop thread; NULL if it cannot be created
+void           kk_uv_waker_release(kk_uv_waker_t* w);                   // loop thread
+void           kk_uv_waker_post(kk_uv_waker_t* w, kk_uv_wake_t* item);  // any thread
+
 
 // ---------------------
 // Handles

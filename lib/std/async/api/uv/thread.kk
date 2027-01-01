@@ -60,7 +60,7 @@ extern xchan-create-prim( evloop : any, deliver : (a) -> ioc (), resume : (any) 
 extern xchan-emit-prim( xc : any, value : a ) : ioc ()
   c "kk_xchan_emit"
 
-// close the channel from the OWNER thread (uv_close; the C handle is never freed)
+// close the channel from the OWNER thread (uv_close + free); no cross-thread free
 extern xchan-close-prim( xc : any ) : ioc ()
   c "kk_xchan_close"
 
@@ -156,3 +156,89 @@ pub fun spawn-thread( body : () -> <async,ioc> (), priority : thread-priority = 
 
 
 
+
+// ----------------------------------------------------------------
+// xlvar: a THREAD-SAFE monotonic variable whose readers SUSPEND rather than block
+// (see thread.c). Any thread may `put`; `get` is an await on the caller's own loop,
+// so it is safe on the main thread and on any loop that must keep serving other
+// strands.
+//
+// The value only grows: `put` merges with `combine`, and `get` waits for a value
+// that satisfies `ready`. Both functions must be monotone for that to mean
+// anything -- once `ready` holds it must keep holding as the value grows -- and
+// both run under the variable's lock on another thread, so they must be total and
+// cheap. A write-once promise is `xlvar(Nothing)`, `put` keeping the first `Just`,
+// and `get(is-just)`.
+
+pub value struct xlvar<a>( lv : any )
+
+extern xlvar-alloc( init : a ) : ioc any
+  c "kk_xlvar_alloc"
+
+extern xlvar-peek-prim( lv : any ) : ioc a
+  c "kk_xlvar_peek"
+
+extern xlvar-put-prim( lv : any, x : a, combine : (a, a) -> a ) : ioc ()
+  c "kk_xlvar_put"
+
+extern xlvar-wait-prim( evloop : any, lv : any, ready : (a) -> int32, resume : (a) -> ioc () ) : ioc error<() -> ioc ()>
+  c "kk_xlvar_wait"
+
+pub fun xlvar( init : a ) : ioc xlvar<a>
+  Xlvar(xlvar-alloc(init))
+
+// The current value: a snapshot, which may grow right after.
+pub fun xlvar/peek( v : xlvar<a> ) : ioc a
+  xlvar-peek-prim(v.lv)
+
+// Merge `x` into the value (`combine(x, current)`) and wake every reader the new
+// value is ready for.
+pub fun xlvar/put( v : xlvar<a>, x : a, combine : (a, a) -> a ) : ioc ()
+  xlvar-put-prim(v.lv, x, combine)
+
+// Wait, without blocking the thread, until the value satisfies `ready`, and return
+// it. A cancelled wait withdraws its registration.
+pub fun xlvar/get( v : xlvar<a>, ready : (a) -> bool ) : <async,ioc> a
+  val now = v.peek
+  if ready(now) then now
+  else match setup/await-error("xlvar", fn(evloop, resume) xlvar-wait-prim(evloop, v.lv, fn(x) if ready(x) then 1.int32 else 0.int32, resume))
+    Ok(x)      -> x
+    Error(exn) -> impossible("async/xlvar: could not wait: " ++ exn.show)
+
+// ----------------------------------------------------------------
+// xsemaphore: a THREAD-SAFE counting semaphore whose `acquire` SUSPENDS rather
+// than blocks, by the same mechanism as `xlvar`. Waiters are served in FIFO order.
+
+pub value struct xsemaphore( sem : any )
+
+extern xsem-alloc( n : int ) : ioc any
+  c "kk_xsem_alloc"
+
+extern xsem-try-acquire-prim( sem : any ) : ioc bool
+  c "kk_xsem_try_acquire"
+
+extern xsem-acquire-prim( evloop : any, sem : any, resume : (()) -> ioc () ) : ioc error<() -> ioc ()>
+  c "kk_xsem_acquire"
+
+extern xsem-release-prim( sem : any ) : ioc ()
+  c "kk_xsem_release"
+
+// A semaphore with `n` free slots.
+pub fun xsemaphore( n : int ) : ioc xsemaphore
+  Xsemaphore(xsem-alloc(n))
+
+// Take a slot, waiting without blocking the thread until one is free. A cancelled
+// wait gives back a slot it was handed in the meantime.
+pub fun xsemaphore/acquire( s : xsemaphore ) : <async,ioc> ()
+  if !xsem-try-acquire-prim(s.sem) then
+    match setup/await-error("xsemaphore", fn(evloop, resume) xsem-acquire-prim(evloop, s.sem, resume))
+      Ok(_)      -> ()
+      Error(exn) -> impossible("async/xsemaphore: could not wait: " ++ exn.show)
+
+pub fun xsemaphore/release( s : xsemaphore ) : ioc ()
+  xsem-release-prim(s.sem)
+
+// Run `action` holding a slot.
+pub fun xsemaphore/with-slot( s : xsemaphore, action : () -> <async,ioc|e> a ) : <async,ioc|e> a
+  s.acquire
+  finally({ s.release }, action)

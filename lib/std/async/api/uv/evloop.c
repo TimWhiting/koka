@@ -331,8 +331,80 @@ static void kk_uv_loop_walk_cb(uv_handle_t* handle, void* arg) {
 }
 
 
+// -----------------------------------------------------
+// Cross-thread wakes
+
+// The loop's waker lives in `uv_loop_t.data`. It is unreferenced while nobody holds
+// it, so an idle waker never keeps a loop running, and it is closed when the loop
+// has finished. A post can only come from a waiter that still holds the waker, so
+// no thread can post to a closed one.
+struct kk_uv_waker_s {
+  uv_async_t    async;   // MUST be first: we alias `kk_uv_waker_t*` <-> `uv_async_t*`
+  uv_mutex_t    mutex;
+  kk_uv_wake_t* head;    // FIFO, guarded by `mutex`
+  kk_uv_wake_t* tail;
+  intptr_t      holds;   // loop thread only
+};
+
+// libuv coalesces `uv_async_send`s, so each wake drains the whole queue.
+static void kk_uv_waker_cb(uv_async_t* async) {
+  kk_uv_waker_t* w = (kk_uv_waker_t*)async;
+  kk_context_t* ctx = kk_get_context();
+  uv_mutex_lock(&w->mutex);
+  kk_uv_wake_t* item = w->head; w->head = NULL; w->tail = NULL;
+  uv_mutex_unlock(&w->mutex);
+  while (item != NULL) {
+    kk_uv_wake_t* next = item->next;   // `fire` may free the item
+    item->fire(item, ctx);
+    item = next;
+  }
+}
+
+kk_uv_waker_t* kk_uv_waker_hold(uv_loop_t* loop, kk_context_t* ctx) {
+  kk_uv_waker_t* w = (kk_uv_waker_t*)loop->data;
+  if (w == NULL) {
+    w = (kk_uv_waker_t*)kk_zalloc(sizeof(kk_uv_waker_t), ctx);
+    if (w == NULL) return NULL;
+    if (uv_async_init(loop, &w->async, &kk_uv_waker_cb) != 0) { kk_free(w, ctx); return NULL; }
+    uv_mutex_init(&w->mutex);
+    uv_unref((uv_handle_t*)&w->async);
+    loop->data = w;
+  }
+  if (w->holds++ == 0) uv_ref((uv_handle_t*)&w->async);
+  return w;
+}
+
+void kk_uv_waker_release(kk_uv_waker_t* w) {
+  if (--w->holds == 0) uv_unref((uv_handle_t*)&w->async);
+}
+
+void kk_uv_waker_post(kk_uv_waker_t* w, kk_uv_wake_t* item) {
+  item->next = NULL;
+  uv_mutex_lock(&w->mutex);
+  if (w->tail != NULL) w->tail->next = item; else w->head = item;
+  w->tail = item;
+  uv_async_send(&w->async);
+  uv_mutex_unlock(&w->mutex);
+}
+
+static void kk_uv_waker_close_cb(uv_handle_t* h) {
+  kk_uv_waker_t* w = (kk_uv_waker_t*)h;
+  uv_mutex_destroy(&w->mutex);
+  kk_free(w, kk_get_context());
+}
+
+// The loop has finished, so nobody holds the waker: close it before the loop.
+static void kk_uv_waker_close(uv_loop_t* loop) {
+  kk_uv_waker_t* w = (kk_uv_waker_t*)loop->data;
+  if (w == NULL) return;
+  loop->data = NULL;
+  uv_close((uv_handle_t*)&w->async, &kk_uv_waker_close_cb);
+  uv_run(loop, UV_RUN_NOWAIT);   // runs the close callback
+}
+
 void kk_uv_loop_close(kk_uv_loop_t loop, kk_context_t* ctx) {
   uv_loop_t* const uvloop = kk_uv_loop(loop,ctx);
+  kk_uv_waker_close(uvloop);
   int ret = uv_loop_close(uvloop);
   if (ret != 0) {
     if (ret == UV_EBUSY) {
