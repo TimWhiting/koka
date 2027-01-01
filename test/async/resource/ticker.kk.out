@@ -1,0 +1,18 @@
+return: tick 1
+return: tick 2
+return: tick 3
+return: done
+timeout: tick 1
+timeout: tick 2
+timeout: tick 3
+timeout: timed out
+branch True: tick 1
+branch True: tick 2
+multi-shot: done
+branch False: tick 1
+branch False: tick 2
+multi-shot: done
+ 
+async/resource/ticker/flip: () -> amb bool
+async/resource/ticker/main: () -> <std/async/async/async,console,exn,ndet> ()
+async/resource/ticker/ticks: (t : std/async/resource/resource<std/async/ticker/ticker>, n : int, name : string) -> <std/async/async/async,console,ndet> ()

@@ -28,6 +28,19 @@ pub extern timer-setup( evloop : any, millisecs : int64, cb : () -> ioc () ) : i
   c  "kk_timer_setup"
   js "kk_timer_setup" 
 
+// A repeating timer built from one-shot timers: each tick re-arms the next one.
+// Disposing cancels the armed timer, and a tick that already fired does not re-arm, so no callback follows the dispose.
+pub fun timer-setup-repeat( evloop : any, millisecs : int64, cb : () -> ioc () ) : ioc error<() -> ioc ()>
+  val live   = ref(True)
+  val armed  = ref(fn() ())
+  fun arm() : ioc error<()>
+    match timer-setup(evloop, millisecs, fn(){ if !live then { cb(); if !live then arm().ignore } })
+      Ok(dispose) -> { armed := dispose; Ok(()) }
+      Error(err)  -> Error(err)
+  match arm()
+    Ok(_)      -> Ok(fn(){ live := False; (!armed)() })
+    Error(err) -> Error(err)
+
 pub extern immediate-setup( evloop : any, cb : () -> ioc () ) : ioc error<() -> ioc ()>
   c  "kk_immediate_setup"
   js "kk_immediate_setup"  
