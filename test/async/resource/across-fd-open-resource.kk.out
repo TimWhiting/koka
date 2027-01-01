@@ -1,0 +1,11 @@
+open
+branch True: first=abcd rest=efgh
+close
+open
+branch False: first=abcd rest=abcd
+close
+True | False
+ 
+async/resource/across-fd-open-resource/both: (p : std/os/path/path) -> <std/async/async/async,console,exn,fsys,ndet> string
+async/resource/across-fd-open-resource/flip: () -> amb bool
+async/resource/across-fd-open-resource/main: () -> <std/async/async/async,console,exn,fsys,ndet> ()

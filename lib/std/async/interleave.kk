@@ -295,21 +295,23 @@ fun interleave-strands( needall : bool, setup : (ileave : (action : () -> <async
 // implement interleaving using only single-shot resumptions (which we need for example when targeting native WASM stacks).
 fun interleave-strands-ex( needall : bool, setup : (interleave : (action : () -> <async-ex<a>|e> a ) -> <async-ex<a>|e> ()) -> <async-ex<a>|e> () )  : <async-ex<a>|e> ()
   val ch : channel<() -> <async|_> ()> = channel()   // channel of resumptions
-  with cancelation-scope                      // limit cancelation to our interleaving
-  setup fn(action)                            // setup interleaved operations
-    interleave-strand(needall,ch,action)      // interleave on our channel
+  val scope = new-scope-state()               // limit cancelation to our interleaving
+  val () =
+    with in-scope(scope, False)
+    setup fn(action)                          // setup interleaved operations
+      interleave-strand(needall,ch,scope,action)  // interleave on our channel
   while{ strands-are-active() }
-    val r = in-parent-scope{ ch.receive() }   // receive (note: this receive must be outside the cancelation scope)
-    if is-canceled() then in-parent-scope(r)  // once canceled, finalize strands outside it as before (so finalizers can still use `timeout` etc.)
-    else r()                                  // otherwise resume within it (as the scope is not captured by the resumption)
+    ch.receive().()                           // receive and resume; each strand re-enters the scope itself, so the loop stays outside it
 
 // Interleave an action such that all async operations are captured and emit a resumption on the given channel.
-fun interleave-strand(needall : bool, ch : channel<() -> <async,strands<a>|e> ()>, action : () -> <async,strands<a>|e> a ) : <async,strands<a>|e> ()
+// The strand's scope frame is inside `emit-on-await`, so it is part of every resumption the strand emits: the strand resumes in its interleaving's scope wherever the resumption is run.
+fun interleave-strand(needall : bool, ch : channel<() -> <async,strands<a>|e> ()>, scope : scope-state, action : () -> <async,strands<a>|e> a ) : <async,strands<a>|e> ()
   strand-init()                   // always initialize to keep outstanding count
   if is-canceled() then
     strand-done(Canceled)         // don't start any new interleavings once the scope is canceled
   else
     with emit-on-await(ch)        // redirect async calls to emit resumptions on the channel (and return () instead of waiting)
+    with in-scope(scope, True)
     val res =
       with unsafe-unfinalize      // catches any final ctl (exceptions)
       with unsafe-uncancel        // catches any discontinue() (so we can prefer exceptions over cancelations)

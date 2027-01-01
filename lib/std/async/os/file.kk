@@ -87,13 +87,26 @@ pub fun fd-close( Fd(fd) : fd ) : <exn,fsys,async> ()
   await("fd-close", fn(evloop,resume) fd-close-setup(evloop,fd,resume))
   ()
 
-// Open a file descriptor for a given `path` and file mode `fmode` and pass it to `action`.
-// Closes the file descriptor when `action` returns or finalizes.
-pub fun scoped/fd-open( fpath : path, fmode : filemode, action : ( fd : fd ) -> <exn,fsys,async|e> a )  : <exn,fsys,async|e> a
-  val fd = fd-open(fpath,fmode)
-  with finally
-    fd-close(fd)
-  action(fd)
+// Open a file descriptor for a given `path` and file mode `fmode` and pass it to `action` as a resource.
+// Closes the file descriptor when the last branch of `action` leaves: by returning, raising, or being finalized.
+// A continuation resumed into `action` after the close opens the file again, at offset 0 in the same mode.
+pub fun scoped/fd-open( fpath : path, fmode : filemode, action : ( fd : resource<fd> ) -> <exn,fsys,async|e> a )  : <exn,fsys,async|e> a
+  with-resource({ fd-open(fpath,fmode) }, fd-close, action)
+
+pub fun resource/fd-read( fd : resource<fd>, chunk-len : int = -1 ) : <exn,ndet,async> bytes
+  fd-read(fd.current,chunk-len)
+
+pub fun resource/fd-read-all( fd : resource<fd>, chunk-len : int = -1 ) : <exn,ndet,async> bytes
+  fd-read-all(fd.current,chunk-len)
+
+pub fun resource/fd-read-all-text( fd : resource<fd>, chunk-len : int = -1 ) : <exn,ndet,async> string
+  fd-read-all-text(fd.current,chunk-len)
+
+pub fun resource/fd-read-to-channel( fd : resource<fd>, ch : channel<bytes>, chunk-len : int = -1 ) : <exn,ndet,async> ()
+  fd-read-to-channel(fd.current,ch,chunk-len)
+
+pub fun resource/fd-read-text-to-channel( fd : resource<fd>, ch : channel<string>, chunk-len : int = -1 ) : <exn,ndet,async> ()
+  fd-read-text-to-channel(fd.current,ch,chunk-len)
 
 pub fun fd-read( Fd(fd,fpath) : fd, chunk-len : int = -1 ) : <exn,ndet,async> bytes
   with try-exn-prepend("read " ++ fpath.show)

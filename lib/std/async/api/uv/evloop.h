@@ -26,6 +26,7 @@ static inline void kk_function_call_error( kk_function_t f, kk_std_core_exn__err
 typedef kk_box_t kk_uv_loop_t;
 kk_uv_loop_t kk_uv_loop_init(kk_context_t* ctx);
 void         kk_uv_loop_run(kk_uv_loop_t loop, kk_context_t* ctx);
+void         kk_uv_loop_close(kk_uv_loop_t loop, kk_context_t* ctx);
 uv_loop_t*   kk_uv_loop( kk_uv_loop_t loop_borrowed, kk_context_t* ctx ); 
 
 

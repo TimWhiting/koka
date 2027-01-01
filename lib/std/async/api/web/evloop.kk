@@ -14,6 +14,16 @@ pub extern event-loop-run(evloop : any) : ()
   c  "kk_event_loop_run"
   js inline "$std_core_types.Unit"
 
+// Close the loop; it is not run again after this.
+pub extern event-loop-close(evloop : any) : ()
+  c  inline "kk_box_drop(#1,kk_context())"
+  js inline "$std_core_types.Unit"
+
+// Whether `event-loop-run` returns only when the loop has no work left, rather than at once because the host runs the loop.
+pub extern event-loop-runs-to-completion() : bool
+  c  inline "false"
+  js inline "false"
+
 pub extern timer-setup( evloop : any, millisecs : int64, cb : () -> ioc () ) : ioc error<() -> ioc ()>
   c  "kk_timer_setup"
   js "kk_timer_setup" 

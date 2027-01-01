@@ -219,7 +219,8 @@ fun remove( xs : list<await-resumption>, scope : async-scope ) : list<await-resu
 
 // The outer `:async` effect handler. This is automatically applied by the compiler
 // around the `main` function if it has an `:async` effect.
-fun async-evloop(evloop : event-loop, action : () -> <async,ioc> () ) : ioc ()
+// Returns a function that cancels every outstanding await and returns how many there were.
+fun async-evloop(evloop : event-loop, action : () -> <async,ioc> () ) : ioc (() -> ioc int)
   // Outstanding async requests
   val outstanding : ref<global,list<await-resumption>> = ref([])
 
@@ -278,36 +279,53 @@ fun async-evloop(evloop : event-loop, action : () -> <async,ioc> () ) : ioc ()
       // else
       // trace("no cancel: " ++ label ++ " at " ++ scope.show)
 
-  with handler<async-await>
-    raw ctl do-await(setup,scope,lab)   setup-await(setup, scope, lab, fn(x) rcontext.resume(x) )
-    fun no-await(setup,scope,lab,cb)    setup-await(setup, scope, lab, cb )
+  fun run-action()
+    with handler<async-await>
+      raw ctl do-await(setup,scope,lab)   setup-await(setup, scope, lab, fn(x) rcontext.resume(x) )
+      fun no-await(setup,scope,lab,cb)    setup-await(setup, scope, lab, cb )
 
-  with handler<async-ioc>
-    fun async-ioc(f)                    f()
-    fun async-schedule-ioc(f)           schedule(f)
+    with handler<async-ioc>
+      fun async-ioc(f)                    f()
+      fun async-schedule-ioc(f)           schedule(f)
 
-  with handler<async-cancel>
-    val async-scope = root-scope
-    fun is-scope-canceled(scope)        (scope==root-scope && !canceled)
-    fun cancel-scope(scope)
-      // trace("cancel-scope: " ++ scope.show)
-      if scope == root-scope then canceled := True
-      cancel-outstanding-in-scope(scope)
+    with handler<async-cancel>
+      val async-scope = root-scope
+      fun is-scope-canceled(scope)        (scope==root-scope && !canceled)
+      fun cancel-scope(scope)
+        // trace("cancel-scope: " ++ scope.show)
+        if scope == root-scope then canceled := True
+        cancel-outstanding-in-scope(scope)
 
-  with handler<discontinue>
-    final ctl discontinue()
-      cancel-outstanding-in-scope(root-scope)
-      // trace("discontinue occurred at the toplevel async-scope")
+    with handler<discontinue>
+      final ctl discontinue()
+        cancel-outstanding-in-scope(root-scope)
+        // trace("discontinue occurred at the toplevel async-scope")
 
-  action()
+    action()
+
+  run-action()
+  fn()
+    val n = (!outstanding).length
+    cancel-outstanding-in-scope(root-scope)
+    n
 
 // The main `:async` handler. Uses "libuv" for the C backend,
 // (with a libuv emscripten wrapper for the Wasm Web backend).
 // Uses the standard async calls for Javascript (web or Node).
 pub fun async( action : () -> <async,ioc> () ) : ioc ()
   val evloop = event-loop-init()
-  async-evloop(evloop,action)
+  val cancel-outstanding = async-evloop(evloop,action)
   event-loop-run(evloop)
+  if event-loop-runs-to-completion() then drain(evloop,cancel-outstanding)
+  event-loop-close(evloop)
+
+// The loop can stop while awaits are outstanding (a callback that never fires); their continuations would then never run, nor would their `finally` clauses.
+// Each round resumes every outstanding await with `Cancel` and runs the loop again, since cleanup may itself await; an await started in a round is canceled in the next.
+// The drain ends when nothing is outstanding, so it terminates whenever the cleanup code terminates under cancellation.
+fun drain( evloop : event-loop, cancel-outstanding : () -> ioc int ) : ioc ()
+  if cancel-outstanding() > 0 then
+    event-loop-run(evloop)
+    drain(evloop,cancel-outstanding)
 
 // The default async handler called from `main`.
 pub fun @default-async( action : () -> <async,ioc> () ) : ioc ()
@@ -318,17 +336,34 @@ pub fun @default-async( action : () -> <async,ioc> () ) : ioc ()
 // Cancelation async-scope
 // ----------------------------------------------------------------------------
 
+// A cancelation scope: its identity, and whether it was canceled.
+// The flag is a `ref` because every strand of an interleaving carries its own copy of the frame that enters the scope, and all of them must see one cancelation.
+abstract value type scope-state
+  Scope-state( scope-id : async-scope, canceled : ref<global,bool> )
+
+// Internal: a new child scope of the current scope.
+pub fun new-scope-state() : async scope-state
+  Scope-state(new-child-scope(async-scope), unsafe-total{ ref(False) })
+
+// Internal: run `action` in the scope `s`.
+// With `cleanup-in-parent`, code that still runs in `s` after it was canceled, which is cleanup, runs as part of the parent scope:
+// it sees the parent's cancelation state, so it can still use `timeout` or `interleaved`.
+pub fun in-scope( s : scope-state, cleanup-in-parent : bool, action : () -> <async|e> a ) : <async|e> a
+  override handle<async-cancel>(action)
+    val async-scope = s.scope-id
+    fun is-scope-canceled(scope)
+      val canceled = s.canceled
+      if scope <= s.scope-id && (unsafe-total{ !canceled }) then
+        if cleanup-in-parent then is-scope-canceled(s.scope-id.parent) else True
+      else is-scope-canceled(scope)
+    fun cancel-scope(scope)
+      val canceled = s.canceled
+      if scope == s.scope-id then unsafe-total{ canceled := True }
+      cancel-scope(scope)
+
 // Set up a new cancelation scope
 pub fun cancelation-scope( action : () -> <async|e> a) : <async|e> a
-  val cscope = new-child-scope(async-scope)
-  var canceled := False
-  override handle<async-cancel>(action)
-    val async-scope = cscope
-    fun is-scope-canceled(scope)
-      (scope<=cscope && canceled) || is-scope-canceled(scope)
-    fun cancel-scope(scope)
-      if scope==cscope then canceled := True
-      cancel-scope(scope)
+  in-scope(new-scope-state(), False, action)
 
 // Run an `action` as if it is part of the parent scope
 // (so it will be canceled only if the parent scope is canceled)

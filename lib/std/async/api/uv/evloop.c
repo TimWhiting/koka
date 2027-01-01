@@ -313,7 +313,7 @@ static void kk_uv_loop_walk_cb(uv_handle_t* handle, void* arg) {
 }
 
 
-static void kk_uv_loop_done(kk_uv_loop_t loop, kk_context_t* ctx) {
+void kk_uv_loop_close(kk_uv_loop_t loop, kk_context_t* ctx) {
   uv_loop_t* const uvloop = kk_uv_loop(loop,ctx);
   int ret = uv_loop_close(uvloop);
   if (ret != 0) {
@@ -336,6 +336,6 @@ void kk_uv_loop_run(kk_uv_loop_t loop, kk_context_t* ctx) {
   if (ret!=0){
     kk_warning_message("event loop closed: %s\n", uv_strerror(ret));
   }
-  kk_uv_loop_done(loop,ctx);
+  kk_box_drop(loop,ctx);
 }
 

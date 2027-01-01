@@ -1,0 +1,4 @@
+before the await
+finally: ran
+ 
+async/resource/dropped-await/main: () -> <std/async/async/async,console,exn> ()
