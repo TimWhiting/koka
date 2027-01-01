@@ -237,8 +237,3 @@ pub fun xsemaphore/acquire( s : xsemaphore ) : <async,ioc> ()
 
 pub fun xsemaphore/release( s : xsemaphore ) : ioc ()
   xsem-release-prim(s.sem)
-
-// Run `action` holding a slot.
-pub fun xsemaphore/with-slot( s : xsemaphore, action : () -> <async,ioc|e> a ) : <async,ioc|e> a
-  s.acquire
-  finally({ s.release }, action)

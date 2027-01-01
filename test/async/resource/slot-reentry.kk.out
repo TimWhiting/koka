@@ -1,0 +1,8 @@
+branch True inside
+branch False inside
+free slots of a 1-slot semaphore afterwards: 1
+ 
+async/resource/slot-reentry/branches: (sem : std/async/api/uv/thread/xsemaphore) -> <ioc,std/async/async/async> ()
+async/resource/slot-reentry/flip: () -> amb bool
+async/resource/slot-reentry/free: (sem : std/async/api/uv/thread/xsemaphore, n : int) -> <ioc,std/async/async/async> int
+async/resource/slot-reentry/main: () -> <ioc,std/async/async/async> ()

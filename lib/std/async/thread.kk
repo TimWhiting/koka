@@ -30,6 +30,7 @@ module async/thread
 import std/core/unsafe
 import std/core/exn
 import async/async
+import async/resource
 
 // Select the host threading backend. Native uses real OS worker threads (libuv
 // threadpool + uv_thread); every JavaScript/Wasm host degrades to a cooperative
@@ -51,3 +52,8 @@ pub import async/api/thread
 // running while `work` executes.  Its result is marked thread-shared before it crosses back.
 pub fun compute( work : () -> ioc a ) : <async,ioc> a
   await-compute(work)
+
+// Run `action` holding a slot of `s`.
+// The slot is a resource: a continuation captured inside and resumed again shares the slot while it is held, and takes a new one after it was given back, so a slot is never released twice.
+pub fun xsemaphore/with-slot( s : xsemaphore, action : () -> <async,ioc|e> a ) : <async,ioc|e> a
+  with-resource({ s.acquire }, fn(_) s.release, fn(_) action())
