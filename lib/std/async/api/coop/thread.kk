@@ -33,7 +33,7 @@ pub fun native-threads() : bool
 // No OS threads here: gated out by `native-threads()`. On js/wasm hosts this is
 // a TRUE no-op: the body is NOT run (not even inline -- running it inline would
 // silently change concurrency semantics and can deadlock, e.g. a body that
-// `xreceive`s values the caller only emits after `spawn-thread` returns).
+// `receive`s values the caller only emits after `spawn-thread` returns).
 // Deliberately inert rather than throwing, since it is never reached on a
 // correctly-gated path: check `native-threads()` before relying on a worker.
 pub fun spawn-thread( body : () -> <async,ioc> (), priority : thread-priority = Normal ) : ioc ()

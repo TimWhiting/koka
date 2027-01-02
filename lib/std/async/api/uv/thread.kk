@@ -75,7 +75,7 @@ fun thread-main( body : () -> <async,ioc> () ) : ioc ()
 // wait for spawned workers -- when the main async loop drains and `main`
 // returns, the process exits and any still-running workers are terminated
 // mid-flight. If work must complete before exit, make the main loop wait for a
-// completion message from the worker (e.g. `xreceive` a done-signal, as the
+// completion message from the worker (e.g. `receive` a done-signal on a channel, as the
 // bounded-channel layer does).
 pub fun spawn-thread( body : () -> <async,ioc> (), priority : thread-priority = Normal ) : ioc ()
   spawn-thread-prim(fn() thread-main(body), priority.priority-code)
