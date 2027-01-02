@@ -381,6 +381,20 @@ extern resume-final() : a
   c  inline "kk_fatal_resume_final(kk_context())"
   js "_throw_resume_final"
 
+// A continuation may only be resumed on the thread that captured it:
+// its prompts reinstall markers and evidence vectors that belong to that thread's context.
+extern current-thread() : ssize_t
+  c  inline "(kk_ssize_t)(kk_context()->thread_id)"
+  js inline "0"
+
+extern is-current-thread( home : ssize_t ) : bool
+  c  inline "(#1 == (kk_ssize_t)(kk_context()->thread_id))"
+  js inline "true"
+
+extern resume-other-thread() : a
+  c  inline "kk_fatal_resume_other_thread(kk_context())"
+  js inline "undefined"
+
 fun prompt( w0 : evv<e0>,  w1 : evv<e0>, ev : ev<h>, m : marker<e0,r>, ret: a -> e0 r, result : a ) : e0 r
   guard(w1)
   evv-set(w0)  // restore the previous evidence vector
@@ -401,20 +415,23 @@ fun prompt( w0 : evv<e0>,  w1 : evv<e0>, ev : ev<h>, m : marker<e0,r>, ret: a ->
         prompt(w0',w1',ev,pretend-decreasing(m),ret,cont(res));
     Yield(clause,cont) ->
       // yielded to the operation `clause` in our handler
+      val home = current-thread()
       fun resume(r)
-        match(r)
-          Deep(x) ->
-            val w0' = evv-get()  // if not using scoped resumptions, w0' may be different from w0
-            val w1' = if evv-eq(w0,w0') then w1 else evv-insert(w0',ev)
-            evv-set(w1')
-            prompt(w0',w1',ev,pretend-decreasing(m),ret,cont({x}))
-          Shallow(x) ->
-            yield-bind( cont({x}), fn(y) ret(y) )
-          Finalize(x) ->
-            val w0' = evv-get()  // if not using scoped resumptions, w0' may be different from w0
-            val w1' = if evv-eq(w0,w0') then w1 else evv-insert(w0',ev)
-            evv-set(w1')
-            prompt(w0',w1',ev,pretend-decreasing(m),ret,cont({ yield-to-final(m, fn(_k) x) }))
+        if is-current-thread(home) then
+          match(r)
+            Deep(x) ->
+              val w0' = evv-get()  // if not using scoped resumptions, w0' may be different from w0
+              val w1' = if evv-eq(w0,w0') then w1 else evv-insert(w0',ev)
+              evv-set(w1')
+              prompt(w0',w1',ev,pretend-decreasing(m),ret,cont({x}))
+            Shallow(x) ->
+              yield-bind( cont({x}), fn(y) ret(y) )
+            Finalize(x) ->
+              val w0' = evv-get()  // if not using scoped resumptions, w0' may be different from w0
+              val w1' = if evv-eq(w0,w0') then w1 else evv-insert(w0',ev)
+              evv-set(w1')
+              prompt(w0',w1',ev,pretend-decreasing(m),ret,cont({ yield-to-final(m, fn(_k) x) }))
+        else resume-other-thread()
       clause(resume) // TODO: we should exit prompt first, and then execute clause to use constant stack space when resuming
 
 pub noinline fun @hhandle( tag:htag<h>, h : h<e,r>, ret: a -> e r, action : () -> e1 a ) : e r

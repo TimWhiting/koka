@@ -399,6 +399,11 @@ kk_box_t kk_fatal_resume_final(kk_context_t* ctx) {
   return kk_box_any(ctx);
 }
 
+kk_box_t kk_fatal_resume_other_thread(kk_context_t* ctx) {
+  kk_fatal_error(EFAULT,"trying to resume a continuation on a different thread than the one that captured it");
+  return kk_box_any(ctx);
+}
+
 static kk_box_t _fatal_resume_final(kk_function_t self, kk_context_t* ctx) {
   kk_function_drop(self,ctx);
   return kk_fatal_resume_final(ctx);
