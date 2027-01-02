@@ -2596,6 +2596,10 @@ ppLit lit
                       then text "kk_integer_from_small" <.> parens (pretty i)
                      else if (isSmallInt32(i))
                       then text "kk_integer_from_int" <.> arguments [pretty i]
+                     -- a literal below 2^63 is converted, not parsed from a string on every evaluation
+                     -- (`INT64_MIN` has no literal form in C, so it is parsed)
+                     else if (isSmallInt64(i) && i > minSmallInt64)
+                      then text "kk_integer_from_int64" <.> arguments [text "INT64_C" <.> parens (pretty i)]
                       else text "kk_integer_from_str" <.> arguments [dquotes (pretty i)]
       LitChar c   -> let i = fromEnum c
                      in if (c >= ' ' && c <= '~')

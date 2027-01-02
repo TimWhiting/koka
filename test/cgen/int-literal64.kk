@@ -1,0 +1,12 @@
+// Integer literals beyond 32 bits: up to 2^63 - 1 they are converted from an `int64_t`; `-2^63` and beyond are parsed from a string.
+fun main()
+  println(4294967296)
+  println(-4294967296)
+  println(2147483648)
+  println(-2147483649)
+  println(9223372036854775807)
+  println(-9223372036854775807)
+  println(-9223372036854775808)
+  println(9223372036854775808)
+  println(4294967296 * 4294967296 == 18446744073709551616)
+  println(123456789012 + 1)
