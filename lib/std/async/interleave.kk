@@ -15,6 +15,7 @@ import std/time/duration
 import std/core/unsafe
 import std/core/undiv
 
+import async/internal
 import async/async
 import async/channel
 
@@ -307,9 +308,13 @@ fun interleave-strands-ex( needall : bool, setup : (interleave : (action : () ->
     setup fn(action)                          // setup interleaved operations
       interleave-strand(needall,ch,scope,action)  // interleave on our channel
   while{ strands-are-active() }
-    match ch.receive                          // receive and resume; each strand re-enters the scope itself, so the loop stays outside it
-      Just(resume) -> resume()
-      Nothing -> ()                           // never closed
+    // Receive and resume; each strand re-enters the scope itself, so the loop stays outside it.
+    // When the parent scope is canceled, so are this receive and every strand's await: the loop then cancels the strands' scope and keeps receiving, so each strand's cancelation and finalizers run before the interleaving ends.
+    val received = unsafe-uncancel{ ch.receive }
+    match received
+      Just(Just(resume)) -> resume()
+      Just(Nothing)      -> ()                // never closed
+      Nothing            -> in-scope(scope, False){ cancel-outstanding() }
 
 // Interleave an action such that all async operations are captured and emit a resumption on the given channel.
 // The strand's scope frame is inside `emit-on-await`, so it is part of every resumption the strand emits: the strand resumes in its interleaving's scope wherever the resumption is run.
@@ -328,4 +333,5 @@ fun interleave-strand(needall : bool, ch : channel<() -> <async,strands<a>|e> ()
       Right(Just(x)) -> { strand-done(Completed(x)); if !needall then cancel-outstanding() }
       Right(Nothing) -> { strand-done(Canceled) }
       Left(yld)      -> { strand-done(Finalized(yld)); cancel-outstanding() }
+
 

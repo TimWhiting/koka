@@ -1,0 +1,7 @@
+strand A: finalized
+interleaved timed out: True
+plain: finalized
+plain timed out: True
+end
+ 
+async/interleave-cancel-finally/main: () -> <std/async/async/async,console,ndet> ()
