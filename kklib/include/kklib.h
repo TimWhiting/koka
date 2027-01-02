@@ -118,7 +118,6 @@ static inline bool kk_refcount_is_thread_shared(kk_refcount_t rc) {
 #define KK_RC_STUCK          INT32_MIN
 #define KK_RC_STICKY         (KK_RC_STUCK + 0x10000000)
 #define KK_RC_STICKY_DROP    (KK_RC_STUCK + 0x20000000)
-#define KK_RC_SHARED_UNIQUE  (-1)    // a thread-shared block with a single reference
 
 static inline bool kk_refcount_is_unique_or_thread_shared(kk_refcount_t rc) {
   return (rc <= 0);
@@ -313,19 +312,8 @@ static inline void kk_block_refcount_set(kk_block_t* b, kk_refcount_t rc) {
   return kk_atomic_store_relaxed(&b->header.refcount, rc);
 }
 
-// A thread-shared block whose count is down to one reference (`KK_RC_SHARED_UNIQUE`) is unique too: that reference is ours, so no other thread can reach it.
-// It is claimed back as thread-local (refcount 0) before the caller reuses or frees it, since a thread-shared block may only point to thread-shared blocks.
-// The acquire fence orders this thread's use after the other threads' last accesses, which their releasing decrements published.
-static inline bool kk_block_claim_shared_unique(kk_block_t* b) {
-  kk_atomic_fence_acquire();
-  kk_block_refcount_set(b, 0);
-  return true;
-}
-
-// Only a block that is not unique pays the second test.
-static inline bool kk_block_is_unique(kk_block_t* b) {
-  const kk_refcount_t rc = kk_block_refcount(b);
-  return (kk_likely(rc == 0) || (kk_unlikely(rc == KK_RC_SHARED_UNIQUE) && kk_block_claim_shared_unique(b)));
+static inline kk_decl_pure bool kk_block_is_unique(const kk_block_t* b) {
+  return kk_likely(kk_block_refcount(b) == 0);
 }
 
 static inline kk_decl_pure bool kk_block_is_thread_shared(const kk_block_t* b) {
@@ -1203,13 +1191,13 @@ static inline bool kk_datatype_ptr_is_thread_shared( kk_datatype_ptr_t d, kk_con
   return kk_block_is_thread_shared(kk_datatype_as_ptr(d,ctx));
 }
 
-static inline bool kk_datatype_ptr_is_unique(kk_datatype_t d, kk_context_t* ctx) {
+static inline bool kk_decl_pure kk_datatype_ptr_is_unique(kk_datatype_t d, kk_context_t* ctx) {
   kk_assert_internal(kk_datatype_is_ptr(d));
   //return (kk_datatype_is_ptr(d) && kk_block_is_unique(kk_datatype_as_ptr(d)));
   return kk_block_is_unique(kk_datatype_as_ptr(d,ctx));
 }
 
-static inline bool kk_datatype_is_unique(kk_datatype_t d, kk_context_t* ctx) {
+static inline bool kk_decl_pure kk_datatype_is_unique(kk_datatype_t d, kk_context_t* ctx) {
   return (kk_datatype_is_ptr(d) && kk_block_is_unique(kk_datatype_as_ptr(d,ctx)));
 }
 
@@ -1484,7 +1472,7 @@ static inline kk_decl_pure kk_box_t kk_function_box(kk_function_t d, kk_context_
   return kk_datatype_ptr_box(d);
 }
 
-static inline bool kk_function_is_unique(kk_function_t f, kk_context_t* ctx) {
+static inline kk_decl_pure bool kk_function_is_unique(kk_function_t f, kk_context_t* ctx) {
   return kk_datatype_ptr_is_unique(f,ctx);
 }
 
