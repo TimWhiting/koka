@@ -1,0 +1,4 @@
+p1 in order: True, p2 in order: True
+ 
+async/channel-multi-producer/main: () -> <ioc,std/async/async/async> ()
+async/channel-multi-producer/producer: (ch : std/async/channel/channel<(int, int)>, id : int, n : int) -> <ioc,std/async/async/async> ()

@@ -1,0 +1,5 @@
+producer stopped at: 8
+received: 100, in order: True
+end of stream: Nothing
+ 
+async/channel-bounded-thread/main: () -> <ioc,std/async/async/async> ()

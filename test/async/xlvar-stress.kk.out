@@ -12,6 +12,8 @@ async/xlvar-stress/fan-out: forall<a> (n : int, body : (int) -> <std/async/async
 async/xlvar-stress/keep-first: (x : maybe<int>, cur : maybe<int>) -> maybe<int>
 async/xlvar-stress/main: () -> <ioc,std/async/async/async> ()
 async/xlvar-stress/n-threads: int
+async/xlvar-stress/put: forall<a> (ch : std/async/channel/channel<a>, x : a) -> ioc ()
+async/xlvar-stress/take: forall<a> (ch : std/async/channel/channel<a>) -> <std/async/async/async,ndet> a
 async/xlvar-stress/test-cancel: () -> <ioc,std/async/async/async> ()
 async/xlvar-stress/test-churn: () -> <ioc,std/async/async/async> ()
 async/xlvar-stress/test-counter: () -> <ioc,std/async/async/async> ()

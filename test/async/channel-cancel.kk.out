@@ -5,5 +5,6 @@ remaining: Nothing
 strand 1: ended
 strand 2: done, the channel holds Just(7)
  
-async/channel-cancel/main: () -> <std/async/async/async,console,ndet> ()
-async/channel-cancel/no-second-resume: () -> <std/async/async/async,console,ndet> ()
+async/channel-cancel/main: () -> <std/async/async/async,console,exn,ndet> ()
+async/channel-cancel/no-second-resume: () -> <std/async/async/async,console,exn,ndet> ()
+async/channel-cancel/recv: (ch : std/async/channel/channel<int>) -> <std/async/async/async,ndet> int

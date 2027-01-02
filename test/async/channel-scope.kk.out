@@ -1,0 +1,22 @@
+after the scope: [Just(1),Nothing]
+emit after close: True, try-emit: False
+sent 1
+sent 2
+sent 3
+received Just(1)
+received Just(2)
+received Just(3)
+sent 4
+sent 5
+received Just(4)
+received Just(5)
+branch True received Just(1)
+branch False received Just(2)
+waiting emit timed out: True, then [Just(1),Nothing]
+ 
+async/channel-scope/batching: () -> <io,std/async/async/async> ()
+async/channel-scope/cancel-emit: () -> <io,std/async/async/async> ()
+async/channel-scope/flip: () -> amb bool
+async/channel-scope/main: () -> <io,std/async/async/async> ()
+async/channel-scope/reentry: () -> <io,std/async/async/async> ()
+async/channel-scope/scope-closes: () -> <io,std/async/async/async> ()

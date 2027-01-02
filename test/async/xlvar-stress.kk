@@ -9,13 +9,23 @@ val n-threads = 8
 fun check(label : string, good : bool) : console ()
   println(label ++ ": " ++ (if good then "ok" else "FAIL"))
 
+// Emit from a thread body, which cannot raise: the channels here are unbounded and open, so the value is always queued.
+fun put( ch : channel<a>, x : a ) : ioc ()
+  val _ = ch.try-emit(x)
+  ()
+
+// Receive from a channel that is never closed while it is read.
+fun take( ch : channel<a> ) : <async,ndet> a
+  match ch.receive
+    Just(x) -> x
+    Nothing -> discontinue()
+
 // Spawn `n` workers running `body(i)` and collect their results on this loop.
 fun fan-out( n : int, body : (int) -> <async,ioc> a ) : <async,ioc> list<a>
-  val results = xchannel()
+  val results = channel()
   list(1, n).foreach fn(i)
-    val out = results.sender
-    spawn-thread(fn() out.xemit(body(i)))
-  val got = list(1, n).map(fn(_) results.xreceive)
+    spawn-thread(fn() results.put(body(i)))
+  val got = list(1, n).map(fn(_) results.take)
   results.close
   got
 
@@ -28,18 +38,17 @@ fun keep-first( x : maybe<int>, cur : maybe<int> ) : maybe<int>
 fun test-promise() : <async,ioc> ()
   val p = xlvar(Nothing)
   val started = xlvar(0)
-  val results = xchannel()
+  val results = channel()
   list(1, n-threads).foreach fn(_)
-    val out = results.sender
     spawn-thread fn()
       started.put(1, fn(x, c) x + c)
-      out.xemit(p.get(is-just).default(-1))
+      results.put(p.get(is-just).default(-1))
   // every waiter has at least started before the put
   val _ = started.get(fn(c) c >= n-threads)
   wait(10.milli-seconds)
   p.put(Just(42), keep-first)
   p.put(Just(7), keep-first)
-  val got = list(1, n-threads).map(fn(_) results.xreceive)
+  val got = list(1, n-threads).map(fn(_) results.take)
   results.close
   check("promise wakes all " ++ n-threads.show ++ " waiters, first put wins", got.all(fn(x) x == 42))
 
@@ -114,21 +123,20 @@ pub fun main()
   test-churn()
 
 // Many waits in a row on one loop share its waker, and many channels are created
-// and closed: the loop must still drain at the end (an open handle would keep it
+// and closed: the loop must still drain at the end (a waker still held would keep it
 // running, or be reported when the loop closes).
 fun test-churn() : <async,ioc> ()
   val n = 2000
   val counter = xlvar(0)
-  val done = xchannel()
-  val out = done.sender
+  val done = channel()
   spawn-thread fn()
     list(1, n).foreach fn(i)
       val _ = counter.get(fn(c) c >= i)
       ()
-    out.xemit(True)
+    done.put(True)
   list(1, n).foreach fn(_)
     counter.put(1, fn(x, c) x + c)
-    val ch = xchannel()
+    val ch : channel<int> = channel()
     ch.close
-  check("2000 waits in a row on one worker loop", done.xreceive)
+  check("2000 waits in a row on one worker loop", done.take)
   done.close

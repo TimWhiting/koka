@@ -224,7 +224,13 @@ fun interleave-strand-list(xs : list<() -> <async|e> a>, needall : bool ) : <asy
 // Results are indexed but may be produced out of order.
 fun interleave-strand-channel(needall : bool, max-interleave : int = 1000, ch : channel<a>, f : a -> <async|e> b ) : <async,ndet,div,strands<(int,b)>|e> ()
   with collapse-ndet
-  interleave-strand-compose(needall, { ch.receive() }, fn(x) with mask<ndet> in f(x), max-interleave )
+  interleave-strand-compose(needall, { ch.receive-open }, fn(x) with mask<ndet> in f(x), max-interleave )
+
+// Receive from a channel until it closes; then the receiving strand is discontinued.
+fun receive-open( ch : channel<a> ) : <async,ndet> a
+  match ch.receive
+    Just(x) -> x
+    Nothing -> discontinue()
 
 // TODO: make an `interleave-strand-channels` (or compose) that receives from one channel but then
 // emits on another channel _in order_ while still being somewhat concurrent (up to some N) by starting
@@ -301,7 +307,9 @@ fun interleave-strands-ex( needall : bool, setup : (interleave : (action : () ->
     setup fn(action)                          // setup interleaved operations
       interleave-strand(needall,ch,scope,action)  // interleave on our channel
   while{ strands-are-active() }
-    ch.receive().()                           // receive and resume; each strand re-enters the scope itself, so the loop stays outside it
+    match ch.receive                          // receive and resume; each strand re-enters the scope itself, so the loop stays outside it
+      Just(resume) -> resume()
+      Nothing -> ()                           // never closed
 
 // Interleave an action such that all async operations are captured and emit a resumption on the given channel.
 // The strand's scope frame is inside `emit-on-await`, so it is part of every resumption the strand emits: the strand resumes in its interleaving's scope wherever the resumption is run.

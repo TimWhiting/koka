@@ -139,7 +139,7 @@ pub fun fd-read-to-channel( fd : fd, ch : channel<bytes>, chunk-len : int = -1 )
   fun emit-all(())
     val bs  = fd-read(fd,chunk-len)
     val eof = bs.is-empty
-    ch.schedule-emit(bs)     // continue directly with the next read request
+    ch.emit(bs)     // waits while the channel is full
     if eof
       then () 
       else emit-all(pretend-decreasing(()))  // a file cannot be infinite so no divergence
@@ -153,11 +153,11 @@ pub fun fd-read-text-to-channel( fd : fd, ch : channel<string>, chunk-len : int 
       val bs  = fd-read(fd,chunk-len)
       val eof = bs.is-empty
       if eof then 
-        if !previous-post.is-empty() then ch.schedule-emit(previous-post.string)
-        ch.schedule-emit("") 
+        if !previous-post.is-empty() then ch.emit(previous-post.string)
+        ch.emit("") 
       else 
         val (full,post) = bs.partial-string(previous-post)
-        if !full.is-empty() then ch.schedule-emit(full)
+        if !full.is-empty() then ch.emit(full)
         emit-all( pretend-decreasing(post) )                // a file cannot be infinite so no divergence
   emit-all(empty)
 
@@ -182,10 +182,11 @@ fun test-channel()
     println("done reading")      
   } {
     fun recv()
-      val bs = ch.receive
-      println("recv: " ++ bs.show )
-      // println("recv: " ++ s.count.show ++ ": " ++ s)
-      if !bs.is-empty then recv()
+      match ch.receive
+        Just(bs) ->
+          println("recv: " ++ bs.show )
+          if !bs.is-empty then recv()
+        Nothing -> ()
     recv() 
     println("done receiving")
   }

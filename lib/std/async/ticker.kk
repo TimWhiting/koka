@@ -31,7 +31,7 @@ fun ticker-open( interval : duration ) : <async,exn> ticker
   val ch = channel()
   val dispose = async-st{ ref(fn() ()) }
   do-sync( fn(evloop)
-    match timer-setup-repeat(evloop, msecs, fn() ch.emit-io(()))
+    match timer-setup-repeat(evloop, msecs, fn() { val _ = ch.try-emit(()); () })
       Ok(d)      -> { dispose := d; Ok(()) }
       Error(err) -> Error(err)
   , "ticker " ++ interval.show)
@@ -48,4 +48,4 @@ pub fun every( interval : duration, action : (t : resource<ticker>) -> <async,ex
 
 // Wait for the next tick.
 pub fun resource/tick( t : resource<ticker> ) : <async,ndet> ()
-  t.current.ticks.receive
+  t.current.ticks.receive.default(())

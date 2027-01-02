@@ -15,21 +15,11 @@
 module async/api/coop/thread
 
 import async/async
-import async/channel
 
 // Run `work` cooperatively: yield to other strands, then compute inline.
 pub fun await-compute( work : () -> ioc a ) : <async,ioc> a
   yield()
   work()
-
-// ----------------------------------------------------------------
-// thread-safe channel + spawn-thread: on a single-threaded cooperative host
-// there ARE no other threads, so an `xchannel` is just a plain channel and
-// `native-threads()` is False (callers gate real threading on it). The API
-// matches the native backend so `std/async/thread` stays host-consistent.
-
-pub value struct xchannel<a>( chan : channel<a> )
-pub value struct xsender<a>( chan : channel<a> )
 
 // Accepted for API parity with the native backend; there are no OS threads to schedule.
 pub type thread-priority
@@ -40,30 +30,6 @@ pub type thread-priority
 pub fun native-threads() : bool
   False
 
-pub fun xchannel() : async xchannel<a>
-  Xchannel(channel())
-
-pub fun xchannel/sender( x : xchannel<a> ) : xsender<a>
-  Xsender(x.chan)
-
-pub fun xsender/xemit( s : xsender<a>, value : a ) : ioc ()
-  s.chan.emit-io(value)
-
-pub fun xchannel/xemit( x : xchannel<a>, value : a ) : ioc ()
-  x.chan.emit-io(value)
-
-pub fun xchannel/xreceive( x : xchannel<a> ) : <async,ndet> a
-  x.chan.receive
-
-pub fun xchannel/try-xreceive( x : xchannel<a> ) : <async,ndet> maybe<a>
-  x.chan.try-receive
-
-// No native handle to close on a cooperative host; a no-op for API parity.
-// (Unlike native, emits after `close` still deliver here -- but on a correctly
-// gated single-threaded host nothing emits after close anyway.)
-pub fun xchannel/close( x : xchannel<a> ) : ioc ()
-  ()
-
 // No OS threads here: gated out by `native-threads()`. On js/wasm hosts this is
 // a TRUE no-op: the body is NOT run (not even inline -- running it inline would
 // silently change concurrency semantics and can deadlock, e.g. a body that
@@ -71,20 +37,4 @@ pub fun xchannel/close( x : xchannel<a> ) : ioc ()
 // Deliberately inert rather than throwing, since it is never reached on a
 // correctly-gated path: check `native-threads()` before relying on a worker.
 pub fun spawn-thread( body : () -> <async,ioc> (), priority : thread-priority = Normal ) : ioc ()
-  ()
-
-// One loop, no threads: a wakeup is delivered at once.
-// A single strand step both removes a wakeup and posts it, so a cancelled waiter never has one in flight, and `cancel` has nothing to do.
-pub value struct wakeup<a>( resume : (a) -> ioc () )
-
-pub fun wakeup( evloop : any, resume : (a) -> ioc (), lost : (a) -> ioc () ) : ioc wakeup<a>
-  Wakeup(resume)
-
-pub fun wakeup/post( w : wakeup<a>, value : a ) : ioc ()
-  (w.resume)(value)
-
-pub fun wakeup/drop( w : wakeup<a> ) : ioc ()
-  ()
-
-pub fun wakeup/cancel( w : wakeup<a> ) : ioc ()
   ()
