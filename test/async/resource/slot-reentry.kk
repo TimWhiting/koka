@@ -1,4 +1,4 @@
-// A multi-shot handler outside `with-slot` resumes the continuation inside it twice: the slot is given back once, and the second branch takes a new one.
+// A multi-shot handler outside `with-slot` resumes the continuation inside it twice: the slot is given back once per branch, and the second branch takes a new one.
 import std/async
 import std/async/thread
 import std/time/duration
