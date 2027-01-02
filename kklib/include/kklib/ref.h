@@ -19,6 +19,10 @@ struct kk_ref_s {
 };
 typedef kk_datatype_ptr_t kk_ref_t;
 
+// The value a thread-shared reference holds while one thread has it locked; other threads wait until it is replaced.
+// It must never be a stored value: it is neither a valid pointer nor a small value (`kk_box_is_value`), which a read returns without locking.
+#define KK_REF_LOCKED  ((kk_intb_t)0)
+
 kk_decl_export kk_box_t  kk_ref_get_thread_shared(struct kk_ref_s* r, kk_context_t* ctx);
 kk_decl_export kk_box_t  kk_ref_swap_thread_shared_borrow(struct kk_ref_s* r, kk_box_t value, kk_context_t* ctx);
 kk_decl_export kk_unit_t kk_ref_vector_assign_borrow(kk_ref_t r, kk_ssize_t idx, kk_box_t value, kk_context_t* ctx);
@@ -86,8 +90,8 @@ static inline kk_unit_t kk_ref_set_borrow(kk_ref_t r, kk_box_t value, kk_context
 }
 
 // Move the value out of a reference without a reference count; `kk_ref_unsafe_put_borrow` stores the next one.
-// Nothing may read the reference in between: it holds the moved value, or on a thread-shared reference the guard 0.
-// So a take/put pair on a thread-shared reference is a lock: other threads' gets and swaps wait on the guard until the put.
+// Nothing may read the reference in between: it holds the moved value, or on a thread-shared reference `KK_REF_LOCKED`.
+// So a take/put pair on a thread-shared reference is a lock: other threads' gets and swaps wait until the put.
 static inline kk_box_t kk_ref_unsafe_take_borrow(kk_ref_t _r, kk_context_t* ctx) {
   struct kk_ref_s* r = kk_datatype_as_assert(struct kk_ref_s*, _r, KK_TAG_REF, ctx);
   if kk_likely(!kk_block_is_thread_shared(&r->_block)) {
