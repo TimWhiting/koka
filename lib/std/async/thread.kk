@@ -62,3 +62,116 @@ pub fun xsemaphore/with-slot( s : xsemaphore, action : () -> <async,ioc|e> a ) :
   with initially fn(i)
     if i > 0 then s.acquire
   action()
+
+// ----------------------------------------------------------------
+// Cross-thread waits.
+// The state of an `xlvar` or `xsemaphore` is one reference, updated only with `update-with`.
+// It is a plain reference while it stays on one thread; once it reaches another thread it is thread-shared and every update is atomic.
+// A waiting strand registers a `wakeup` in the state, and whoever removes it from there consumes it:
+// an update that serves it posts it, and a cancelled wait that still finds it drops it.
+// A cancelled wait that no longer finds it cancels it, so its delivery goes to `lost`.
+
+// Remove the waiter with `id`, if it is still there.
+fun remove-id( xs : list<(int, b)>, id : int ) : (list<(int, b)>, bool)
+  match xs
+    Nil -> (Nil, False)
+    Cons(x, rest) ->
+      if x.fst == id then (rest, True)
+      else
+        val (rest', found) = remove-id(rest, id)
+        (Cons(x, rest'), found)
+
+// A cancelled wait withdraws its registration, or marks its in-flight delivery as lost.
+fun withdraw( r : ref<global,b>, id : int, w : wakeup<c>, remove : (b, int) -> (b, bool) ) : ioc ()
+  if r.update-with(fn(st) remove(st, id)) then w.drop else w.cancel
+
+// ----------------------------------------------------------------
+// xlvar: a monotonic variable whose readers suspend rather than block.
+// Any thread may `put`; `get` is an await on the caller's own loop.
+//
+// The value only grows: `put` merges with `combine`, and `get` waits for a value that satisfies `ready`.
+// Both must be monotone -- once `ready` holds it must keep holding as the value grows -- and total and cheap, since they run while the variable is locked, on whichever thread updates it.
+// A write-once promise is `xlvar(Nothing)`, `put` keeping the first `Just`, and `get(is-just)`.
+
+abstract value struct xlvar<a>( state : ref<global,lvstate<a>> )
+
+value struct lvstate<a>( value : a, waiters : list<(int, lvwaiter<a>)> )
+
+value struct lvwaiter<a>( ready : (a) -> bool, wake : wakeup<a> )
+
+pub fun xlvar( init : a ) : ioc xlvar<a>
+  Xlvar(ref(Lvstate(init, [])))
+
+// The current value: a snapshot, which may grow right after.
+pub fun xlvar/peek( v : xlvar<a> ) : ioc a
+  val r = v.state
+  (!r).value
+
+// Merge `x` into the value (`combine(x, current)`) and wake every reader the new value is ready for.
+pub fun xlvar/put( v : xlvar<a>, x : a, combine : (a, a) -> a ) : ioc ()
+  val (nv, woken) = v.state.update-with fn(st)
+    val nv = combine(x, st.value)
+    val (woken, waiting) = st.waiters.partition(fn((_, w)) (w.ready)(nv))
+    (Lvstate(nv, waiting), (nv, woken))
+  woken.foreach(fn((_, w)) w.wake.post(nv))
+
+// Wait, without blocking the thread, until the value satisfies `ready`, and return it.
+// A cancelled wait withdraws its registration.
+pub fun xlvar/get( v : xlvar<a>, ready : (a) -> bool ) : <async,ioc> a
+  val now = v.peek
+  if ready(now) then now
+  else await-noexn("xlvar") fn(evloop, resume)
+    val r = v.state
+    val id = unique()
+    val w = wakeup(evloop, resume, fn(_) ())
+    val ready-now = r.update-with fn(st)
+      if ready(st.value) then (st, Just(st.value))
+      else (st(waiters = Cons((id, Lvwaiter(ready, w)), st.waiters)), Nothing)
+    match ready-now
+      Just(x) ->
+        w.drop
+        resume(x)
+        fn() ()
+      Nothing -> fn() withdraw(r, id, w, fn(st, i) { val (ws, found) = st.waiters.remove-id(i); (st(waiters = ws), found) })
+
+// ----------------------------------------------------------------
+// xsemaphore: a counting semaphore whose `acquire` suspends rather than blocks.
+// Waiters are served in FIFO order.
+
+abstract value struct xsemaphore( state : ref<global,semstate> )
+
+value struct semstate( free : int, waiters : list<(int, wakeup<()>)> )
+
+// A semaphore with `n` free slots.
+pub fun xsemaphore( n : int ) : ioc xsemaphore
+  Xsemaphore(ref(Semstate(n, [])))
+
+fun take-slot( st : semstate ) : (semstate, bool)
+  if st.free > 0 then (st(free = st.free - 1), True) else (st, False)
+
+// Take a slot, waiting without blocking the thread until one is free.
+// A cancelled wait passes on a slot it was handed in the meantime.
+pub fun xsemaphore/acquire( s : xsemaphore ) : <async,ioc> ()
+  if !s.state.update-with(take-slot) then
+    await-noexn("xsemaphore") fn(evloop, resume)
+      val r = s.state
+      val id = unique()
+      val w = wakeup(evloop, fn(_) resume(()), fn(_) s.release)
+      val got = r.update-with fn(st)
+        if st.free > 0 then (st(free = st.free - 1), True)
+        else (st(waiters = st.waiters ++ [(id, w)]), False)
+      if got then
+        w.drop
+        resume(())
+        fn() s.release   // cancelled before the resumption ran: the slot is passed on
+      else fn() withdraw(r, id, w, fn(st, i) { val (ws, found) = st.waiters.remove-id(i); (st(waiters = ws), found) })
+
+// Give back a slot: to the longest waiting strand, or to the free count.
+pub fun xsemaphore/release( s : xsemaphore ) : ioc ()
+  val next = s.state.update-with fn(st)
+    match st.waiters
+      Cons((_, w), rest) -> (st(waiters = rest), Just(w))
+      Nil -> (st(free = st.free + 1), Nothing)
+  match next
+    Just(w) -> w.post(())
+    Nothing -> ()

@@ -73,55 +73,18 @@ pub fun xchannel/close( x : xchannel<a> ) : ioc ()
 pub fun spawn-thread( body : () -> <async,ioc> (), priority : thread-priority = Normal ) : ioc ()
   ()
 
-// One loop, no threads: a monotonic variable is a ref plus the strands waiting on it.
-// Each waiter is registered with an id, and a cancelled wait withdraws its registration.
-pub value struct xlvar<a>( cell : ref<global, a>, waiters : ref<global, list<(int, (a) -> bool, (a) -> ioc ())>> )
+// One loop, no threads: a wakeup is delivered at once.
+// A single strand step both removes a wakeup and posts it, so a cancelled waiter never has one in flight, and `cancel` has nothing to do.
+pub value struct wakeup<a>( resume : (a) -> ioc () )
 
-pub fun xlvar( init : a ) : ioc xlvar<a>
-  Xlvar(ref(init), ref([]))
+pub fun wakeup( evloop : any, resume : (a) -> ioc (), lost : (a) -> ioc () ) : ioc wakeup<a>
+  Wakeup(resume)
 
-pub fun xlvar/peek( v : xlvar<a> ) : ioc a
-  val cell = v.cell
-  !cell
+pub fun wakeup/post( w : wakeup<a>, value : a ) : ioc ()
+  (w.resume)(value)
 
-pub fun xlvar/put( v : xlvar<a>, x : a, combine : (a, a) -> a ) : ioc ()
-  val cell = v.cell
-  val waiters = v.waiters
-  val nv = combine(x, !cell)
-  cell := nv
-  val (ready, waiting) = (!waiters).partition(fn((_, r, _)) r(nv))
-  waiters := waiting
-  ready.foreach(fn((_, _, resume)) resume(nv))
+pub fun wakeup/drop( w : wakeup<a> ) : ioc ()
+  ()
 
-pub fun xlvar/get( v : xlvar<a>, ready : (a) -> bool ) : <async,ioc> a
-  val now = v.peek
-  if ready(now) then now
-  else await-noexn("xlvar") fn(_evloop, resume)
-    val waiters = v.waiters
-    val id = unique()
-    waiters := Cons((id, ready, resume), !waiters)
-    fn() waiters := (!waiters).filter(fn((i, _, _)) i != id)
-
-// Waiters are served in FIFO order; a cancelled acquire withdraws, so a release never hands its slot to it.
-pub value struct xsemaphore( count : ref<global, int>, waiters : ref<global, list<(int, () -> ioc ())>> )
-
-pub fun xsemaphore( n : int ) : ioc xsemaphore
-  Xsemaphore(ref(n), ref([]))
-
-pub fun xsemaphore/acquire( s : xsemaphore ) : <async,ioc> ()
-  val count = s.count
-  if !count > 0 then count := !count - 1
-  else await-noexn("xsemaphore") fn(_evloop, resume)
-    val waiters = s.waiters
-    val id = unique()
-    waiters := !waiters ++ [(id, fn() resume(()))]
-    fn() waiters := (!waiters).filter(fn((i, _)) i != id)
-
-pub fun xsemaphore/release( s : xsemaphore ) : ioc ()
-  val count = s.count
-  val waiters = s.waiters
-  match !waiters
-    Cons((_, resume), rest) ->
-      waiters := rest
-      resume()
-    Nil -> count := !count + 1
+pub fun wakeup/cancel( w : wakeup<a> ) : ioc ()
+  ()

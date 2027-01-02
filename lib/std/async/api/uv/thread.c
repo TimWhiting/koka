@@ -338,300 +338,86 @@ kk_unit_t kk_spawn_thread(kk_function_t body, int32_t priority, kk_context_t* ct
 }
 
 // -------------------------------------------------------------------------
-// xlvar: a THREAD-SAFE monotonic variable whose readers suspend instead of
-// blocking. The value only grows (`put` merges with a combine function), and a
-// reader waits for the value to satisfy its own `ready` predicate.
+// wakeup: a one-shot wake of a strand waiting on its own loop, that any thread may fire.
 //
-// A waiting reader is an await on its own loop: it holds that loop's waker (see
-// evloop.c) and registers a waiter here. A `put` that makes the value ready for it
-// unlinks it and posts it to its loop, whose thread then resumes the reader. No OS
-// thread ever blocks, and no handle is created per wait.
-//
-// `combine` and `ready` run under the mutex, on whichever thread does the `put` or
-// the registration. They must therefore be total, short, and must not touch this
-// variable themselves.
+// The waiting loop creates it, holding the loop's waker so the loop stays alive while it waits.
+// It is consumed exactly once: `post` (any thread) delivers a value, or `drop` (the loop's thread) withdraws it unused.
+// Whoever removes it from the structure it waits in consumes it, so it is never consumed twice.
+// `cancel` (the loop's thread) marks a wakeup that another thread has removed but not yet delivered:
+// the delivery then goes to `lost` instead of `resume`, so a value handed to a cancelled waiter can be passed on.
+// `resume` and `lost` are called and dropped only on the loop's thread, so they are never marked thread-shared.
+// The boxed handle does not own the wakeup, so copies of it may outlive it but are never used after it is consumed.
 // -------------------------------------------------------------------------
 
-// A waiter belongs to its loop's thread: only that thread creates it, resumes it,
-// cancels it and frees it. Other threads only move it from a variable's list to the
-// loop's wake queue, setting `value` on the way.
-typedef struct kk_xwaiter_s {
+typedef struct kk_wakeup_s {
   kk_uv_wake_t   wake;       // MUST be first: posted to the loop's waker
-  struct kk_xwaiter_s* next; // in the variable's or semaphore's list, under its mutex
   kk_uv_waker_t* waker;
-  kk_function_t  resume;     // the await's resume; loop-thread only, never shared
-  kk_function_t  ready;      // thread-shared; set only when `has_ready`
-  bool           has_resume;
-  bool           has_ready;
-  kk_box_t       value;      // set when unlinked by a put; unit for a semaphore grant
-  kk_box_t       owner;      // the xlvar or xsemaphore, kept alive while waiting
-  bool           is_sem;
-  bool           cancelled;  // loop-thread only
-} kk_xwaiter_t;
+  size_t         home;       // the loop's thread
+  kk_function_t  resume;
+  kk_function_t  lost;
+  kk_box_t       value;      // set by `post`
+  bool           cancelled;  // loop thread only
+} kk_wakeup_t;
 
-typedef struct kk_xlvar_s {
-  uv_mutex_t    mutex;
-  kk_box_t      value;     // thread-shared, guarded by `mutex`
-  kk_xwaiter_t* waiters;   // guarded by `mutex`
-} kk_xlvar_t;
-
-typedef struct kk_xsem_s {
-  uv_mutex_t    mutex;
-  intptr_t      count;     // free slots, guarded by `mutex`
-  kk_xwaiter_t* head;      // FIFO of waiters, guarded by `mutex`
-  kk_xwaiter_t* tail;
-} kk_xsem_t;
-
-kk_unit_t kk_xsem_release(kk_box_t sbox, kk_context_t* ctx);
-
-static kk_xwaiter_t* kk_xwaiter_new(kk_uv_waker_t* waker, kk_function_t resume, kk_box_t owner, bool is_sem, kk_context_t* ctx);
-static void kk_xwaiter_free(kk_xwaiter_t* w, kk_context_t* ctx);
-
-// Loop thread: deliver the value, or, for a waiter cancelled after a put or
-// release already unlinked it, discard it -- handing a granted slot on.
-static void kk_xwaiter_fire(kk_uv_wake_t* item, kk_context_t* ctx) {
-  kk_xwaiter_t* w = (kk_xwaiter_t*)item;
+static void kk_wakeup_free(kk_wakeup_t* w, kk_context_t* ctx) {
   kk_uv_waker_release(w->waker);
-  if (w->cancelled) {
-    if (w->is_sem) kk_xsem_release(kk_box_dup(w->owner, ctx), ctx);
-  }
-  else {
-    kk_function_t resume = w->resume;
-    kk_box_t value = w->value;
-    w->has_resume = false;
-    w->value = kk_box_null();
-    kk_xwaiter_free(w, ctx);
-    kk_function_call(kk_unit_t, (kk_function_t, kk_box_t, kk_context_t*), resume, (resume, value, ctx), ctx);
-    return;
-  }
-  kk_xwaiter_free(w, ctx);
-}
-
-static kk_xwaiter_t* kk_xwaiter_new(kk_uv_waker_t* waker, kk_function_t resume, kk_box_t owner, bool is_sem, kk_context_t* ctx) {
-  kk_xwaiter_t* w = (kk_xwaiter_t*)kk_zalloc(sizeof(kk_xwaiter_t), ctx);
-  w->wake.fire = &kk_xwaiter_fire;
-  w->waker = waker;
-  w->resume = resume;
-  w->has_resume = true;
-  w->has_ready = false;
-  w->value = kk_box_null();
-  w->owner = owner;
-  w->is_sem = is_sem;
-  return w;
-}
-
-static void kk_xwaiter_free(kk_xwaiter_t* w, kk_context_t* ctx) {
-  if (w->has_resume) kk_function_drop(w->resume, ctx);
-  if (w->has_ready) kk_function_drop(w->ready, ctx);
-  if (!kk_box_is_null(w->value)) kk_box_drop(w->value, ctx);
-  kk_box_drop(w->owner, ctx);
+  kk_function_drop(w->resume, ctx);
+  kk_function_drop(w->lost, ctx);
   kk_free(w, ctx);
 }
 
-// Unlink `w` from a list; false when it is not there (a put or release took it).
-static bool kk_xwaiters_unlink(kk_xwaiter_t** link, kk_xwaiter_t* w) {
-  while (*link != NULL) {
-    if (*link == w) { *link = w->next; return true; }
-    link = &(*link)->next;
-  }
-  return false;
+// Loop thread: deliver the posted value.
+static void kk_wakeup_fire(kk_uv_wake_t* item, kk_context_t* ctx) {
+  kk_wakeup_t* w = (kk_wakeup_t*)item;
+  kk_function_t f = kk_function_dup(w->cancelled ? w->lost : w->resume, ctx);
+  kk_box_t value = w->value;
+  kk_wakeup_free(w, ctx);
+  kk_function_call(kk_unit_t, (kk_function_t, kk_box_t, kk_context_t*), f, (f, value, ctx), ctx);
 }
 
-static void kk_xwaiter_unused_dispose(uv_handle_t* h, void* arg, kk_context_t* ctx) {
-  kk_unused(h); kk_unused(arg); kk_unused(ctx);
+static kk_wakeup_t* kk_wakeup_unbox(kk_box_t wbox, kk_context_t* ctx) {
+  kk_wakeup_t* w = (kk_wakeup_t*)kk_cptr_unbox_borrowed(wbox, ctx);
+  kk_box_drop(wbox, ctx);
+  return w;
 }
 
-static bool kk_xlvar_is_ready(kk_function_t ready, kk_box_t value, kk_context_t* ctx) {
-  kk_function_dup(ready, ctx);
-  kk_box_dup(value, ctx);
-  return (kk_function_call(int32_t, (kk_function_t, kk_box_t, kk_context_t*), ready, (ready, value, ctx), ctx) != 0);
-}
-
-// Runs on whichever thread drops the last reference (the handle is refcounted and
-// thread-shared). Every waiter holds a reference, so the list is empty here.
-static void kk_xlvar_free(void* p, kk_block_t* b, kk_context_t* ctx) {
-  kk_unused(b);
-  kk_xlvar_t* lv = (kk_xlvar_t*)p;
-  kk_box_drop(lv->value, ctx);
-  uv_mutex_destroy(&lv->mutex);
-  kk_free(lv, ctx);
-}
-
-kk_box_t kk_xlvar_alloc(kk_box_t init, kk_context_t* ctx) {
-  kk_xlvar_t* lv = (kk_xlvar_t*)kk_zalloc(sizeof(kk_xlvar_t), ctx);
-  uv_mutex_init(&lv->mutex);
-  kk_box_mark_shared(init, ctx);
-  lv->value = init;
-  lv->waiters = NULL;
-  kk_box_t b = kk_cptr_raw_box(&kk_xlvar_free, lv, ctx);
-  kk_box_mark_shared(b, ctx);
-  return b;
-}
-
-// The current value (a snapshot; it may grow right after).
-kk_box_t kk_xlvar_peek(kk_box_t lvbox, kk_context_t* ctx) {
-  kk_xlvar_t* lv = (kk_xlvar_t*)kk_cptr_raw_unbox_borrowed(lvbox, ctx);
-  uv_mutex_lock(&lv->mutex);
-  kk_box_t v = kk_box_dup(lv->value, ctx);
-  uv_mutex_unlock(&lv->mutex);
-  kk_box_drop(lvbox, ctx);
-  return v;
-}
-
-// Merge `x` into the value, then post every waiter the new value is ready for to
-// its loop. The posts happen after the mutex is released, so the variable's lock
-// is never held while taking a waker's.
-kk_unit_t kk_xlvar_put(kk_box_t lvbox, kk_box_t x, kk_function_t combine, kk_context_t* ctx) {
-  kk_xlvar_t* lv = (kk_xlvar_t*)kk_cptr_raw_unbox_borrowed(lvbox, ctx);
-  kk_xwaiter_t* woken = NULL;
-  uv_mutex_lock(&lv->mutex);
-  kk_box_t v = kk_function_call(kk_box_t, (kk_function_t, kk_box_t, kk_box_t, kk_context_t*), combine, (combine, x, lv->value, ctx), ctx);
-  kk_box_mark_shared(v, ctx);
-  lv->value = v;
-  kk_xwaiter_t** link = &lv->waiters;
-  while (*link != NULL) {
-    kk_xwaiter_t* w = *link;
-    if (kk_xlvar_is_ready(w->ready, v, ctx)) {
-      *link = w->next;
-      w->value = kk_box_dup(v, ctx);
-      w->next = woken; woken = w;
-    }
-    else link = &w->next;
-  }
-  uv_mutex_unlock(&lv->mutex);
-  while (woken != NULL) {
-    kk_xwaiter_t* next = woken->next;
-    kk_uv_waker_post(woken->waker, &woken->wake);
-    woken = next;
-  }
-  kk_box_drop(lvbox, ctx);
-  return kk_Unit;
-}
-
-// Cancellation (loop thread): withdraw the waiter, or mark it so its pending
-// delivery is discarded.
-static void kk_xlvar_dispose(uv_handle_t* h, void* arg, kk_context_t* ctx) {
-  kk_unused(arg);
-  kk_xwaiter_t* w = (kk_xwaiter_t*)h;
-  kk_xlvar_t* lv = (kk_xlvar_t*)kk_cptr_raw_unbox_borrowed(w->owner, ctx);
-  uv_mutex_lock(&lv->mutex);
-  bool unlinked = kk_xwaiters_unlink(&lv->waiters, w);
-  uv_mutex_unlock(&lv->mutex);
-  if (unlinked) { kk_uv_waker_release(w->waker); kk_xwaiter_free(w, ctx); }
-  else w->cancelled = true;
-}
-
-// Await setup (loop thread): resume at once if the value is ready, otherwise
-// register a waiter. The check and the registration are one critical section, so
-// a put cannot slip between them.
-kk_std_core_exn__error kk_xlvar_wait(kk_uv_loop_t loop, kk_box_t lvbox, kk_function_t ready, kk_function_t resume, kk_context_t* ctx) {
-  kk_xlvar_t* lv = (kk_xlvar_t*)kk_cptr_raw_unbox_borrowed(lvbox, ctx);
+kk_box_t kk_wakeup_new(kk_uv_loop_t loop, kk_function_t resume, kk_function_t lost, kk_context_t* ctx) {
   kk_uv_waker_t* waker = kk_uv_waker_hold(kk_uv_loop(loop, ctx), ctx);
-  if (waker == NULL) { kk_function_drop(ready, ctx); kk_function_drop(resume, ctx); kk_box_drop(lvbox, ctx); return kk_error_from_uv_errno(UV_ENOMEM, ctx); }
-  kk_block_mark_shared(kk_datatype_as_ptr(ready, ctx), ctx);
-  kk_xwaiter_t* w = NULL;
-  kk_box_t now = kk_box_null();
-  uv_mutex_lock(&lv->mutex);
-  if (kk_xlvar_is_ready(ready, lv->value, ctx)) now = kk_box_dup(lv->value, ctx);
-  else {
-    w = kk_xwaiter_new(waker, resume, lvbox, false, ctx);
-    w->ready = ready;
-    w->has_ready = true;
-    w->next = lv->waiters;
-    lv->waiters = w;
+  kk_box_drop(loop, ctx);
+  kk_wakeup_t* w = (waker == NULL ? NULL : (kk_wakeup_t*)kk_zalloc(sizeof(kk_wakeup_t), ctx));
+  if (w == NULL) kk_fatal_error(ENOMEM, "async: cannot create a wakeup on this loop");
+  w->wake.fire = &kk_wakeup_fire;
+  w->waker = waker;
+  w->home = ctx->thread_id;
+  w->resume = resume;
+  w->lost = lost;
+  w->value = kk_box_null();
+  w->cancelled = false;
+  return kk_cptr_box(w, ctx);
+}
+
+// Any thread. On the loop's own thread the value is delivered at once.
+kk_unit_t kk_wakeup_post(kk_box_t wbox, kk_box_t value, kk_context_t* ctx) {
+  kk_wakeup_t* w = kk_wakeup_unbox(wbox, ctx);
+  w->value = value;
+  if (w->home == ctx->thread_id) {
+    kk_wakeup_fire(&w->wake, ctx);
   }
-  uv_mutex_unlock(&lv->mutex);
-  if (w != NULL) return kk_result_uv_handle_dispose((uv_handle_t*)w, NULL, &kk_xlvar_dispose, ctx);
-  kk_uv_waker_release(waker);
-  kk_function_drop(ready, ctx);
-  kk_box_drop(lvbox, ctx);
-  kk_function_call(kk_unit_t, (kk_function_t, kk_box_t, kk_context_t*), resume, (resume, now, ctx), ctx);
-  return kk_result_uv_handle_dispose(NULL, NULL, &kk_xwaiter_unused_dispose, ctx);
-}
-
-// -------------------------------------------------------------------------
-// xsemaphore: a THREAD-SAFE counting semaphore whose `acquire` suspends instead
-// of blocking, by the same waiter mechanism as `xlvar`. Waiters are served in FIFO
-// order, and `release` hands its slot directly to the oldest waiter, so a slot is
-// never both counted and granted.
-// -------------------------------------------------------------------------
-
-static void kk_xsem_free(void* p, kk_block_t* b, kk_context_t* ctx) {
-  kk_unused(b);
-  kk_xsem_t* s = (kk_xsem_t*)p;
-  uv_mutex_destroy(&s->mutex);
-  kk_free(s, ctx);
-}
-
-kk_box_t kk_xsem_alloc(kk_integer_t n, kk_context_t* ctx) {
-  kk_xsem_t* s = (kk_xsem_t*)kk_zalloc(sizeof(kk_xsem_t), ctx);
-  uv_mutex_init(&s->mutex);
-  s->count = (intptr_t)kk_integer_clamp_ssize_t(n, ctx);
-  s->head = s->tail = NULL;
-  kk_box_t b = kk_cptr_raw_box(&kk_xsem_free, s, ctx);
-  kk_box_mark_shared(b, ctx);
-  return b;
-}
-
-// Take a slot if one is free, without queueing.
-bool kk_xsem_try_acquire(kk_box_t sbox, kk_context_t* ctx) {
-  kk_xsem_t* s = (kk_xsem_t*)kk_cptr_raw_unbox_borrowed(sbox, ctx);
-  uv_mutex_lock(&s->mutex);
-  bool now = (s->count > 0);
-  if (now) s->count--;
-  uv_mutex_unlock(&s->mutex);
-  kk_box_drop(sbox, ctx);
-  return now;
-}
-
-kk_unit_t kk_xsem_release(kk_box_t sbox, kk_context_t* ctx) {
-  kk_xsem_t* s = (kk_xsem_t*)kk_cptr_raw_unbox_borrowed(sbox, ctx);
-  uv_mutex_lock(&s->mutex);
-  kk_xwaiter_t* w = s->head;
-  if (w != NULL) { s->head = w->next; if (s->head == NULL) s->tail = NULL; }
-  else s->count++;
-  uv_mutex_unlock(&s->mutex);
-  if (w != NULL) {
-    w->value = kk_unit_box(kk_Unit);
+  else {
+    kk_box_mark_shared(value, ctx);
     kk_uv_waker_post(w->waker, &w->wake);
   }
-  kk_box_drop(sbox, ctx);
   return kk_Unit;
 }
 
-static void kk_xsem_dispose(uv_handle_t* h, void* arg, kk_context_t* ctx) {
-  kk_unused(arg);
-  kk_xwaiter_t* w = (kk_xwaiter_t*)h;
-  kk_xsem_t* s = (kk_xsem_t*)kk_cptr_raw_unbox_borrowed(w->owner, ctx);
-  uv_mutex_lock(&s->mutex);
-  bool unlinked = kk_xwaiters_unlink(&s->head, w);
-  if (unlinked) {
-    s->tail = NULL;
-    for (kk_xwaiter_t* t = s->head; t != NULL; t = t->next) s->tail = t;
-  }
-  uv_mutex_unlock(&s->mutex);
-  if (unlinked) { kk_uv_waker_release(w->waker); kk_xwaiter_free(w, ctx); }
-  else w->cancelled = true;   // `kk_xwaiter_fire` gives the granted slot back
+// Loop thread: withdraw a wakeup that was never posted.
+kk_unit_t kk_wakeup_drop(kk_box_t wbox, kk_context_t* ctx) {
+  kk_wakeup_free(kk_wakeup_unbox(wbox, ctx), ctx);
+  return kk_Unit;
 }
 
-// Await setup (loop thread): take a free slot at once, or queue for the next one
-// released.
-kk_std_core_exn__error kk_xsem_acquire(kk_uv_loop_t loop, kk_box_t sbox, kk_function_t resume, kk_context_t* ctx) {
-  kk_xsem_t* s = (kk_xsem_t*)kk_cptr_raw_unbox_borrowed(sbox, ctx);
-  kk_uv_waker_t* waker = kk_uv_waker_hold(kk_uv_loop(loop, ctx), ctx);
-  if (waker == NULL) { kk_function_drop(resume, ctx); kk_box_drop(sbox, ctx); return kk_error_from_uv_errno(UV_ENOMEM, ctx); }
-  kk_xwaiter_t* w = NULL;
-  uv_mutex_lock(&s->mutex);
-  if (s->count > 0) s->count--;
-  else {
-    w = kk_xwaiter_new(waker, resume, sbox, true, ctx);
-    if (s->tail != NULL) s->tail->next = w; else s->head = w;
-    s->tail = w;
-  }
-  uv_mutex_unlock(&s->mutex);
-  if (w != NULL) return kk_result_uv_handle_dispose((uv_handle_t*)w, NULL, &kk_xsem_dispose, ctx);
-  kk_uv_waker_release(waker);
-  kk_box_drop(sbox, ctx);
-  kk_function_call(kk_unit_t, (kk_function_t, kk_box_t, kk_context_t*), resume, (resume, kk_unit_box(kk_Unit), ctx), ctx);
-  return kk_result_uv_handle_dispose(NULL, NULL, &kk_xwaiter_unused_dispose, ctx);
+// Loop thread: the waiter was cancelled after another thread removed its wakeup, so its delivery goes to `lost`.
+kk_unit_t kk_wakeup_cancel(kk_box_t wbox, kk_context_t* ctx) {
+  kk_wakeup_unbox(wbox, ctx)->cancelled = true;
+  return kk_Unit;
 }

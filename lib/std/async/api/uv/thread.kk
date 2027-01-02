@@ -158,82 +158,34 @@ pub fun spawn-thread( body : () -> <async,ioc> (), priority : thread-priority = 
 
 
 // ----------------------------------------------------------------
-// xlvar: a THREAD-SAFE monotonic variable whose readers SUSPEND rather than block
-// (see thread.c). Any thread may `put`; `get` is an await on the caller's own loop,
-// so it is safe on the main thread and on any loop that must keep serving other
-// strands.
-//
-// The value only grows: `put` merges with `combine`, and `get` waits for a value
-// that satisfies `ready`. Both functions must be monotone for that to mean
-// anything -- once `ready` holds it must keep holding as the value grows -- and
-// both run under the variable's lock on another thread, so they must be total and
-// cheap. A write-once promise is `xlvar(Nothing)`, `put` keeping the first `Just`,
-// and `get(is-just)`.
+// wakeup: a one-shot wake of a strand waiting on its own loop, that any thread may fire (see thread.c).
+// It is consumed exactly once, by whoever removes it from the structure it waits in:
+// `post` (any thread) delivers a value, and `drop` (the waiting loop's thread) withdraws it unused.
+// `cancel` (the waiting loop's thread) marks one that another thread removed but has not delivered yet, so its value goes to `lost`.
 
-pub value struct xlvar<a>( lv : any )
+pub value struct wakeup<a>( cell : any )
 
-extern xlvar-alloc( init : a ) : ioc any
-  c "kk_xlvar_alloc"
+extern wakeup-prim( evloop : any, resume : (a) -> ioc (), lost : (a) -> ioc () ) : ioc any
+  c "kk_wakeup_new"
 
-extern xlvar-peek-prim( lv : any ) : ioc a
-  c "kk_xlvar_peek"
+extern wakeup-post-prim( w : any, value : a ) : ioc ()
+  c "kk_wakeup_post"
 
-extern xlvar-put-prim( lv : any, x : a, combine : (a, a) -> a ) : ioc ()
-  c "kk_xlvar_put"
+extern wakeup-drop-prim( w : any ) : ioc ()
+  c "kk_wakeup_drop"
 
-extern xlvar-wait-prim( evloop : any, lv : any, ready : (a) -> int32, resume : (a) -> ioc () ) : ioc error<() -> ioc ()>
-  c "kk_xlvar_wait"
+extern wakeup-cancel-prim( w : any ) : ioc ()
+  c "kk_wakeup_cancel"
 
-pub fun xlvar( init : a ) : ioc xlvar<a>
-  Xlvar(xlvar-alloc(init))
+// Create a wakeup for a strand waiting on `evloop`; it keeps the loop alive until it is consumed.
+pub fun wakeup( evloop : any, resume : (a) -> ioc (), lost : (a) -> ioc () ) : ioc wakeup<a>
+  Wakeup(wakeup-prim(evloop, resume, lost))
 
-// The current value: a snapshot, which may grow right after.
-pub fun xlvar/peek( v : xlvar<a> ) : ioc a
-  xlvar-peek-prim(v.lv)
+pub fun wakeup/post( w : wakeup<a>, value : a ) : ioc ()
+  wakeup-post-prim(w.cell, value)
 
-// Merge `x` into the value (`combine(x, current)`) and wake every reader the new
-// value is ready for.
-pub fun xlvar/put( v : xlvar<a>, x : a, combine : (a, a) -> a ) : ioc ()
-  xlvar-put-prim(v.lv, x, combine)
+pub fun wakeup/drop( w : wakeup<a> ) : ioc ()
+  wakeup-drop-prim(w.cell)
 
-// Wait, without blocking the thread, until the value satisfies `ready`, and return
-// it. A cancelled wait withdraws its registration.
-pub fun xlvar/get( v : xlvar<a>, ready : (a) -> bool ) : <async,ioc> a
-  val now = v.peek
-  if ready(now) then now
-  else match setup/await-error("xlvar", fn(evloop, resume) xlvar-wait-prim(evloop, v.lv, fn(x) if ready(x) then 1.int32 else 0.int32, resume))
-    Ok(x)      -> x
-    Error(exn) -> impossible("async/xlvar: could not wait: " ++ exn.show)
-
-// ----------------------------------------------------------------
-// xsemaphore: a THREAD-SAFE counting semaphore whose `acquire` SUSPENDS rather
-// than blocks, by the same mechanism as `xlvar`. Waiters are served in FIFO order.
-
-pub value struct xsemaphore( sem : any )
-
-extern xsem-alloc( n : int ) : ioc any
-  c "kk_xsem_alloc"
-
-extern xsem-try-acquire-prim( sem : any ) : ioc bool
-  c "kk_xsem_try_acquire"
-
-extern xsem-acquire-prim( evloop : any, sem : any, resume : (()) -> ioc () ) : ioc error<() -> ioc ()>
-  c "kk_xsem_acquire"
-
-extern xsem-release-prim( sem : any ) : ioc ()
-  c "kk_xsem_release"
-
-// A semaphore with `n` free slots.
-pub fun xsemaphore( n : int ) : ioc xsemaphore
-  Xsemaphore(xsem-alloc(n))
-
-// Take a slot, waiting without blocking the thread until one is free. A cancelled
-// wait gives back a slot it was handed in the meantime.
-pub fun xsemaphore/acquire( s : xsemaphore ) : <async,ioc> ()
-  if !xsem-try-acquire-prim(s.sem) then
-    match setup/await-error("xsemaphore", fn(evloop, resume) xsem-acquire-prim(evloop, s.sem, resume))
-      Ok(_)      -> ()
-      Error(exn) -> impossible("async/xsemaphore: could not wait: " ++ exn.show)
-
-pub fun xsemaphore/release( s : xsemaphore ) : ioc ()
-  xsem-release-prim(s.sem)
+pub fun wakeup/cancel( w : wakeup<a> ) : ioc ()
+  wakeup-cancel-prim(w.cell)
