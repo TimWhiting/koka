@@ -174,16 +174,11 @@ fun error/await-result( res : error<a> ) : await-result<a>
     Error(exn)     -> Exception(exn)
     Ok(value)      -> Result(value)
 
-fun await-result/error( res : await-result<a>, ?label : string ) : <async-cancel,discontinue> error<a>
+fun await-result/error( res : await-result<a>, ?label : string ) : discontinue error<a>
   match res
     Result(value)  -> Ok(value)
     Exception(exn) -> Error(exn)
-    Cancel         -> deliver-cancel()
-
-// Deliver a cancelation: the rest of the strand in its canceled scopes is release code, which runs in their parent scopes.
-pub fun deliver-cancel() : <async-cancel,discontinue> a
-  release-scope(async-scope)
-  discontinue()
+    Cancel         -> discontinue()
 
 extend type exception-info
   ExnSync
@@ -296,7 +291,6 @@ fun async-evloop(evloop : event-loop, action : () -> <async,ioc> () ) : ioc (() 
     with handler<async-cancel>
       val async-scope = root-scope
       fun is-scope-canceled(scope)        (scope==root-scope && !canceled)
-      fun release-scope(_scope)           ()
       fun cancel-scope(scope)
         // trace("cancel-scope: " ++ scope.show)
         if scope == root-scope then canceled := True
@@ -353,25 +347,21 @@ pub fun new-scope-state() : async scope-state
 
 // Internal: run `action` in the scope `s`.
 // Once `s` is canceled, code in it sees the cancelation and its awaits return `Cancel`,
-// except release code (after a cancelation was delivered to this frame), which runs in the parent scope so that a `finally` can still await.
-// The release flag is a `var`, not part of `s`: it belongs to one strand's frame, while `s` is shared by every strand of an interleaving.
+// except a `finally` clause running inside it, which runs in the parent scope so that it can still await.
+// A clause runs inside this frame exactly when the current release region differs from the one the frame was installed in.
 pub fun in-scope( s : scope-state, action : () -> <async|e> a ) : <async|e> a
-  var releasing := False
+  val region = release-region()
   override handle<async-cancel>(action)
     val async-scope = s.scope-id
     fun is-scope-canceled(scope)
       val canceled = s.canceled
       if scope <= s.scope-id && (unsafe-total{ !canceled }) then
-        if releasing then is-scope-canceled(s.scope-id.parent) else True
+        if release-region() != region then is-scope-canceled(s.scope-id.parent) else True
       else is-scope-canceled(scope)
     fun cancel-scope(scope)
       val canceled = s.canceled
       if scope == s.scope-id then unsafe-total{ canceled := True }
       cancel-scope(scope)
-    fun release-scope(scope)
-      val canceled = s.canceled
-      if scope <= s.scope-id && (unsafe-total{ !canceled }) then releasing := True
-      release-scope(scope)
 
 // Set up a new cancelation scope
 pub fun cancelation-scope( action : () -> <async|e> a) : <async|e> a
@@ -384,7 +374,6 @@ pub fun in-parent-scope( action : () -> <async|e> a ) : <async|e> a
     val async-scope = async-scope.parent
     fun is-scope-canceled(scope)  is-scope-canceled(scope)
     fun cancel-scope(scope)       cancel-scope(scope)
-    fun release-scope(scope)      release-scope(scope)
 
 // Catch a discontinue as a `:maybe`.
 // Use with care as cancelation should not be ignored.

@@ -129,7 +129,7 @@ fun strand-continue( res : strand-result<a> ) : async a
   match res
     Completed(x)    -> x
     Finalized(yld)  -> unsafe-reyield(yld)
-    Canceled        -> deliver-cancel()
+    Canceled        -> discontinue()
     Pending         -> impossible("strand-continue: no strand finished")
 
 // The result of a `firstof` whose first finished strand ended with `res`.
@@ -311,14 +311,19 @@ fun interleave-strands-ex( needall : bool, setup : (interleave : (action : () ->
     with in-scope(scope)
     setup fn(action)                          // setup interleaved operations
       interleave-strand(needall,batch,scope,action)  // interleave on our channel
+  val draining : ref<global,bool> = async-ioc{ ref(False) }
   while{ strands-are-active() }
     // Receive and resume; each strand re-enters the scope itself, so the loop stays outside it.
     // When the parent scope is canceled, so are this receive and every strand's await: the loop then cancels the strands' scope and keeps receiving, so each strand's cancelation and finalizers run before the interleaving ends.
-    val received = unsafe-uncancel{ ch.receive }
+    // Waiting for them is the interleaving's release, so those receives are release code; the resumptions are not, or the strands would run as releases too.
+    val is-draining = async-ioc{ !draining }
+    val received = if is-draining then in-release{ unsafe-uncancel{ ch.receive } } else unsafe-uncancel{ ch.receive }
     match received
       Just(Just(resume)) -> resume()
       Just(Nothing)      -> ()                // never closed
-      Nothing            -> in-scope(scope){ cancel-outstanding() }
+      Nothing            ->
+        async-ioc{ draining := True }
+        in-scope(scope){ cancel-outstanding() }
 
 // The strands' resumptions that are ready, handed to the interleaving's channel together after the event loop's poll phase.
 // Handing each to the channel at once would resume the interleaving loop inside the first completion's callback; the loop would run that strand, find the channel empty, and wait again, so every completion would cost the loop a wait.

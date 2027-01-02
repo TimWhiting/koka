@@ -495,3 +495,16 @@ kk_box_t kk_yield_reyield( kk_box_t yldb, kk_context_t* ctx) {
   kk_box_drop(yldb,ctx);
   return kk_box_any(ctx);
 }
+
+// The id of the innermost running `finally` clause on this thread, or 0 outside any (see `release-region` in hnd.kk).
+static kk_decl_thread int32_t kk_release_region_current = 0;
+
+kk_decl_export int32_t kk_release_region(kk_context_t* ctx) {
+  kk_unused(ctx);
+  return kk_release_region_current;
+}
+
+kk_decl_export void kk_release_region_set(int32_t region, kk_context_t* ctx) {
+  kk_unused(ctx);
+  kk_release_region_current = region;
+}

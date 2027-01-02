@@ -504,16 +504,53 @@ pub fun finally( fin : () -> e (), action : () -> e a ) : e a
 
 fun finally-prompt(fin : () -> e (), res : a ) : e a
   if !yielding() then
-    fin()
+    in-release(fin)
     if yielding() then yield-extend(fn(_) res)
     else res
   elif yielding-non-final() then
     yield-cont(fn(cont,x){ finally-prompt(pretend-decreasing(fin),cont(x)) })
   else
     val yld = yield-capture()
-    fin()
+    in-release(fin)
     if yielding() return yield-extend( fn(_x) unsafe-reyield(yld) )
     unsafe-reyield(yld)
+
+// -------------------------------------------
+// Release regions
+// -------------------------------------------
+
+// The release region of the running code: the id of the innermost `finally` clause that is running, or 0 outside any.
+// It is a continuation mark with one key: it is a property of the current continuation, not of the thread,
+// so `release-prompt` resets it when a clause suspends and sets it again when the clause is resumed.
+// A handler compares it with the region where it was installed to tell whether a `finally` clause is running inside it.
+pub extern release-region() : e int
+  c  inline "kk_integer_from_small(kk_release_region(kk_context()))"
+  js inline "$release_region"
+
+extern set-release-region( region : int ) : e ()
+  c  inline "kk_release_region_set(kk_integer_clamp32(#1,kk_context()),kk_context())"
+  js inline "$release_region = #1"
+
+extern fresh-release-region() : e int
+  c  inline "kk_integer_from_small(kk_marker_unique(kk_context()))"
+  js inline "$marker_unique++"
+
+// Run `action` as release code, in a fresh release region, as a `finally` clause runs.
+pub fun in-release( action : () -> e a ) : e a
+  val outer = release-region()
+  val region = fresh-release-region()
+  set-release-region(region)
+  release-prompt(outer, region, action())
+
+// Leaving the clause, by returning, raising or suspending, makes the outer region current again; resuming it makes its own region current.
+fun release-prompt( outer : int, region : int, res : a ) : e a
+  set-release-region(outer)
+  if yielding-non-final() then
+    yield-cont fn(cont,x)
+      val resumed-in = release-region()
+      set-release-region(region)
+      release-prompt(resumed-in, pretend-decreasing(region), cont(x))
+  else res
 
 /*
 fun finalize(cont : (() -> b) -> e r, res : a) : e a

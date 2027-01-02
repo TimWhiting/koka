@@ -146,3 +146,6 @@ kk_box_t        kk_yield_capture(kk_context_t* ctx);
 kk_box_t        kk_yield_reyield(kk_box_t yld, kk_context_t* ctx);
 
 
+
+kk_decl_export int32_t kk_release_region(kk_context_t* ctx);
+kk_decl_export void    kk_release_region_set(int32_t region, kk_context_t* ctx);
