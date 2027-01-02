@@ -1,0 +1,9 @@
+result: 42, finished: ["body","fast","nested","slow"]
+sleeper: finalized
+failure: task failed
+task: finalized
+timed out: True
+task outlived the timeout
+group: ok
+ 
+async/task-group/main: () -> <st<global>,std/async/async/async,console,ndet> ()

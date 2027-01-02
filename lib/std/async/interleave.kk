@@ -335,3 +335,50 @@ fun interleave-strand(needall : bool, ch : channel<() -> <async,strands<a>|e> ()
       Left(yld)      -> { strand-done(Finalized(yld)); cancel-outstanding() }
 
 
+
+// -------------------------------------------------------
+// Task groups
+// -------------------------------------------------------
+
+// Run `action` with a `spawn` function that starts a task concurrently with `action` and the group's other tasks.
+// Returns `action`'s result once `action` and every spawned task (including tasks spawned by tasks) have finished.
+// As in `interleaved`, a task or `action` that raises or is canceled cancels all the others, and its exception is raised once they have ended.
+// A task runs in the group's scope, not in the scope of the strand that spawned it, so a `timeout` around the `spawn` call does not bound the task.
+// `spawn` may only be called while the group runs.
+pub fun task-group( action : (spawn : (task : () -> <async|e> ()) -> async ()) -> <async|e> a ) : <async|e> a
+  val tasks = channel()
+  // `action` and the spawned tasks that have not finished; the group's tasks end when it reaches 0.
+  val running : ref<global,int> = async-st{ ref(1) }
+  val result = async-st{ ref(Nothing) }
+  fun finished()
+    val n = async-st{ running.update-with(fn(k) (k - 1, k - 1)) }
+    if n == 0 then tasks.close
+  fun spawn( task )
+    async-st{ running.update(fn(k) k + 1) }
+    val queued = async-ioc{ tasks.try-emit(task) }
+    if !queued then impossible("task-group: spawn after the group ended")
+  val () =
+    // each loop iteration starts one spawned task, and there are finitely many
+    with pretend-no-div
+    with pretend-no-ndet   // the result is `action`'s, whatever the interleaving
+    with strand-actions(True)
+    interleave-strands-ex(True) fn(interleave)
+      interleave
+        val x = with mask<strands,ndet,div> in action(spawn)
+        async-st{ result := Just(x) }
+        finished()
+      interleave
+        fun loop()
+          match tasks.receive
+            Just(task) ->
+              interleave
+                with finally { finished() }
+                with mask<strands,ndet,div> in task()
+              loop()
+            Nothing -> ()
+        loop()
+  // the ref holds the plain result of `action`, so reading it cannot diverge
+  val res = async-st{ pretend-no-div{ !result } }
+  match res
+    Just(x) -> x
+    Nothing -> impossible("task-group: action ended without a result")
