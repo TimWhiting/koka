@@ -16,6 +16,9 @@ import std/core/unsafe
 import std/core/undiv
 
 import async/internal
+import async/api/evloop
+  [host=libc|jsnode]    async/api/uv/evloop
+  [host=jsweb|wasmweb]  async/api/web/evloop
 import async/async
 import async/channel
 
@@ -302,11 +305,12 @@ fun interleave-strands( needall : bool, setup : (ileave : (action : () -> <async
 // implement interleaving using only single-shot resumptions (which we need for example when targeting native WASM stacks).
 fun interleave-strands-ex( needall : bool, setup : (interleave : (action : () -> <async-ex<a>|e> a ) -> <async-ex<a>|e> ()) -> <async-ex<a>|e> () )  : <async-ex<a>|e> ()
   val ch : channel<() -> <async|_> ()> = channel()   // channel of resumptions
+  val batch = new-batch(ch)
   val scope = new-scope-state()               // limit cancelation to our interleaving
   val () =
     with in-scope(scope)
     setup fn(action)                          // setup interleaved operations
-      interleave-strand(needall,ch,scope,action)  // interleave on our channel
+      interleave-strand(needall,batch,scope,action)  // interleave on our channel
   while{ strands-are-active() }
     // Receive and resume; each strand re-enters the scope itself, so the loop stays outside it.
     // When the parent scope is canceled, so are this receive and every strand's await: the loop then cancels the strands' scope and keeps receiving, so each strand's cancelation and finalizers run before the interleaving ends.
@@ -316,14 +320,63 @@ fun interleave-strands-ex( needall : bool, setup : (interleave : (action : () ->
       Just(Nothing)      -> ()                // never closed
       Nothing            -> in-scope(scope){ cancel-outstanding() }
 
+// The strands' resumptions that are ready, handed to the interleaving's channel together after the event loop's poll phase.
+// Handing each to the channel at once would resume the interleaving loop inside the first completion's callback; the loop would run that strand, find the channel empty, and wait again, so every completion would cost the loop a wait.
+// Deferred, the completions of one poll phase are queued together, and the loop waits once and takes the rest without waiting.
+// Resumptions reach the channel in the order their awaits completed.
+abstract struct batch<e>(
+  ch        : channel<() -> <async|e> ()>,
+  pending   : ref<global,list<() -> <async|e> ()>>,   // newest first
+  scheduled : ref<global,bool>,
+  loop      : ref<global,maybe<event-loop>>          // known after the first await
+)
+
+fun new-batch( ch : channel<() -> <async|e> ()> ) : async batch<e>
+  async-ioc{ Batch(ch, ref([]), ref(False), ref(Nothing)) }
+
+fun batch/post( b : batch<e>, resume : () -> <async|e> () ) : ioc ()
+  val pending = b.pending
+  val scheduled = b.scheduled
+  pending := Cons(resume, !pending)
+  if !(!scheduled) then
+    scheduled := True
+    val loop = b.loop
+    val deferred = match !loop
+      Just(evloop) -> defer-setup(evloop, fn() b.flush)
+      Nothing -> False
+    if !deferred then b.flush
+
+fun batch/flush( b : batch<e> ) : ioc ()
+  val pending = b.pending
+  val scheduled = b.scheduled
+  scheduled := False
+  val ready = pending.swap([]).reverse
+  val _ = b.ch.try-emit-all(ready)   // the channel is unbounded and never closed
+  ()
+
+// As `emit-on-await` on the batch's channel, with the resumptions handed over by `post`.
+fun batch/emit-on-await( b : batch<e>, action : () -> <async|e> () ) : <async|e> ()
+  override handle<async-await>(action)
+    raw ctl do-await(setup,scope,lab)
+      // turn awaits into no-awaits, allowing other strands to execute
+      val remember = fn(evloop, resume) { b.remember(evloop); setup(evloop, resume) }
+      no-await(remember, scope, lab) fn(res)
+        b.post( fn() rcontext.resume(res) )
+      ()
+    fun no-await(setup,scope,l,f) no-await(setup,scope,l,f)
+
+fun batch/remember( b : batch<e>, evloop : event-loop ) : ioc ()
+  val loop = b.loop
+  if (!loop).is-nothing then loop := Just(evloop)
+
 // Interleave an action such that all async operations are captured and emit a resumption on the given channel.
 // The strand's scope frame is inside `emit-on-await`, so it is part of every resumption the strand emits: the strand resumes in its interleaving's scope wherever the resumption is run.
-fun interleave-strand(needall : bool, ch : channel<() -> <async,strands<a>|e> ()>, scope : scope-state, action : () -> <async,strands<a>|e> a ) : <async,strands<a>|e> ()
+fun interleave-strand(needall : bool, batch : batch<<strands<a>|e>>, scope : scope-state, action : () -> <async,strands<a>|e> a ) : <async,strands<a>|e> ()
   strand-init()                   // always initialize to keep outstanding count
   if is-canceled() then
     strand-done(Canceled)         // don't start any new interleavings once the scope is canceled
   else
-    with emit-on-await(ch)        // redirect async calls to emit resumptions on the channel (and return () instead of waiting)
+    with batch.emit-on-await      // redirect async calls to emit resumptions on the channel (and return () instead of waiting)
     with in-scope(scope)
     val res =
       with unsafe-unfinalize      // catches any final ctl (exceptions)

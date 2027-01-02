@@ -172,3 +172,10 @@ kk_std_core_exn__error kk_immediate_setup(kk_em_loop_t loop, kk_function_t cb, k
   return kk_timer_setup(loop,0,cb,ctx);
 }
 
+bool kk_defer_setup(kk_em_loop_t loop, kk_function_t cb, kk_context_t* ctx) {
+  kk_std_core_exn__error res = kk_timer_setup(loop,0,cb,ctx);
+  bool ok = kk_std_core_types__is_Ok(res, ctx);
+  kk_std_core_types__result_drop(res, ctx);
+  return ok;
+}
+

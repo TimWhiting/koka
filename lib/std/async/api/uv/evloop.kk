@@ -51,3 +51,9 @@ pub extern timer-setup-repeat( evloop : any, millisecs : int64, cb : () -> ioc (
 pub extern immediate-setup( evloop : any, cb : () -> ioc () ) : ioc error<() -> ioc ()>
   c  "kk_immediate_setup"
   js "kk_immediate_setup"
+
+// Run `cb` after the poll phase of this loop iteration, after the callbacks deferred before it; `False` if it cannot be queued.
+// Callbacks deferred from I/O callbacks run in the same iteration, after all of that poll's I/O callbacks.
+pub extern defer-setup( evloop : any, cb : () -> ioc () ) : ioc bool
+  c  "kk_defer_setup"
+  js "kk_defer_setup"

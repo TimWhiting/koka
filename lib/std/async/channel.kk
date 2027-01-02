@@ -138,6 +138,20 @@ pub fun try-emit( ch : channel<a>, value : a ) : ioc bool
     Full       -> False
     Closed     -> False
 
+// Emit `values` in order without waiting, as `try-emit` would one at a time, except that waiting receives are woken only once all of them are queued.
+// A receive woken by the first value then finds the others queued and takes them without waiting.
+// Values that do not fit (the channel is full or closed) are dropped: the result is whether every value was emitted.
+pub fun try-emit-all( ch : channel<a>, values : list<a> ) : ioc bool
+  val (handed, all) = ch.state.update-with fn(st)
+    val (st1, hs, ok) = values.foldl((st, [], True)) fn((s, hs, ok), x)
+      match s.send(ch.bound, x)
+        (s1, Handed(w)) -> (s1, Cons((w, x), hs), ok)
+        (s1, Sent)      -> (s1, hs, ok)
+        (s1, _)         -> (s1, hs, False)
+    (st1, (hs, ok))
+  handed.reverse.foreach(fn((w, x)) w.post(Just(x)))
+  all
+
 // Emit `value`, waiting while the channel is full.
 // Raises an exception if the channel is closed.
 pub fun emit( ch : channel<a>, value : a ) : <async,exn> ()

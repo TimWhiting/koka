@@ -338,12 +338,24 @@ static void kk_uv_loop_walk_cb(uv_handle_t* handle, void* arg) {
 // it, so an idle waker never keeps a loop running, and it is closed when the loop
 // has finished. A post can only come from a waiter that still holds the waker, so
 // no thread can post to a closed one.
+// The same structure holds the loop's deferred callbacks (see `kk_defer_setup`), which only the loop thread touches.
+typedef struct kk_uv_deferred_s kk_uv_deferred_t;
+struct kk_uv_deferred_s {
+  kk_function_t     cb;
+  kk_uv_deferred_t* next;
+};
+
 struct kk_uv_waker_s {
   uv_async_t    async;   // MUST be first: we alias `kk_uv_waker_t*` <-> `uv_async_t*`
   uv_mutex_t    mutex;
   kk_uv_wake_t* head;    // FIFO, guarded by `mutex`
   kk_uv_wake_t* tail;
   intptr_t      holds;   // loop thread only
+  uv_check_t    check;   // runs the deferred callbacks after each poll phase while any are queued
+  uv_idle_t     idle;    // active while any are queued, so the poll does not block
+  kk_uv_deferred_t* dhead;   // FIFO of deferred callbacks
+  kk_uv_deferred_t* dtail;
+  int           open;    // handles not yet closed
 };
 
 // libuv coalesces `uv_async_send`s, so each wake drains the whole queue.
@@ -360,7 +372,30 @@ static void kk_uv_waker_cb(uv_async_t* async) {
   }
 }
 
-kk_uv_waker_t* kk_uv_waker_hold(uv_loop_t* loop, kk_context_t* ctx) {
+static void kk_uv_idle_cb(uv_idle_t* idle) {
+  kk_unused(idle);
+}
+
+// Run the callbacks deferred before this pass; those they defer run after the next poll phase.
+static void kk_uv_deferred_cb(uv_check_t* check) {
+  kk_uv_waker_t* w = (kk_uv_waker_t*)check->data;
+  kk_context_t* ctx = kk_get_context();
+  kk_uv_deferred_t* item = w->dhead; w->dhead = NULL; w->dtail = NULL;
+  while (item != NULL) {
+    kk_uv_deferred_t* next = item->next;
+    kk_function_t cb = item->cb;
+    kk_free(item, ctx);
+    kk_function_call(kk_unit_t, (kk_function_t, kk_context_t*), cb, (cb, ctx), ctx);
+    item = next;
+  }
+  if (w->dhead == NULL) {
+    uv_check_stop(&w->check);
+    uv_idle_stop(&w->idle);
+  }
+}
+
+// The loop's waker and deferred queue, created on first use.
+static kk_uv_waker_t* kk_uv_loop_state(uv_loop_t* loop, kk_context_t* ctx) {
   kk_uv_waker_t* w = (kk_uv_waker_t*)loop->data;
   if (w == NULL) {
     w = (kk_uv_waker_t*)kk_zalloc(sizeof(kk_uv_waker_t), ctx);
@@ -368,10 +403,39 @@ kk_uv_waker_t* kk_uv_waker_hold(uv_loop_t* loop, kk_context_t* ctx) {
     if (uv_async_init(loop, &w->async, &kk_uv_waker_cb) != 0) { kk_free(w, ctx); return NULL; }
     uv_mutex_init(&w->mutex);
     uv_unref((uv_handle_t*)&w->async);
+    uv_check_init(loop, &w->check);
+    w->check.data = w;
+    uv_idle_init(loop, &w->idle);
+    w->open = 3;
     loop->data = w;
   }
+  return w;
+}
+
+kk_uv_waker_t* kk_uv_waker_hold(uv_loop_t* loop, kk_context_t* ctx) {
+  kk_uv_waker_t* w = kk_uv_loop_state(loop, ctx);
+  if (w == NULL) return NULL;
   if (w->holds++ == 0) uv_ref((uv_handle_t*)&w->async);
   return w;
+}
+
+// Run `cb` after the poll phase of this loop iteration, after the callbacks deferred before it (as Node's `setImmediate`).
+// Unlike a zero timer it allocates no handle, and callbacks deferred from I/O callbacks run in the same iteration.
+bool kk_defer_setup(kk_uv_loop_t loop, kk_function_t cb, kk_context_t* ctx) {
+  kk_uv_waker_t* w = kk_uv_loop_state(kk_uv_loop(loop, ctx), ctx);
+  kk_uv_deferred_t* item = (w == NULL ? NULL : (kk_uv_deferred_t*)kk_malloc(sizeof(kk_uv_deferred_t), ctx));
+  kk_box_drop(loop, ctx);
+  if (item == NULL) { kk_function_drop(cb, ctx); return false; }
+  item->cb = cb;
+  item->next = NULL;
+  if (w->dtail != NULL) w->dtail->next = item;
+  else {
+    w->dhead = item;
+    uv_check_start(&w->check, &kk_uv_deferred_cb);
+    uv_idle_start(&w->idle, &kk_uv_idle_cb);
+  }
+  w->dtail = item;
+  return true;
 }
 
 void kk_uv_waker_release(kk_uv_waker_t* w) {
@@ -387,19 +451,23 @@ void kk_uv_waker_post(kk_uv_waker_t* w, kk_uv_wake_t* item) {
   uv_mutex_unlock(&w->mutex);
 }
 
-static void kk_uv_waker_close_cb(uv_handle_t* h) {
-  kk_uv_waker_t* w = (kk_uv_waker_t*)h;
-  uv_mutex_destroy(&w->mutex);
-  kk_free(w, kk_get_context());
+static void kk_uv_state_close_cb(uv_handle_t* h) {
+  kk_uv_waker_t* w = (kk_uv_waker_t*)h->loop->data;
+  if (--w->open == 0) {
+    h->loop->data = NULL;
+    uv_mutex_destroy(&w->mutex);
+    kk_free(w, kk_get_context());
+  }
 }
 
-// The loop has finished, so nobody holds the waker: close it before the loop.
+// The loop has finished, so nobody holds the waker and nothing is deferred: close both before the loop.
 static void kk_uv_waker_close(uv_loop_t* loop) {
   kk_uv_waker_t* w = (kk_uv_waker_t*)loop->data;
   if (w == NULL) return;
-  loop->data = NULL;
-  uv_close((uv_handle_t*)&w->async, &kk_uv_waker_close_cb);
-  uv_run(loop, UV_RUN_NOWAIT);   // runs the close callback
+  uv_close((uv_handle_t*)&w->async, &kk_uv_state_close_cb);
+  uv_close((uv_handle_t*)&w->check, &kk_uv_state_close_cb);
+  uv_close((uv_handle_t*)&w->idle, &kk_uv_state_close_cb);
+  uv_run(loop, UV_RUN_NOWAIT);   // runs the close callbacks
 }
 
 void kk_uv_loop_close(kk_uv_loop_t loop, kk_context_t* ctx) {

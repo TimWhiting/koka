@@ -43,4 +43,9 @@ pub fun timer-setup-repeat( evloop : any, millisecs : int64, cb : () -> ioc () )
 
 pub extern immediate-setup( evloop : any, cb : () -> ioc () ) : ioc error<() -> ioc ()>
   c  "kk_immediate_setup"
-  js "kk_immediate_setup"  
+  js "kk_immediate_setup"
+
+// Run `cb` soon, after the callbacks deferred before it; `False` if it cannot be queued.
+pub extern defer-setup( evloop : any, cb : () -> ioc () ) : ioc bool
+  c  "kk_defer_setup"
+  js "kk_defer_setup"
