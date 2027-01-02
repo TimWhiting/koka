@@ -7,7 +7,7 @@ effect fork
 
 fun main()
   var saved := Nothing
-  var acq := 0
+  val acq = ref(0)
   with handler
     raw ctl fork()
       saved := Just(fn(b) rcontext.resume(b))
@@ -17,7 +17,7 @@ fun main()
         Just(k) -> k(False)
         Nothing -> ()
       resume(())
-  with-resource({ acq := acq + 1; println("acquire " ++ acq.show); acq }, fn(h) println("release " ++ h.show)) fn(r)
+  with-resource({ acq := !acq + 1; println("acquire " ++ (!acq).show); !acq }, fn(h) println("release " ++ h.show)) fn(r)
     val b = fork()
     println("branch " ++ b.show ++ " inside, holding " ++ r.current.show)
     if b then again()

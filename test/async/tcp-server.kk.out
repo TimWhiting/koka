@@ -1,7 +1,7 @@
 replies: 50, all correct: True
 served concurrently: True
  
-async/tcp-server/client: (port : int, i : int) -> <pure,std/async/async/async> string
-async/tcp-server/main: () -> <pure,std/async/async/async,console,ndet> ()
+async/tcp-server/client: (port : int, i : int) -> <io,std/async/async/async> string
+async/tcp-server/main: () -> <io,std/async/async/async> ()
 async/tcp-server/read-all: (c : std/async/net/tcp/tcp) -> <pure,std/async/async/async> string
 async/tcp-server/serve: (l : std/async/resource/resource<std/async/net/tcp/listener>, n : int) -> <pure,std/async/async/async> ()

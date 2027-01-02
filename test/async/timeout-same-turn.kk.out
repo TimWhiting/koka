@@ -1,4 +1,4 @@
 inner timeout result: Nothing
  
 async/timeout-same-turn/busy: (ms : int) -> <div,ndet> ()
-async/timeout-same-turn/main: () -> <pure,std/async/async/async,console,ndet> ()
+async/timeout-same-turn/main: () -> <io,std/async/async/async> ()

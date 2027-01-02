@@ -31,19 +31,19 @@ import async/api/file
 //-----------------------------------
 
 // Read the full contents of a file.
-pub fun file-read-text( fpath : path ) : <ndet,fsys,exn,async> string
+pub fun file-read-text( fpath : path ) : <async,io> string
   with fd = fd-open(fpath, Read)
   fd.fd-read-all-text()
 
 // Emit the full contents of a file to a string channel.
 // Tries to read in chunks of `chunk-len` (=-1)
-pub fun file-read-text-to-channel( fpath : path, ch : channel<string>, chunk-len : int = -1 ) : <ndet,fsys,exn,async> ()
+pub fun file-read-text-to-channel( fpath : path, ch : channel<string>, chunk-len : int = -1 ) : <async,io> ()
   with fd = fd-open(fpath, Read) 
   fd.fd-read-text-to-channel(ch,chunk-len)
 
 // Emit the full contents of a file to a bytes channel.
 // Tries to read in chunks of `chunk-len` (=-1)
-pub fun file-read-to-channel( fpath : path, ch : channel<bytes>, chunk-len : int = -1 ) : <ndet,fsys,exn,async> ()
+pub fun file-read-to-channel( fpath : path, ch : channel<bytes>, chunk-len : int = -1 ) : <async,io> ()
   with fd = fd-open(fpath, Read)
   fd.fd-read-to-channel(ch,chunk-len)
 
@@ -91,7 +91,7 @@ pub fun fd-close( Fd(fd) : fd ) : <exn,fsys,async> ()
 // Open a file descriptor for a given `path` and file mode `fmode` and pass it to `action` as a resource.
 // Closes the file descriptor when the last branch of `action` leaves: by returning, raising, or being finalized.
 // A continuation resumed into `action` after the close opens the file again, at offset 0 in the same mode.
-pub fun scoped/fd-open( fpath : path, fmode : filemode, action : ( fd : resource<fd> ) -> <exn,fsys,async|e> a )  : <exn,fsys,async|e> a
+pub fun scoped/fd-open( fpath : path, fmode : filemode, action : ( fd : resource<fd> ) -> <async,io|e> a ) : <async,io|e> a
   with-resource({ fd-open(fpath,fmode) }, fd-close, action)
 
 pub fun resource/fd-read( fd : resource<fd>, chunk-len : int = -1 ) : <exn,ndet,async> bytes

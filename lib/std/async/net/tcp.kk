@@ -92,7 +92,7 @@ pub fun tcp-connect( host : string, port : int ) : <async,exn> tcp
 
 // Connect to `host` on `port` and pass the connection to `action` as a resource.
 // The connection is closed when the last branch of `action` leaves; a branch that re-enters after the close connects again.
-pub fun scoped/tcp-connect( host : string, port : int, action : (c : resource<tcp>) -> <async,exn|e> a ) : <async,exn|e> a
+pub fun scoped/tcp-connect( host : string, port : int, action : (c : resource<tcp>) -> <async,io|e> a ) : <async,io|e> a
   with-resource({ tcp-connect(host, port) }, fn(c) c.close, action)
 
 // Read the next chunk of data as it arrives; returns empty bytes at end of stream (after the peer's `shutdown` or close), and again on every later read.
@@ -160,7 +160,7 @@ pub fun tcp-listen( host : string, port : int ) : <async,exn> listener
 
 // Listen on `host` and `port` and pass the listener to `action` as a resource.
 // The listener is closed when the last branch of `action` leaves; a branch that re-enters after the close listens again, on the port it was first bound to.
-pub fun scoped/tcp-listen( host : string, port : int, action : (l : resource<listener>) -> <async,exn|e> a ) : <async,exn|e> a
+pub fun scoped/tcp-listen( host : string, port : int, action : (l : resource<listener>) -> <async,io|e> a ) : <async,io|e> a
   val bound : ref<global,int> = async-st{ ref(port) }
   fun listen-again()
     val l = tcp-listen(host, async-st{ !bound })

@@ -20,9 +20,9 @@ releasing: branch False uses 2
 releasing: release 2 start
 releasing: release 2 done
  
-async/resource/concurrent-entry/acquire: (n : ref<global,int>, name : string) -> <st<global>,std/async/async/async,console> int
-async/resource/concurrent-entry/during-acquire: () -> <st<global>,std/async/async/async,console> ()
-async/resource/concurrent-entry/during-release: () -> <st<global>,std/async/async/async,console> ()
+async/resource/concurrent-entry/acquire: (n : ref<global,int>, name : string) -> <io,std/async/async/async> int
+async/resource/concurrent-entry/during-acquire: () -> <io,std/async/async/async> ()
+async/resource/concurrent-entry/during-release: () -> <io,std/async/async/async> ()
 async/resource/concurrent-entry/flip: () -> amb bool
-async/resource/concurrent-entry/main: () -> <st<global>,std/async/async/async,console> ()
-async/resource/concurrent-entry/release: (name : string, h : int) -> <std/async/async/async,console> ()
+async/resource/concurrent-entry/main: () -> <io,std/async/async/async> ()
+async/resource/concurrent-entry/release: (name : string, h : int) -> <io,std/async/async/async> ()

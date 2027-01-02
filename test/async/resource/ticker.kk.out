@@ -11,5 +11,5 @@ branch False: tick 2
 multi-shot: done
  
 async/resource/ticker/flip: () -> amb bool
-async/resource/ticker/main: () -> <std/async/async/async,console,exn,ndet> ()
+async/resource/ticker/main: () -> <io,std/async/async/async> ()
 async/resource/ticker/ticks: (t : std/async/resource/resource<std/async/ticker/ticker>, n : int, name : string) -> <std/async/async/async,console,ndet> ()

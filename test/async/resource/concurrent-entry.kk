@@ -5,7 +5,7 @@ import std/time/duration
 effect amb
   ctl flip() : bool
 
-fun acquire( n : ref<global,int>, name : string ) : <async,console,st<global>> int
+fun acquire( n : ref<global,int>, name : string ) : <async,io> int
   n := !n + 1
   val i = !n
   println(name ++ ": acquire " ++ i.show ++ " start")
@@ -13,13 +13,13 @@ fun acquire( n : ref<global,int>, name : string ) : <async,console,st<global>> i
   println(name ++ ": acquire " ++ i.show ++ " done")
   i
 
-fun release( name : string, h : int ) : <async,console> ()
+fun release( name : string, h : int ) : <async,io> ()
   println(name ++ ": release " ++ h.show ++ " start")
   wait(10.milli-seconds)
   println(name ++ ": release " ++ h.show ++ " done")
 
 // Two forks enter after the release, while the first fork's re-acquisition awaits: they must share one acquisition.
-fun during-acquire() : <async,console,st<global>> ()
+fun during-acquire() : <async,io> ()
   val n = ref(0)
   with handler
     ctl flip()
@@ -32,7 +32,7 @@ fun during-acquire() : <async,console,st<global>> ()
     println("acquiring: branch " ++ b.show ++ " uses " ++ r.current.show)
 
 // A fork enters while the owner's release awaits: it must wait for the release, then acquire again.
-fun during-release() : <async,console,st<global>> ()
+fun during-release() : <async,io> ()
   val n = ref(0)
   with handler
     ctl flip()

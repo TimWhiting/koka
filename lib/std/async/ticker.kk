@@ -43,7 +43,7 @@ fun ticker-close( t : ticker ) : async ()
 
 // Run `action` with a timer that ticks every `interval`, and unregister the timer when the last branch leaves.
 // Ticks that arrive while no branch is receiving are queued.
-pub fun every( interval : duration, action : (t : resource<ticker>) -> <async,exn|e> a ) : <async,exn|e> a
+pub fun every( interval : duration, action : (t : resource<ticker>) -> <async,io|e> a ) : <async,io|e> a
   with-resource({ ticker-open(interval) }, ticker-close, action)
 
 // Wait for the next tick.

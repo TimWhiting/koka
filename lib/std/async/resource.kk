@@ -42,7 +42,9 @@ pub fun resource/current( r : resource<h> ) : h
 // Acquisitions and releases alternate, and at most one acquisition is live:
 // a branch that enters while an acquisition is live shares it, and one that enters after the release acquires again.
 // The state and the acquisition are `ref`s rather than `var`s, since a `var` is restored to its captured value on each resumption and every branch must see the same ones.
-pub fun with-resource( acquire : () -> <async|e> h, release : h -> <async|e> (), action : (r : resource<h>) -> <async|e> a ) : <async|e> a
+// `acquire` and `release` perform no user effects: a multi-shot handler outside the scope could resume a continuation captured inside them twice, and both copies would finish the same acquisition or release.
+// Only the event loop resumes their awaits, and it resumes each at most once.
+pub fun with-resource( acquire : () -> <async,io> h, release : h -> <async,io> (), action : (r : resource<h>) -> <async,io|e> a ) : <async,io|e> a
   val h0  = acquire()
   val cur = unsafe-total{ ref(h0) }
   val st  = unsafe-total{ ref(Open(1)) }
@@ -58,7 +60,7 @@ fun state( st : ref<global,scope-state> ) : scope-state
 fun set-state( st : ref<global,scope-state>, s : scope-state ) : ()
   unsafe-total{ st := s }
 
-fun enter( st : ref<global,scope-state>, cur : ref<global,h>, acquire : () -> <async|e> h ) : <async|e> ()
+fun enter( st : ref<global,scope-state>, cur : ref<global,h>, acquire : () -> <async,io> h ) : <async,io> ()
   match state(st)
     Open(n) -> set-state(st, Open(n + 1))
     Closed  ->
@@ -80,7 +82,7 @@ fun enter( st : ref<global,scope-state>, cur : ref<global,h>, acquire : () -> <a
       done.await
       enter(pretend-decreasing(st), cur, acquire)
 
-fun leave( st : ref<global,scope-state>, cur : ref<global,h>, release : h -> <async|e> () ) : <async|e> ()
+fun leave( st : ref<global,scope-state>, cur : ref<global,h>, release : h -> <async,io> () ) : <async,io> ()
   match state(st)
     Open(n) | n > 1 -> set-state(st, Open(n - 1))
     _ ->

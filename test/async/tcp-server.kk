@@ -22,7 +22,7 @@ fun serve( l : resource<listener>, n : int ) : <async,exn,div> ()
         c.write(req.to-upper.bytes)
         c.shutdown
 
-fun client( port : int, i : int ) : <async,exn,div> string
+fun client( port : int, i : int ) : <async,io> string
   with c <- tcp-connect("127.0.0.1", port)
   c.write(("client " ++ i.show).bytes)
   c.shutdown

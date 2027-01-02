@@ -3,5 +3,5 @@ in sequence: True
  
 async/tcp-large-write/in-sequence: (s : string, n : int) -> bool
 async/tcp-large-write/lines: (n : int) -> string
-async/tcp-large-write/main: () -> <pure,std/async/async/async,console> ()
+async/tcp-large-write/main: () -> <io,std/async/async/async> ()
 async/tcp-large-write/read-all: (c : std/async/net/tcp/tcp) -> <pure,std/async/async/async> string

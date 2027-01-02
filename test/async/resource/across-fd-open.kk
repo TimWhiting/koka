@@ -12,7 +12,7 @@ fun main()
   sfile/write-text-file(p, "abcdefghijkl")
   println(both(p))
 
-fun both( p : path ) : <async,exn,ndet,fsys,console> string
+fun both( p : path ) : <async,io> string
   with handler
     ctl flip()
       val a = resume(True)
