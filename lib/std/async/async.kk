@@ -55,6 +55,7 @@ import std/core/undiv
 import std/core/unsafe
 import std/num/float64
 import std/time/duration
+import std/data/imap
 import async/internal
 
 import async/api/evloop
@@ -201,7 +202,7 @@ pub fun do-sync( action : (evloop : event-loop) -> ioc error<()>, label : string
 fun noop(): ()
    ()
 
-// The main async handler keeps a list of outstanding "callbacks" as `:await-resumption`s
+// The main async handler keeps the outstanding "callbacks" as `:await-resumption`s.
 // This is used for cancelation and debugging. The scope of any await resumption
 // is always a unique (child) scope so can be used to uniquely identify an specific resumption.
 type await-resumption
@@ -210,19 +211,13 @@ type await-resumption
 fun await-resumption/show( AwaitResumption(scope,label,_) ) : string
   label ++ " at " ++ scope.show
 
-// Remove a specific `:await-resumption` from the list.
-fun remove( xs : list<await-resumption>, scope : async-scope ) : list<await-resumption>
-  match xs
-    Cons(AwaitResumption(s,_),xx) | s == scope -> xx
-    Cons(x,xx) -> Cons(x,remove(xx,scope))
-    Nil        -> Nil
-
 // The outer `:async` effect handler. This is automatically applied by the compiler
 // around the `main` function if it has an `:async` effect.
 // Returns a function that cancels every outstanding await and returns how many there were.
 fun async-evloop(evloop : event-loop, action : () -> <async,ioc> () ) : ioc (() -> ioc int)
-  // Outstanding async requests
-  val outstanding : ref<global,list<await-resumption>> = ref([])
+  // Outstanding async requests, keyed by a unique id in order of creation.
+  // A server keeps one outstanding read per connection, so completing an await must not cost O(outstanding).
+  val outstanding : ref<global,imap<await-resumption>> = ref(imap/empty)
 
   // Has the root async-scope been canceled?
   val canceled : ref<global,bool> = ref(False)
@@ -238,6 +233,7 @@ fun async-evloop(evloop : event-loop, action : () -> <async,ioc> () ) : ioc (() 
     // Each callback gets its own async-scope so we can tell when a given
     // callback can be removed from `outstanding`
     val cscope = new-child-scope-ioc(scope)
+    val key = unique()
 
     // `disposer` holds the dispose function (that releases resources on cancelation)
     val disposer : ref<global,dispose-fn> = ref(noop)
@@ -258,12 +254,13 @@ fun async-evloop(evloop : event-loop, action : () -> <async,ioc> () ) : ioc (() 
       else
         if is-done then
           finished := True
-          outstanding := (!outstanding).remove(cscope)
+          // `swap` leaves the map unique, so the removal is in place
+          outstanding := outstanding.swap(imap/empty).remove(key)
           val dispose = disposer.swap(noop)  // unreference early
           if res.is-cancel then dispose()
         resume(res)
 
-    outstanding := Cons(AwaitResumption(cscope,label,resume-cb), !outstanding)
+    outstanding := outstanding.swap(imap/empty).insert(key, AwaitResumption(cscope,label,resume-cb))
     val setup-result = setup(evloop,resume-cb)       // primitive setup: registers `resume-cb` as the callback for an async request
     in-setup := False
     match setup-result
@@ -271,8 +268,10 @@ fun async-evloop(evloop : event-loop, action : () -> <async,ioc> () ) : ioc (() 
       Error(exn)  -> resume-cb(Exception(exn),True)  // if setup fails, we resume immediately with an exception result
 
   // Cancel all outstanding async requests that are in `scope`
+  // Cancelation runs newest first, and over a snapshot: each canceled await removes itself from `outstanding`.
   fun cancel-outstanding-in-scope( scope : async-scope ) : ioc ()
-    (!outstanding).foreach fn(AwaitResumption(await-scope,_label,resume-cb))
+    val newest-first = (!outstanding).fold([], fn(acc, _, r) Cons(r, acc))
+    newest-first.foreach fn(AwaitResumption(await-scope,_label,resume-cb))
       if await-scope <= scope then
         // trace("cancel: " ++ label ++ " at " ++ scope.show)
         resume-cb(Cancel,True)
@@ -305,7 +304,7 @@ fun async-evloop(evloop : event-loop, action : () -> <async,ioc> () ) : ioc (() 
 
   run-action()
   fn()
-    val n = (!outstanding).length
+    val n = (!outstanding).size
     cancel-outstanding-in-scope(root-scope)
     n
 
