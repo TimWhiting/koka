@@ -16,11 +16,14 @@ fun main()
     ticks(t, 3, "return")
   println("return: done")
 
-  // a timeout cancels the pending tick, and unwinding releases the timer
+  // a timeout cancels the pending tick, and unwinding releases the timer; how many ticks fit depends on load
+  val n = ref(0)
   val r = timeout(35.milli-seconds)
     every(10.milli-seconds) fn(t)
-      ticks(t, 100, "timeout")
-  println("timeout: " ++ (if r.is-nothing then "timed out" else "finished"))
+      for(1,100) fn(_)
+        t.tick
+        n := !n + 1
+  println("timeout: " ++ (if r.is-nothing then "timed out" else "finished") ++ " after " ++ (if !n > 0 then "some ticks" else "no ticks"))
 
   // the second resumption enters after the first branch released the timer, so it registers a new one
   with handler

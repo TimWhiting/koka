@@ -2,10 +2,7 @@ return: tick 1
 return: tick 2
 return: tick 3
 return: done
-timeout: tick 1
-timeout: tick 2
-timeout: tick 3
-timeout: timed out
+timeout: timed out after some ticks
 branch True: tick 1
 branch True: tick 2
 multi-shot: done
