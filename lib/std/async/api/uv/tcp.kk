@@ -29,7 +29,12 @@ pub extern connect-setup( ^evloop : any, ip : string, port : int32, cb : error<a
 pub extern read-setup( ^h : any, cb : error<bytes> -> ioc () ) : ioc error<() -> ioc ()>
   c "kk_net_read"
 
-pub extern write-setup( ^h : any, b : bytes, cb : error<()> -> ioc () ) : ioc error<() -> ioc ()>
+// As much of `b` as the socket takes without waiting: the number of bytes written.
+pub extern try-write( ^h : any, ^b : bytes ) : ioc int
+  c "kk_net_try_write"
+
+// Write `b` from `offset`.
+pub extern write-setup( ^h : any, b : bytes, offset : int, cb : error<()> -> ioc () ) : ioc error<() -> ioc ()>
   c "kk_net_write"
 
 pub extern shutdown-setup( ^h : any, cb : error<()> -> ioc () ) : ioc error<() -> ioc ()>

@@ -378,9 +378,23 @@ static void kk_net_write_cb(uv_write_t* req, int status) {
   kk_uv_req_callback((uv_req_t*)req, &kk_net_status_call);
 }
 
-// Write all of `buf`. The request holds `buf` until the write callback, which libuv always calls
+// Write as much of `buf` as the socket takes now, without waiting; the number of bytes written.
+// Nothing is written while earlier writes are queued (libuv answers UV_EAGAIN), so writes keep their order.
+// An error writes nothing here: the queued write that follows reports it.
+kk_integer_t kk_net_try_write(kk_box_t owner, kk_bytes_t buf, kk_context_t* ctx) {
+  uv_handle_t* h = kk_net_handle(owner, ctx);
+  if (h == NULL) return kk_integer_zero;
+  kk_ssize_t len = 0;
+  const uint8_t* base = kk_bytes_buf_borrow(buf, &len, ctx);
+  uv_buf_t bufs[1];
+  bufs[0] = uv_buf_init((char*)base, (unsigned int)len);
+  int n = uv_try_write((uv_stream_t*)h, bufs, 1);
+  return kk_integer_from_int(n < 0 ? 0 : n, ctx);
+}
+
+// Write all of `buf` from `offset`. The request holds `buf` until the write callback, which libuv always calls
 // (with UV_ECANCELED if the handle is closed first); cancelation only detaches the Koka callback.
-kk_std_core_exn__error kk_net_write(kk_box_t owner, kk_bytes_t buf, kk_function_t cb, kk_context_t* ctx) {
+kk_std_core_exn__error kk_net_write(kk_box_t owner, kk_bytes_t buf, kk_integer_t offset, kk_function_t cb, kk_context_t* ctx) {
   uv_handle_t* h = kk_net_handle(owner, ctx);
   if (h == NULL) {
     kk_bytes_drop(buf, ctx);
@@ -393,8 +407,10 @@ kk_std_core_exn__error kk_net_write(kk_box_t owner, kk_bytes_t buf, kk_function_
   r->buf = buf;
   kk_ssize_t len = 0;
   const uint8_t* base = kk_bytes_buf_borrow(r->buf, &len, ctx);
+  kk_ssize_t skip = kk_integer_clamp_ssize_t(offset, ctx);
+  if (skip < 0 || skip > len) skip = len;
   uv_buf_t bufs[1];
-  bufs[0] = uv_buf_init((char*)base, (unsigned int)len);
+  bufs[0] = uv_buf_init((char*)base + skip, (unsigned int)(len - skip));
   err = uv_write(&r->u.write, (uv_stream_t*)h, bufs, 1, &kk_net_write_cb);
   if (err != 0) { kk_net_req_free(r, ctx); return kk_error_from_uv_errno(err, ctx); }
   return kk_result_uv_req_dispose0((uv_req_t*)r, ctx);

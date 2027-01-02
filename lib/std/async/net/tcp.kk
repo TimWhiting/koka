@@ -8,7 +8,7 @@
 
 /* Asynchronous TCP.
 
-Every operation is one await: `read` waits for the next chunk, `accept` for the next connection, and `connect`, `write` and `shutdown` for their request.
+Every operation is at most one await: `read` waits for the next chunk, `accept` for the next connection, and `connect`, `write` and `shutdown` for their request; a write the socket takes at once does not wait.
 Nothing is buffered on our side: data no one reads stays in the kernel, which holds back the peer, and connections no one accepts stay in the listen backlog.
 A canceled `read` or `accept` loses nothing.
 
@@ -112,10 +112,12 @@ pub fun tcp/read( c : tcp ) : <async,exn> bytes
 
 // Write all of `b`; returns once libuv has handed the data to the operating system.
 // Concurrent writes are sent in the order they were issued.
+// A write the socket takes at once (a small response, usually) needs no await.
 pub fun tcp/write( c : tcp, b : bytes ) : <async,exn> ()
-  if b.length > 0 then
+  val n = async-ioc{ try-write(c.h, b) }
+  if n < b.length then
     await("tcp-write") fn(_evloop, resume)
-      write-setup(c.h, b, resume)
+      write-setup(c.h, b, n, resume)
 
 // Half-close: send end of stream to the peer after pending writes; reading continues.
 pub fun tcp/shutdown( c : tcp ) : <async,exn> ()
