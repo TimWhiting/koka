@@ -233,7 +233,7 @@ kk_decl_noinline kk_reuse_t kk_block_check_drop_reuse(kk_block_t* b, kk_refcount
   kk_assert_internal(b!=NULL);
   kk_assert_internal(kk_block_refcount(b) == rc0);
   kk_assert_internal(rc0 == 0 || kk_refcount_is_thread_shared(rc0));
-  if kk_likely(rc0==0) {
+  if kk_likely(rc0==0 || (rc0 == RC_SHARED_UNIQUE && kk_block_claim_shared_unique(b))) {
     // no more references, reuse it.
     kk_ssize_t scan_fsize = kk_block_scan_fsize(b);
     for (kk_ssize_t i = 0; i < scan_fsize; i++) {
@@ -850,7 +850,7 @@ kk_decl_export kk_block_t* kk_block_alloc_copy(kk_block_t* b, kk_context_t* ctx)
 --------------------------------------------------------------------------------------*/
 
 kk_decl_export kk_decl_noinline kk_box_t kk_cctx_copy(kk_box_t res, kk_box_t* holeptr, kk_box_t** newholeptr, kk_context_t * ctx) {
-  kk_assert_internal(!kk_block_is_unique(kk_ptr_unbox(res, ctx)));
+  kk_assert_internal(kk_block_refcount(kk_ptr_unbox(res, ctx)) != 0);
   kk_box_t  cres = kk_box_null();     // copied result context
   kk_box_t* next = NULL;              // pointer to the context path field in the (copied) parent block
   for( kk_box_t cur = res; true; cur = *next ) {

@@ -140,6 +140,8 @@ pub fun xlvar/get( v : xlvar<a>, ready : (a) -> bool ) : <async,ioc> a
 
 abstract value struct xsemaphore( state : ref<global,semstate> )
 
+// `waiters` is oldest first, so a waiting acquire appends in O(n) time.
+// TODO: a two-list queue would make that O(1); waiter lists have been short so far.
 value struct semstate( free : int, waiters : list<(int, wakeup<()>)> )
 
 // A semaphore with `n` free slots.
