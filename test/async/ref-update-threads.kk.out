@@ -1,0 +1,9 @@
+count: ok
+tickets: ok
+list: [2]
+ 
+async/ref-update-threads/bump: (r : ref<global,int>, n : int) -> ioc ()
+async/ref-update-threads/main: () -> <ioc,std/async/async/async> ()
+async/ref-update-threads/rounds: int
+async/ref-update-threads/take: (r : ref<global,int>, n : int, acc : int) -> ioc int
+async/ref-update-threads/workers: int

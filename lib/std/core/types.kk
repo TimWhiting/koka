@@ -381,6 +381,30 @@ pub inline extern modify<h,a,b,e>( ref : ref<h,a>, f : forall<s> local-var<s,a> 
   c  inline "kk_ref_modify(#1,#2,kk_context())"
   js inline "((#2)(#1))"
 
+// Move the value out of a reference without a reference count.
+// The reference must not be read until `@unsafe-ref-put` stores the next value.
+// On a thread-shared reference the pair is a lock: other threads that use the reference wait until the put.
+pub inline extern @unsafe-ref-take<h,a>( ^ref : ref<h,a> ) : <read<h>,write<h>> a
+  c  inline "kk_ref_unsafe_take_borrow(#1,kk_context())"
+  js inline "((#1).value)"
+
+// Store the value taken by `@unsafe-ref-take` without dropping the old one.
+pub inline extern @unsafe-ref-put<h,a>( ^ref : ref<h,a>, value : a ) : <read<h>,write<h>> ()
+  c  inline "kk_ref_unsafe_put_borrow(#1,#2,kk_context())"
+  js inline "((#1).value = #2)"
+
+// Replace the value of a reference with `f(value)`, atomically.
+// `f` receives the value with its ownership, so a unique value is updated in place.
+// `f` is total, so it runs exactly once and cannot use a reference while this one is locked.
+pub inline fun ref/update<h,a>( ^r : ref<h,a>, f : a -> a ) : <read<h>,write<h>> ()
+  @unsafe-ref-put(r, f(@unsafe-ref-take(r)))
+
+// Replace the value of a reference with the first component of `f(value)`, atomically, and return the second.
+pub inline fun ref/update-with<h,a,b>( ^r : ref<h,a>, f : a -> (a,b) ) : <read<h>,write<h>> b
+  val (x, y) = f(@unsafe-ref-take(r))
+  @unsafe-ref-put(r, x)
+  y
+
 // If a heap effect is unobservable, the heap effect can be erased by using the `run` fun.
 // See also: _State in Haskell, by Simon Peyton Jones and John Launchbury_.
 pub extern run<e,a>( action : forall<h> () -> <alloc<h>,read<h>,write<h> | e> a ) : e a

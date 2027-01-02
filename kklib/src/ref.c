@@ -35,6 +35,24 @@ again: ;
   return b;
 }
 
+kk_decl_export kk_box_t kk_ref_take_thread_shared(struct kk_ref_s* r, kk_context_t* ctx) {
+  kk_unused(ctx);
+  // swap in the guard 0, waiting while another thread holds it
+  kk_box_t b;
+  b.box = kk_atomic_load_relaxed(&r->value);
+  do {
+    if (b.box == 0) { b.box = 1; }  // expect any value but 0
+  } while (!kk_atomic_cas_weak_acq_rel(&r->value, &b.box, 0));
+  return b;
+}
+
+kk_decl_export void kk_ref_put_thread_shared(struct kk_ref_s* r, kk_box_t value, kk_context_t* ctx) {
+  // as in a swap, `value` is marked thread-shared before it is published
+  kk_box_mark_shared(value, ctx);
+  kk_assert_internal(kk_atomic_load_relaxed(&r->value) == 0);
+  kk_atomic_store_release(&r->value, value.box);
+}
+
 kk_decl_export kk_box_t kk_ref_swap_thread_shared_borrow(struct kk_ref_s* r, kk_box_t value, kk_context_t* ctx) {
   // once stored, `value` is reachable from other threads, so it must be marked
   // thread-shared before the swap publishes it: a reader can dup it right after
