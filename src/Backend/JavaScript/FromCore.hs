@@ -585,27 +585,29 @@ genMatch result scrutinees branches
                 -> genTest modName (scrutinee,pat)
               PatLit lit
                 -> [scrutinee <+> text "===" <+> ppLit lit]
-              PatCon tn fields repr _ _ _ info skip  --TODO: skip test ?
+              -- `skip`: the match analysis proved the constructor test redundant (all other constructors are matched, as for `()`),
+              -- so only the fields are tested; a unit-typed extern may return any JavaScript value, so testing `()` by value is unsound.
+              PatCon tn fields repr _ _ _ info skip
                 | getName tn == nameTrue
-                -> [scrutinee]
+                -> test [scrutinee]
                 | getName tn == nameFalse
-                -> [text "!" <.> scrutinee]
+                -> test [text "!" <.> scrutinee]
                 | otherwise
                 -> case repr of
                      -- special
                      ConEnum _ _ _ tag
-                       -> [debugWrap "genTest: enum"      $ scrutinee <+> text "===" <+> int tag]
+                       -> test [debugWrap "genTest: enum"      $ scrutinee <+> text "===" <+> int tag]
                      ConSingleton{}
                        | getName tn == nameOptionalNone
-                       -> [debugWrap "genTest: optional none" $ scrutinee <+> text "=== undefined"]
+                       -> test [debugWrap "genTest: optional none" $ scrutinee <+> text "=== undefined"]
                      ConSingleton _ DataStructAsMaybe _ _
-                       -> [debugWrap "genTest: maybe like nothing" $ scrutinee <+> text "=== null"] -- <+> ppName (getName tn)]
+                       -> test [debugWrap "genTest: maybe like nothing" $ scrutinee <+> text "=== null"] -- <+> ppName (getName tn)]
                      ConSingleton _ DataAsMaybe _ _
-                       -> [debugWrap "genTest: maybe like nothing" $ scrutinee <+> text "=== null"] -- <+> ppName (getName tn)]
+                       -> test [debugWrap "genTest: maybe like nothing" $ scrutinee <+> text "=== null"] -- <+> ppName (getName tn)]
                      ConSingleton _ DataAsList _ _
-                       -> [debugWrap "genTest: list like nil" $ scrutinee <+> text "=== null"] -- <+> ppName (getName tn)]
+                       -> test [debugWrap "genTest: list like nil" $ scrutinee <+> text "=== null"] -- <+> ppName (getName tn)]
                      ConSingleton{conTag=tag}
-                       -> [debugWrap "genTest: singleton" $ scrutinee <.> dot <.> tagField <+> text "===" <+> int tag]
+                       -> test [debugWrap "genTest: singleton" $ scrutinee <.> dot <.> tagField <+> text "===" <+> int tag]
                      ConSingle{} -- always succeeds, but need to test the fields
                        -> concatMap
                             (\(field,fieldName) -> genTest modName (
@@ -621,33 +623,35 @@ genMatch result scrutinees branches
                             (zip fields (map (ppName . fst) (conInfoParams info)) )
                      ConStruct{conDataRepr=DataStructAsMaybe}
                        | getName tn == nameOptional
-                       -> [scrutinee <+> text "!== undefined"] ++ concatMap (\field -> genTest modName (scrutinee,field) ) fields
+                       -> test [scrutinee <+> text "!== undefined"] ++ concatMap (\field -> genTest modName (scrutinee,field) ) fields
                        | otherwise
                        -> let conTest    = debugWrap "genTest: asJust" $ scrutinee <+> text "!== null"
                               fieldTests = concatMap
                                              (\(field,fieldName) -> genTest modName (scrutinee <.> dot <.> fieldName, field) )
                                              (zip fields (map (ppName . fst) (conInfoParams info)) )
-                          in (conTest:fieldTests)
+                          in test [conTest] ++ fieldTests
                      ConAsJust{}
                        | getName tn == nameOptional
-                       -> [scrutinee <+> text "!== undefined"] ++ concatMap (\field -> genTest modName (scrutinee,field) ) fields
+                       -> test [scrutinee <+> text "!== undefined"] ++ concatMap (\field -> genTest modName (scrutinee,field) ) fields
                        | otherwise
                        -> let conTest    = debugWrap "genTest: asJust" $ scrutinee <+> text "!== null"
                               fieldTests = concatMap
                                              (\(field,fieldName) -> genTest modName (scrutinee <.> dot <.> fieldName, field) )
                                              (zip fields (map (ppName . fst) (conInfoParams info)) )
-                          in (conTest:fieldTests)
+                          in test [conTest] ++ fieldTests
                      ConAsCons{}
                        -> let conTest    = debugWrap "genTest: asCons" $ scrutinee <+> text "!== null"
                               fieldTests = concatMap
                                              (\(field,fieldName) -> genTest modName (scrutinee <.> dot <.> fieldName, field) )
                                              (zip fields (map (ppName . fst) (conInfoParams info)) )
-                          in (conTest:fieldTests)
+                          in test [conTest] ++ fieldTests
                      _ -> let conTest    = debugWrap "genTest: normal" $ scrutinee <.> dot <.> tagField <+> text "===" <+> getConTag modName info repr
                               fieldTests  =  concatMap
                                              (\(field,fieldName) -> genTest modName (debugWrap ("genTest: normal: " ++ show field ++ " -> " ++ show fieldName) $ scrutinee <.> dot <.> fieldName, field) )
                                              ( zip fields (map (ppName . fst) (conInfoParams info)) )
-                          in (conTest:fieldTests)
+                          in test [conTest] ++ fieldTests
+                where
+                  test conTests = if skip then [] else conTests
 
 {-  -- | Generates assignments for the variables in the pattern
     genAssign :: (TName,Pattern) -> Asm [Doc]
