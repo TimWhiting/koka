@@ -44,6 +44,9 @@ pub linear effect async-cancel
   // Internal: Has the current scope ever been canceled?
   fun is-scope-canceled( scope : async-scope ) : bool
 
+  // Internal: cancelation was delivered to code in `scope`, so what remains of it there runs only releases (`finally` clauses).
+  fun release-scope( scope : async-scope ) : ()
+
 // Effect to allow `:ioc` operations to execute in the scope of the handler.
 pub linear effect async-ioc
   // Internal: perform an I/O operation in the outer async handler

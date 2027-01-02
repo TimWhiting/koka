@@ -15,10 +15,11 @@ fun no-second-resume()
     val v = ch.recv
     println("strand 1: got " ++ v.show)
   } {
-    cancel-outstanding()   // cancels strand 1's receive
+    cancel-outstanding()   // cancels the scope: strand 1's receive, and strand 2's own later awaits
     ch.emit(7)
+    println("strand 2: the channel holds " ++ ch.try-receive.show)
     wait(20.milli-seconds)
-    println("strand 2: done, the channel holds " ++ ch.try-receive.show)
+    println("strand 2: its wait was not canceled")
   }
   ()
 

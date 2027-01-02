@@ -75,8 +75,7 @@ pub effect discontinue
 // and `:discontinue` discontinues any running strand (using `final ctl`).
 pub alias async = <async-await,async-ioc,async-cancel,discontinue>
 
-// Cancel any _other_ outstanding operations that are interleaved and
-// part of the same cancelation scope (see `cancelation-scope`).
+// Cancel the current cancelation scope (see `cancelation-scope`): its outstanding operations, including those of interleaved strands, and every later await in it.
 pub fun cancel-outstanding()
   cancel-scope(async-scope)
 
@@ -158,36 +157,43 @@ pub fun setup/await( label : string = "", setup : (evloop : event-loop, resume :
 // to dispose of any resources (see the implementation of `wait`).
 // The `resume` is invoked exactly once (either on the async completion callback, or on cancelation)
 pub fun setup/await-error( label : string, setup : (evloop : event-loop, resume : (a) -> ioc ()) -> ioc error<dispose-fn> ) : async error<a>
-  val res = do-await(fn(evloop,resume) { setup(evloop, fn(res) resume(Result(res),True)) }, async-scope, label)
+  val res = checked-await(fn(evloop,resume) { setup(evloop, fn(res) resume(Result(res),True)) }, label)
   res.error
 
 
 pub fun setup/await-error1( label : string, setup : (evloop : event-loop, resume : error<a> -> ioc ()) -> ioc error<dispose-fn> ) : async error<a>
-  val res = do-await(fn(evloop,resume) { setup(evloop, fn(eres) resume(eres.await-result,True)) }, async-scope, label)
+  val res = checked-await(fn(evloop,resume) { setup(evloop, fn(eres) resume(eres.await-result,True)) }, label)
   res.error
+
+// An await in a canceled scope returns `Cancel` without starting its request.
+fun checked-await( setup : await-setup<a>, label : string ) : <async-await,async-cancel> await-result<a>
+  if is-canceled() then Cancel else do-await(setup, async-scope, label)
 
 fun error/await-result( res : error<a> ) : await-result<a>
   match res
     Error(exn)     -> Exception(exn)
     Ok(value)      -> Result(value)
 
-fun await-result/error( res : await-result<a>, ?label : string ) : discontinue error<a>
+fun await-result/error( res : await-result<a>, ?label : string ) : <async-cancel,discontinue> error<a>
   match res
     Result(value)  -> Ok(value)
     Exception(exn) -> Error(exn)
-    Cancel ->
-      // trace("discontinue from await: " ++ label)
-      discontinue()
+    Cancel         -> deliver-cancel()
+
+// Deliver a cancelation: the rest of the strand in its canceled scopes is release code, which runs in their parent scopes.
+pub fun deliver-cancel() : <async-cancel,discontinue> a
+  release-scope(async-scope)
+  discontinue()
 
 extend type exception-info
   ExnSync
 
 pub fun do-sync( action : (evloop : event-loop) -> ioc error<()>, label : string = "" ) : <exn,async> ()
-  val res = do-await(fn(evloop,resume) {
+  val res = checked-await(fn(evloop,resume) {
                         match action(evloop)
                           Error(err) -> Error(err)
                           Ok(_)      -> Error(Exception("do-sync",ExnSync))
-                    }, async-scope, label)
+                    }, label)
   match res
     Exception(Exception(_,ExnSync)) -> ()
     _ -> res.error.untry
@@ -290,6 +296,7 @@ fun async-evloop(evloop : event-loop, action : () -> <async,ioc> () ) : ioc (() 
     with handler<async-cancel>
       val async-scope = root-scope
       fun is-scope-canceled(scope)        (scope==root-scope && !canceled)
+      fun release-scope(_scope)           ()
       fun cancel-scope(scope)
         // trace("cancel-scope: " ++ scope.show)
         if scope == root-scope then canceled := True
@@ -345,24 +352,30 @@ pub fun new-scope-state() : async scope-state
   Scope-state(new-child-scope(async-scope), unsafe-total{ ref(False) })
 
 // Internal: run `action` in the scope `s`.
-// With `cleanup-in-parent`, code that still runs in `s` after it was canceled, which is cleanup, runs as part of the parent scope:
-// it sees the parent's cancelation state, so it can still use `timeout` or `interleaved`.
-pub fun in-scope( s : scope-state, cleanup-in-parent : bool, action : () -> <async|e> a ) : <async|e> a
+// Once `s` is canceled, code in it sees the cancelation and its awaits return `Cancel`,
+// except release code (after a cancelation was delivered to this frame), which runs in the parent scope so that a `finally` can still await.
+// The release flag is a `var`, not part of `s`: it belongs to one strand's frame, while `s` is shared by every strand of an interleaving.
+pub fun in-scope( s : scope-state, action : () -> <async|e> a ) : <async|e> a
+  var releasing := False
   override handle<async-cancel>(action)
     val async-scope = s.scope-id
     fun is-scope-canceled(scope)
       val canceled = s.canceled
       if scope <= s.scope-id && (unsafe-total{ !canceled }) then
-        if cleanup-in-parent then is-scope-canceled(s.scope-id.parent) else True
+        if releasing then is-scope-canceled(s.scope-id.parent) else True
       else is-scope-canceled(scope)
     fun cancel-scope(scope)
       val canceled = s.canceled
       if scope == s.scope-id then unsafe-total{ canceled := True }
       cancel-scope(scope)
+    fun release-scope(scope)
+      val canceled = s.canceled
+      if scope <= s.scope-id && (unsafe-total{ !canceled }) then releasing := True
+      release-scope(scope)
 
 // Set up a new cancelation scope
 pub fun cancelation-scope( action : () -> <async|e> a) : <async|e> a
-  in-scope(new-scope-state(), False, action)
+  in-scope(new-scope-state(), action)
 
 // Run an `action` as if it is part of the parent scope
 // (so it will be canceled only if the parent scope is canceled)
@@ -371,6 +384,7 @@ pub fun in-parent-scope( action : () -> <async|e> a ) : <async|e> a
     val async-scope = async-scope.parent
     fun is-scope-canceled(scope)  is-scope-canceled(scope)
     fun cancel-scope(scope)       cancel-scope(scope)
+    fun release-scope(scope)      release-scope(scope)
 
 // Catch a discontinue as a `:maybe`.
 // Use with care as cancelation should not be ignored.

@@ -1,0 +1,6 @@
+timeout: the release awaited
+timeout result: Nothing
+scope: the release awaited
+scope canceled: True
+ 
+async/cancel-release-awaits/main: () -> <std/async/async/async,console,ndet> ()

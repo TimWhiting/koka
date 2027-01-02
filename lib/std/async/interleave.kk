@@ -126,7 +126,7 @@ fun strand-continue( res : strand-result<a> ) : async a
   match res
     Completed(x)    -> x
     Finalized(yld)  -> unsafe-reyield(yld)
-    Canceled        -> discontinue()
+    Canceled        -> deliver-cancel()
     Pending         -> impossible("strand-continue: no strand finished")
 
 // The result of a `firstof` whose first finished strand ended with `res`.
@@ -304,7 +304,7 @@ fun interleave-strands-ex( needall : bool, setup : (interleave : (action : () ->
   val ch : channel<() -> <async|_> ()> = channel()   // channel of resumptions
   val scope = new-scope-state()               // limit cancelation to our interleaving
   val () =
-    with in-scope(scope, False)
+    with in-scope(scope)
     setup fn(action)                          // setup interleaved operations
       interleave-strand(needall,ch,scope,action)  // interleave on our channel
   while{ strands-are-active() }
@@ -314,7 +314,7 @@ fun interleave-strands-ex( needall : bool, setup : (interleave : (action : () ->
     match received
       Just(Just(resume)) -> resume()
       Just(Nothing)      -> ()                // never closed
-      Nothing            -> in-scope(scope, False){ cancel-outstanding() }
+      Nothing            -> in-scope(scope){ cancel-outstanding() }
 
 // Interleave an action such that all async operations are captured and emit a resumption on the given channel.
 // The strand's scope frame is inside `emit-on-await`, so it is part of every resumption the strand emits: the strand resumes in its interleaving's scope wherever the resumption is run.
@@ -324,7 +324,7 @@ fun interleave-strand(needall : bool, ch : channel<() -> <async,strands<a>|e> ()
     strand-done(Canceled)         // don't start any new interleavings once the scope is canceled
   else
     with emit-on-await(ch)        // redirect async calls to emit resumptions on the channel (and return () instead of waiting)
-    with in-scope(scope, True)
+    with in-scope(scope)
     val res =
       with unsafe-unfinalize      // catches any final ctl (exceptions)
       with unsafe-uncancel        // catches any discontinue() (so we can prefer exceptions over cancelations)

@@ -2,8 +2,8 @@ timed out: Nothing
 after timeout: Just(42)
 receivers: Just([1,-1,2,3,0])
 remaining: Nothing
+strand 2: the channel holds Just(7)
 strand 1: ended
-strand 2: done, the channel holds Just(7)
  
 async/channel-cancel/main: () -> <std/async/async/async,console,exn,ndet> ()
 async/channel-cancel/no-second-resume: () -> <std/async/async/async,console,exn,ndet> ()
