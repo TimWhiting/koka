@@ -1,0 +1,9 @@
+bound a port: True
+echoed: hello tcp world
+accept timed out: True
+after the timeout: again
+refused: True
+ 
+async/tcp-echo/echo-once: (l : std/async/resource/resource<std/async/net/tcp/listener>) -> <pure,std/async/async/async> ()
+async/tcp-echo/main: () -> <pure,std/async/async/async,console,ndet> ()
+async/tcp-echo/read-all: (c : std/async/net/tcp/tcp) -> <pure,std/async/async/async> string

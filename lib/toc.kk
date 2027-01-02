@@ -53,6 +53,8 @@ pub import std/async/async
 pub import std/async/channel
 pub import std/async/interleave
 pub import std/async/os/file
+pub import std/async/net/tcp   // only the C backend (libuv) has TCP
+  [host=libc] std/async/net/tcp
 // used only by tests; listed so they are built once rather than by each test concurrently
 pub import std/async/thread
 
